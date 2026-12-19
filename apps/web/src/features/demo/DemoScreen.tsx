@@ -29,8 +29,19 @@ import {
 import { formatLanguageName, generateClientId } from '../../lib/format'
 import { Button, CheckboxRow, ErrorNotice, InfoIcon, LinkButton, PhoneIcon } from '../../ui'
 import { QuestionSelector } from '../ask/QuestionSelector'
+import { BookingFields, type BookingFieldRefs } from '../booking/BookingFields'
+import {
+  createInitialBookingDraft,
+  generateDefaultBookingNote,
+  validateDemoBookingDraft,
+  type BookingFieldErrors,
+  type BookingFieldKey,
+  type BookingFormDraft,
+} from '../booking/bookingForm'
 
 export { buildE164PhoneNumber }
+
+const DEMO_TIME_ZONE = 'Europe/Lisbon'
 
 const DEMO_SUGGESTED_TOPICS: readonly Topic[] = [
   'peanuts',
@@ -115,6 +126,12 @@ function DemoScreenContent({
   const [selectedTopics, setSelectedTopics] = useState<Topic[]>(() => [...DEMO_SUGGESTED_TOPICS])
   const [customQuestion, setCustomQuestion] = useState('')
   const [customQuestionError, setCustomQuestionError] = useState<string | null>(null)
+  const [bookingDraft, setBookingDraft] = useState<BookingFormDraft>(() =>
+    createInitialBookingDraft(DEMO_TIME_ZONE, DEMO_SUGGESTED_TOPICS),
+  )
+  const [bookingErrors, setBookingErrors] = useState<BookingFieldErrors>({})
+  const [bookingFocusField, setBookingFocusField] = useState<BookingFieldKey | null>(null)
+  const [bookingFocusCount, setBookingFocusCount] = useState(0)
   const [consent, setConsent] = useState(false)
   const [formValidationError, setFormValidationError] = useState<string | null>(null)
   const [formValidationFocusCount, setFormValidationFocusCount] = useState(0)
@@ -124,6 +141,16 @@ function DemoScreenContent({
   const validationRef = useRef<HTMLDivElement>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
   const customQuestionInputRef = useRef<HTMLTextAreaElement>(null)
+  const bookingDateRef = useRef<HTMLInputElement>(null)
+  const bookingTimeRef = useRef<HTMLInputElement>(null)
+  const bookingPartySizeRef = useRef<HTMLSelectElement>(null)
+  const bookingNoteRef = useRef<HTMLTextAreaElement>(null)
+  const bookingFieldRefs: BookingFieldRefs = {
+    date: bookingDateRef,
+    time: bookingTimeRef,
+    partySize: bookingPartySizeRef,
+    note: bookingNoteRef,
+  }
   const isStartingRef = useRef(false)
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null)
   const previousDestinationRef = useRef('')
@@ -145,6 +172,15 @@ function DemoScreenContent({
       formHeadingRef.current?.focus()
     }
   }, [focusStep2OnMount, isDemoSignedIn])
+
+  // Keep auto-generated neutral restaurant note synced with chosen topics until the judge edits it.
+  useEffect(() => {
+    setBookingDraft((prev) => {
+      if (prev.noteEdited) return prev
+      const nextNote = generateDefaultBookingNote(selectedTopics)
+      return prev.note === nextNote ? prev : { ...prev, note: nextNote }
+    })
+  }, [selectedTopics])
 
   useEffect(() => {
     if (formValidationError && formValidationFocusCount > 0) {
@@ -224,9 +260,10 @@ function DemoScreenContent({
     onSuccess: (response, vars) => {
       // Never mutate session, cache, or navigate if the user signed out or switched accounts in flight.
       if (getAuthEpoch() !== vars.startedEpoch) return
-      // Clear sensitive phone number from state before navigating away.
+      // Clear sensitive phone number and booking details from state before navigating away.
       setLocalPhone('')
       setConsent(false)
+      setBookingDraft(createInitialBookingDraft(DEMO_TIME_ZONE, DEMO_SUGGESTED_TOPICS))
       queryClient.setQueryData<SessionResponse>(queryKeys.session(), (current) => {
         if (!current) return current
         return { ...current, activeCallId: response.callId }
@@ -255,6 +292,19 @@ function DemoScreenContent({
           return
         }
         if (error.code === 'invalid_request') {
+          if (vars.payload.booking && /note/i.test(error.message)) {
+            setBookingErrors({ note: error.message })
+            setBookingFocusField('note')
+            setBookingFocusCount((c) => c + 1)
+            return
+          }
+          if (vars.payload.booking && /date|time|past|90/i.test(error.message)) {
+            const targetField: BookingFieldKey = /date|90/i.test(error.message) ? 'date' : 'time'
+            setBookingErrors({ [targetField]: error.message })
+            setBookingFocusField(targetField)
+            setBookingFocusCount((c) => c + 1)
+            return
+          }
           const isQuestionRejection =
             Boolean(vars.payload.customQuestion) &&
             (/question|contact|name/i.test(error.message) ||
@@ -301,6 +351,21 @@ function DemoScreenContent({
     }
   }, [customQuestionError, demoCallMutation.isPending])
 
+  // Focus any refused or invalid booking field once the mutation settles.
+  useEffect(() => {
+    if (bookingFocusField && bookingFocusCount > 0 && !demoCallMutation.isPending) {
+      const target =
+        bookingFocusField === 'date'
+          ? bookingDateRef.current
+          : bookingFocusField === 'time'
+            ? bookingTimeRef.current
+            : bookingFocusField === 'partySize'
+              ? bookingPartySizeRef.current
+              : bookingNoteRef.current
+      target?.focus()
+    }
+  }, [bookingFocusField, bookingFocusCount, demoCallMutation.isPending])
+
   async function handleSubmitCode(event: React.FormEvent) {
     event.preventDefault()
     setCodeError(null)
@@ -329,6 +394,7 @@ function DemoScreenContent({
     if (isStartingRef.current || demoCallMutation.isPending) return
     setFormValidationError(null)
     setCustomQuestionError(null)
+    setBookingErrors({})
     setCallError(null)
 
     if (!isPhoneValid) {
@@ -344,6 +410,30 @@ function DemoScreenContent({
       return
     }
 
+    let validatedBooking: StartDemoCallRequest['booking']
+    if (session?.calling.bookings === true && bookingDraft.enabled) {
+      const check = validateDemoBookingDraft(bookingDraft, DEMO_TIME_ZONE, {
+        invalidDate: t('booking.validation.invalidDate'),
+        invalidTime: t('booking.validation.invalidTime'),
+        nonExistentTime: t('booking.validation.nonExistentTime'),
+        inPast: t('booking.validation.inPast'),
+        tooFar: t('booking.validation.tooFar'),
+        invalidPartySize: t('booking.validation.invalidPartySize'),
+        invalidFirstName: t('booking.validation.invalidFirstName'),
+        invalidLastName: t('booking.validation.invalidLastName'),
+        invalidPhone: t('booking.validation.invalidPhone'),
+        noteTooLong: t('booking.validation.noteTooLong'),
+      })
+      if (!check.ok) {
+        setBookingErrors(check.errors)
+        const firstField = (Object.keys(check.errors)[0] ?? 'date') as BookingFieldKey
+        setBookingFocusField(firstField)
+        setBookingFocusCount((c) => c + 1)
+        return
+      }
+      validatedBooking = check.booking
+    }
+
     if (!consent) {
       setFormValidationError(t('demo.consentRequiredError'))
       setFormValidationFocusCount((c) => c + 1)
@@ -357,6 +447,7 @@ function DemoScreenContent({
       readingLang,
       questionIds: [...selectedTopics],
       ...(trimmedCustom ? { customQuestion: trimmedCustom } : {}),
+      ...(validatedBooking ? { booking: validatedBooking } : {}),
       consent: true,
     }
 
@@ -630,6 +721,31 @@ function DemoScreenContent({
               setCustomQuestion(value)
             }}
           />
+
+          {/* Optional table booking fields, only shown when BOOKINGS_ENABLED (session.calling.bookings) is true */}
+          {session?.calling.bookings === true ? (
+            <BookingFields
+              idPrefix="demo"
+              mode="demo"
+              timeZone={DEMO_TIME_ZONE}
+              draft={bookingDraft}
+              errors={bookingErrors}
+              disabled={demoCallMutation.isPending}
+              fieldRefs={bookingFieldRefs}
+              onChange={(patch) => {
+                setFormValidationError(null)
+                setBookingDraft((prev) => ({ ...prev, ...patch }))
+              }}
+              onClearError={(field) => {
+                setBookingErrors((prev) => {
+                  if (!prev[field]) return prev
+                  return Object.fromEntries(
+                    Object.entries(prev).filter(([key]) => key !== field),
+                  ) as BookingFieldErrors
+                })
+              }}
+            />
+          ) : null}
 
           {/* Mandatory SPEC section 13 retention disclosure + consent with normalised destination */}
           <div className="ca-card flex flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-4">

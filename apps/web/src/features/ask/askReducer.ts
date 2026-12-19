@@ -1,4 +1,4 @@
-import type { Language, StartCallRequest, Topic } from '@callahead/contract'
+import type { BookingRequest, Language, StartCallRequest, Topic } from '@callahead/contract'
 import { generateClientId } from '../../lib/format'
 
 export type IntroduceChoice = 'none' | 'cannot_phone' | 'language_barrier'
@@ -107,6 +107,7 @@ export function buildStartCallPayload(
   state: AskDraftState,
   branchId: string,
   requiresRecentCheckConfirmation: boolean,
+  booking?: BookingRequest,
 ): StartCallRequest {
   const trimmedCustom = state.customQuestion.trim()
   return {
@@ -119,14 +120,15 @@ export function buildStartCallPayload(
     ...(requiresRecentCheckConfirmation && state.confirmRecentCheck
       ? { confirmRecentCheck: true }
       : {}),
+    ...(booking ? { booking } : {}),
   }
 }
 
 /**
  * Canonical fingerprint of a call decision. Identical form values produce the
  * same fingerprint (reusing Idempotency-Key across double-taps or network retries);
- * any change to topics, custom question, languages, introduction, or confirmation
- * produces a new fingerprint and therefore a new Idempotency-Key.
+ * any change to topics, custom question, languages, introduction, confirmation,
+ * or booking details produces a new fingerprint and therefore a new Idempotency-Key.
  */
 export function fingerprintStartCallPayload(payload: StartCallRequest): string {
   return JSON.stringify({
@@ -137,6 +139,7 @@ export function fingerprintStartCallPayload(payload: StartCallRequest): string {
     customQuestion: payload.customQuestion ?? null,
     introduceAs: payload.introduceAs ?? null,
     confirmRecentCheck: payload.confirmRecentCheck ?? false,
+    booking: payload.booking ?? null,
   })
 }
 

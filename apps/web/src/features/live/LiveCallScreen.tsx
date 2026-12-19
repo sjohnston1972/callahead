@@ -11,10 +11,12 @@ import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState }
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import {
+  answerOffer,
   ApiError,
   buildSignInPath,
   defaultCallStreamAdapter,
   endCall,
+  getAuthEpoch,
   getCallSnapshot,
   getSessionScope,
   queryKeys,
@@ -22,6 +24,8 @@ import {
   useSessionQuery,
   type CallStreamAdapter,
 } from '../../api'
+import { BookingLeaveGuard } from '../booking/BookingLeaveGuard'
+import { BookingOffer } from '../booking/BookingOffer'
 import {
   formatElapsedSeconds,
   formatLanguageName,
@@ -190,6 +194,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
   const [endDialogOpen, setEndDialogOpen] = useState(false)
   const [endCallError, setEndCallError] = useState<string | null>(null)
   const [recoveryEndingRequested, setRecoveryEndingRequested] = useState(false)
+  const [bookingAnswerError, setBookingAnswerError] = useState<string | null>(null)
   const endIdempotencyKeyRef = useRef<string | null>(null)
 
   // Refs for scroll, stream seq, and accessible caption tracking
@@ -748,6 +753,50 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
     },
   })
 
+  const activeOfferId = call?.booking?.offer?.id ?? null
+  useEffect(() => {
+    setBookingAnswerError(null)
+  }, [activeOfferId])
+
+  const bookingAnswerMutation = useMutation({
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async (vars: {
+      offerId: string
+      decision: 'book' | 'decline'
+      startedEpoch: number
+    }) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new OfflineMutationError()
+      }
+      return answerOffer(callId, { offerId: vars.offerId, decision: vars.decision })
+    },
+    onMutate: () => {
+      setBookingAnswerError(null)
+    },
+    onSuccess: (response, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
+      dispatch({ type: 'booking_answer_applied', booking: response.booking })
+    },
+    onError: (error, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
+      if (error instanceof OfflineMutationError) {
+        setBookingAnswerError(t('booking.offer.offlineError'))
+        return
+      }
+      if (error instanceof ApiError && (error.status === 409 || error.code === 'conflict')) {
+        setBookingAnswerError(t('booking.offer.endedError'))
+        void snapshotQuery.refetch()
+        return
+      }
+      if (error instanceof ApiError && error.status === 403 && error.sessionRefreshed) {
+        setBookingAnswerError(t('errors.sessionRefreshedRetry'))
+        return
+      }
+      setBookingAnswerError(t('booking.offer.networkError'))
+    },
+  })
+
   const endCallMutation = useMutation({
     // Never queue hang-up requests for silent offline replay (Finding 5).
     networkMode: 'always',
@@ -925,6 +974,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
             </Button>
           </div>
         ) : null}
+
         {endConfirmationDialog}
       </div>
     )
@@ -1007,6 +1057,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
             </>
           )}
         </div>
+
         {endConfirmationDialog}
       </div>
     )
@@ -1173,6 +1224,30 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
             </div>
           ) : null}
         </section>
+
+        {/* Booking offer popup / panel / status when a table booking is part of this call */}
+        {call.booking ? (
+          <BookingOffer
+            booking={call.booking}
+            timeZone={call.branch.timeZone}
+            previousTerms={
+              call.previousBookingTerms &&
+              call.previousBookingTerms.offerId === call.booking.offer?.id
+                ? call.previousBookingTerms.terms
+                : undefined
+            }
+            isSubmitting={bookingAnswerMutation.isPending}
+            answerError={bookingAnswerError}
+            onAnswer={(offerId, decision) => {
+              if (bookingAnswerMutation.isPending) return
+              bookingAnswerMutation.mutate({
+                offerId,
+                decision,
+                startedEpoch: getAuthEpoch(),
+              })
+            }}
+          />
+        ) : null}
 
         {/* Main live call workspace: stacked on phone/tablet, side-by-side captions & Answers so far from 1100px (Issue #5) */}
         <div className="ca-live-columns mt-2 sm:mt-3">
@@ -1656,6 +1731,16 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
           ) : null}
         </>
       ) : null}
+
+      <BookingLeaveGuard
+        active={Boolean(
+          !isTerminal &&
+            call.booking &&
+            (call.booking.status === 'requested' ||
+              call.booking.status === 'offered' ||
+              call.booking.status === 'booking'),
+        )}
+      />
 
       {endConfirmationDialog}
     </div>

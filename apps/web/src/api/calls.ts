@@ -1,4 +1,6 @@
 import {
+  BookingAnswerRequestSchema,
+  BookingAnswerResponseSchema,
   CallListResponseSchema,
   CallSnapshotSchema,
   EndCallResponseSchema,
@@ -11,6 +13,8 @@ import {
   StartCallRequestSchema,
   StartCallResponseSchema,
   StartDemoCallRequestSchema,
+  type BookingAnswerRequest,
+  type BookingAnswerResponse,
   type CallListResponse,
   type CallSnapshot,
   type EndCallResponse,
@@ -107,6 +111,20 @@ export async function endCall(
     method: 'POST',
     idempotencyKey,
     schema: EndCallResponseSchema,
+    signal,
+  })
+}
+
+export async function answerOffer(
+  callId: string,
+  request: BookingAnswerRequest,
+  signal?: AbortSignal,
+): Promise<BookingAnswerResponse> {
+  const validated = BookingAnswerRequestSchema.parse(request)
+  return apiRequest(`/calls/${encodeURIComponent(callId)}/booking`, {
+    method: 'POST',
+    body: validated,
+    schema: BookingAnswerResponseSchema,
     signal,
   })
 }

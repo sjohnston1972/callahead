@@ -48,6 +48,22 @@ import {
 } from '../../ui'
 import { getStillUnansweredTopics } from '../restaurant/evidenceHelpers'
 import {
+  BookingFields,
+  type BookingFieldRefs,
+} from '../booking/BookingFields'
+import {
+  createInitialBookingDraft,
+  formatBookingDateInWords,
+  formatVenueTimeZoneShort,
+  generateDefaultBookingNote,
+  getDefaultBookingDateTime,
+  validateRealBookingDraft,
+  type BookingFieldErrors,
+  type BookingFieldKey,
+  type BookingFormDraft,
+  type BookingValidationMessages,
+} from '../booking/bookingForm'
+import {
   askDraftReducer,
   buildStartCallPayload,
   createInitialAskState,
@@ -268,6 +284,13 @@ function AskRestaurantScreenContent({
   const [validationError, setValidationError] = useState<string | null>(null)
   const [validationFocusCount, setValidationFocusCount] = useState(0)
   const [customQuestionError, setCustomQuestionError] = useState<string | null>(null)
+  const [bookingDraft, setBookingDraft] = useState<BookingFormDraft>(() =>
+    createInitialBookingDraft('Europe/Lisbon', initialTopics),
+  )
+  const [bookingErrors, setBookingErrors] = useState<BookingFieldErrors>({})
+  const [bookingFocusField, setBookingFocusField] = useState<BookingFieldKey | null>(null)
+  const [bookingFocusCount, setBookingFocusCount] = useState(0)
+  const bookingTimezoneInitRef = useRef<string | null>(null)
   const [submitError, setSubmitError] = useState<{
     message: string
     requiresSignIn: boolean
@@ -278,6 +301,22 @@ function AskRestaurantScreenContent({
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null)
   const validationRef = useRef<HTMLDivElement>(null)
   const customQuestionInputRef = useRef<HTMLTextAreaElement>(null)
+  const bookingDateRef = useRef<HTMLInputElement>(null)
+  const bookingTimeRef = useRef<HTMLInputElement>(null)
+  const bookingPartySizeRef = useRef<HTMLSelectElement>(null)
+  const bookingFirstNameRef = useRef<HTMLInputElement>(null)
+  const bookingLastNameRef = useRef<HTMLInputElement>(null)
+  const bookingPhoneRef = useRef<HTMLInputElement>(null)
+  const bookingNoteRef = useRef<HTMLTextAreaElement>(null)
+  const bookingFieldRefs: BookingFieldRefs = {
+    date: bookingDateRef,
+    time: bookingTimeRef,
+    partySize: bookingPartySizeRef,
+    firstName: bookingFirstNameRef,
+    lastName: bookingLastNameRef,
+    phoneNumber: bookingPhoneRef,
+    note: bookingNoteRef,
+  }
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null)
   // Synchronous guard against double-taps before React Query's isPending updates.
   const isStartingRef = useRef(false)
@@ -290,6 +329,27 @@ function AskRestaurantScreenContent({
 
   const session = sessionQuery.data
   const branch = branchQuery.data
+
+  // Align initial default booking date/time to the restaurant's actual IANA time zone once loaded.
+  useEffect(() => {
+    if (!branch) return
+    if (bookingTimezoneInitRef.current === branch.timeZone) return
+    bookingTimezoneInitRef.current = branch.timeZone
+    setBookingDraft((prev) => {
+      if (prev.enabled) return prev
+      const defaults = getDefaultBookingDateTime(branch.timeZone)
+      return { ...prev, date: defaults.date, time: defaults.time }
+    })
+  }, [branch])
+
+  // Keep auto-generated neutral restaurant note synced with chosen topics until the diner edits it.
+  useEffect(() => {
+    setBookingDraft((prev) => {
+      if (prev.noteEdited) return prev
+      const nextNote = generateDefaultBookingNote(draft.selectedTopics)
+      return prev.note === nextNote ? prev : { ...prev, note: nextNote }
+    })
+  }, [draft.selectedTopics])
 
   // Clear unresolvedStart once the session confirms an active call exists.
   useEffect(() => {
@@ -476,14 +536,59 @@ function AskRestaurantScreenContent({
             setSubmitError({ message: t('ask.startConflictRecent'), requiresSignIn: false })
             return
           }
-          if (
-            error.code === 'invalid_request' &&
-            vars.payload.customQuestion &&
-            /question|contact|name/i.test(error.message)
-          ) {
-            dispatch({ type: 'back_to_form' })
-            setCustomQuestionError(error.message)
-            return
+          if (error.code === 'invalid_request') {
+            const msg = error.message
+            if (vars.payload.booking && /note/i.test(msg)) {
+              dispatch({ type: 'back_to_form' })
+              setBookingErrors({ note: msg })
+              setBookingFocusField('note')
+              setBookingFocusCount((c) => c + 1)
+              return
+            }
+            if (vars.payload.booking && /first\s*name/i.test(msg)) {
+              dispatch({ type: 'back_to_form' })
+              setBookingErrors({ firstName: msg })
+              setBookingFocusField('firstName')
+              setBookingFocusCount((c) => c + 1)
+              return
+            }
+            if (vars.payload.booking && /last\s*name/i.test(msg)) {
+              dispatch({ type: 'back_to_form' })
+              setBookingErrors({ lastName: msg })
+              setBookingFocusField('lastName')
+              setBookingFocusCount((c) => c + 1)
+              return
+            }
+            if (
+              vars.payload.customQuestion &&
+              /question|contact|name/i.test(msg)
+            ) {
+              dispatch({ type: 'back_to_form' })
+              setCustomQuestionError(msg)
+              return
+            }
+            if (vars.payload.booking && /name/i.test(msg)) {
+              dispatch({ type: 'back_to_form' })
+              setBookingErrors({ firstName: msg })
+              setBookingFocusField('firstName')
+              setBookingFocusCount((c) => c + 1)
+              return
+            }
+            if (vars.payload.booking && /phone|number/i.test(msg)) {
+              dispatch({ type: 'back_to_form' })
+              setBookingErrors({ phoneNumber: msg })
+              setBookingFocusField('phoneNumber')
+              setBookingFocusCount((c) => c + 1)
+              return
+            }
+            if (vars.payload.booking && /date|time|past|90/i.test(msg)) {
+              dispatch({ type: 'back_to_form' })
+              const targetField: BookingFieldKey = /date|90/i.test(msg) ? 'date' : 'time'
+              setBookingErrors({ [targetField]: msg })
+              setBookingFocusField(targetField)
+              setBookingFocusCount((c) => c + 1)
+              return
+            }
           }
           if (error.code === 'quota_reached') {
             setSubmitError({ message: t('ask.startQuotaReached'), requiresSignIn: false })
@@ -528,6 +633,31 @@ function AskRestaurantScreenContent({
       customQuestionInputRef.current?.focus()
     }
   }, [customQuestionError, draft.step, startCallMutation.isPending])
+
+  useEffect(() => {
+    if (
+      bookingFocusField &&
+      bookingFocusCount > 0 &&
+      draft.step === 'form' &&
+      !startCallMutation.isPending
+    ) {
+      const target =
+        bookingFocusField === 'date'
+          ? bookingDateRef.current
+          : bookingFocusField === 'time'
+            ? bookingTimeRef.current
+            : bookingFocusField === 'partySize'
+              ? bookingPartySizeRef.current
+              : bookingFocusField === 'firstName'
+                ? bookingFirstNameRef.current
+                : bookingFocusField === 'lastName'
+                  ? bookingLastNameRef.current
+                  : bookingFocusField === 'phoneNumber'
+                    ? bookingPhoneRef.current
+                    : bookingNoteRef.current
+      target?.focus()
+    }
+  }, [bookingFocusField, bookingFocusCount, draft.step, startCallMutation.isPending])
 
   if (branchQuery.isPending || sessionQuery.isPending) {
     return (
@@ -607,9 +737,25 @@ function AskRestaurantScreenContent({
     (a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt),
   )
 
+  function getBookingValidationMessages(): BookingValidationMessages {
+    return {
+      invalidDate: t('booking.validation.invalidDate'),
+      invalidTime: t('booking.validation.invalidTime'),
+      nonExistentTime: t('booking.validation.nonExistentTime'),
+      inPast: t('booking.validation.inPast'),
+      tooFar: t('booking.validation.tooFar'),
+      invalidPartySize: t('booking.validation.invalidPartySize'),
+      invalidFirstName: t('booking.validation.invalidFirstName'),
+      invalidLastName: t('booking.validation.invalidLastName'),
+      invalidPhone: t('booking.validation.invalidPhone'),
+      noteTooLong: t('booking.validation.noteTooLong'),
+    }
+  }
+
   function handleAdvanceToReview(event: React.FormEvent) {
     event.preventDefault()
     setValidationError(null)
+    setBookingErrors({})
     setSubmitError(null)
 
     if (!branch || !canCall) return
@@ -626,9 +772,36 @@ function AskRestaurantScreenContent({
       return
     }
 
+    let validatedBooking: ReturnType<typeof validateRealBookingDraft> extends infer R
+      ? R extends { ok: true; booking: infer B }
+        ? B | undefined
+        : never
+      : never
+
+    if (session?.calling.bookings === true && bookingDraft.enabled) {
+      const check = validateRealBookingDraft(
+        bookingDraft,
+        branch.timeZone,
+        getBookingValidationMessages(),
+      )
+      if (!check.ok) {
+        setBookingErrors(check.errors)
+        const firstField = (Object.keys(check.errors)[0] ?? 'date') as BookingFieldKey
+        setBookingFocusField(firstField)
+        setBookingFocusCount((c) => c + 1)
+        return
+      }
+      validatedBooking = check.booking
+    }
+
     // Freeze the reviewed call payload so late async preferences can never mutate what the user confirmed.
     topicsTouchedRef.current = true
-    const frozenPayload = buildStartCallPayload(draft, branch.id, recentCheckWithin14Days)
+    const frozenPayload = buildStartCallPayload(
+      draft,
+      branch.id,
+      recentCheckWithin14Days,
+      validatedBooking,
+    )
     dispatch({ type: 'go_to_review', payload: frozenPayload })
   }
 
@@ -1206,6 +1379,32 @@ function AskRestaurantScreenContent({
             })}
           </fieldset>
 
+          {/* Optional table booking fields, only shown when BOOKINGS_ENABLED (session.calling.bookings) is true */}
+          {session.calling.bookings === true ? (
+            <BookingFields
+              idPrefix="ask"
+              mode="real"
+              timeZone={branch.timeZone}
+              accountEmail={session.user?.email}
+              draft={bookingDraft}
+              errors={bookingErrors}
+              disabled={!canCall}
+              fieldRefs={bookingFieldRefs}
+              onChange={(patch) => {
+                setValidationError(null)
+                setBookingDraft((prev) => ({ ...prev, ...patch }))
+              }}
+              onClearError={(field) => {
+                setBookingErrors((prev) => {
+                  if (!prev[field]) return prev
+                  return Object.fromEntries(
+                    Object.entries(prev).filter(([key]) => key !== field),
+                  ) as BookingFieldErrors
+                })
+              }}
+            />
+          ) : null}
+
           {/* Inline validation notice */}
           {validationError ? (
             <div
@@ -1305,6 +1504,46 @@ function AskRestaurantScreenContent({
                       </ul>
                     </dd>
                   </div>
+
+                  {reviewed?.booking ? (
+                    <div
+                      data-testid="ask-review-booking"
+                      className="border-t border-border-subtle pt-3"
+                    >
+                      <dt className="text-sm font-bold text-ink-secondary">
+                        {t('booking.reviewHeading')}
+                      </dt>
+                      <dd className="m-0 mt-1 space-y-1 text-sm text-ink">
+                        <p className="m-0 font-bold">
+                          {t('booking.reviewDateAndTime', {
+                            date: formatBookingDateInWords(reviewed.booking.date),
+                            time: `${reviewed.booking.time} (${formatVenueTimeZoneShort(branch.timeZone)})`,
+                            localLabel: t('booking.restaurantLocalTimeLabel'),
+                          })}
+                        </p>
+                        <p className="m-0">
+                          {t('booking.personCount', { count: reviewed.booking.partySize })}
+                        </p>
+                        <p className="m-0">
+                          <span className="font-semibold">{t('booking.reviewNameLabel')}: </span>
+                          <span>
+                            {reviewed.booking.firstName} {reviewed.booking.lastName}
+                          </span>
+                        </p>
+                        <p className="m-0">
+                          <span className="font-semibold">{t('booking.reviewPhoneLabel')}: </span>
+                          <span>{reviewed.booking.phoneNumber}</span>
+                        </p>
+                        <p className="m-0">
+                          <span className="font-semibold">{t('booking.reviewNoteLabel')}: </span>
+                          <span>{reviewed.booking.note ?? t('booking.reviewNoNote')}</span>
+                        </p>
+                        <p className="mt-1.5 mb-0 rounded-xl bg-unknown px-3 py-2 text-xs font-semibold text-unknown-text">
+                          {t('booking.keepPageOpenNotice')}
+                        </p>
+                      </dd>
+                    </div>
+                  ) : null}
 
                   <div className="border-t border-border-subtle pt-3">
                     <dt className="text-sm font-bold text-ink-secondary">
