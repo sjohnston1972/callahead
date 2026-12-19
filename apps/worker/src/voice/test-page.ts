@@ -37,17 +37,40 @@ export function testPage(): Response {
   #captions li, #findings li { padding: 8px 12px; margin: 8px 0; border-radius: 12px; background: #f6efe4 }
   #captions li.staff { background: #e0f2ec } #captions li.live { opacity: .7 }
   .who { display: block; font-size: .85rem; font-weight: 700 }
+  .tabs { display: flex; gap: 8px; margin: 16px 0 } .tabs button { background: #fff; color: inherit } .tabs button[aria-selected=true] { background: #005e53; color: #fff }
+  #calls { list-style: none; margin: 0; padding: 0 } #calls button { width: 100%; text-align: left; background: #f6efe4; color: inherit; font-weight: 400; margin: 4px 0 }
+  #calls button[aria-current=true] { outline: 3px solid #005e53 }
+  table { border-collapse: collapse; width: 100% } td { padding: 4px 8px; vertical-align: top; border-top: 1px solid #eadfce } td:first-child { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums }
+  tr.staff { background: #e0f2ec } tr.technical { color: #54706b; font-size: .85rem } .hide-technical tr.technical { display: none }
   form { margin: 0 } .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px }
 </style>
 </head>
 <body>
 <h1>CallAhead call test</h1>
+<p id="key-row"><label>Developer key<br><input type="password" id="key" autocomplete="off"></label></p>
+<div class="tabs" role="tablist">
+  <button role="tab" id="tab-make" aria-controls="make" aria-selected="true">Make a call</button>
+  <button role="tab" id="tab-log" aria-controls="log" aria-selected="false">Call log</button>
+</div>
+
+<section id="log" role="tabpanel" aria-labelledby="tab-log" hidden>
+  <p>The newest 40 calls of the last 30 days, from your phone and from the robot. Pick one to read it.</p>
+  <div class="row"><button id="refresh">Refresh</button><label><input type="checkbox" id="technical"> Show technical lines</label></div>
+  <p id="log-status" role="status"></p>
+  <div class="columns">
+    <section class="card"><h2>Calls</h2><ul id="calls"></ul></section>
+    <section class="card"><h2 id="log-title">No call picked</h2><p id="log-summary"></p><ul id="log-findings"></ul><table><tbody id="lines" class="hide-technical"></tbody></table></section>
+  </div>
+</section>
+
+<div id="make" role="tabpanel" aria-labelledby="tab-make">
 <p>This rings your own test phone. Answer it and play the restaurant.</p>
 
 <form id="setup" class="card">
-  <p id="key-row"><label>Developer key<br><input type="password" id="key" autocomplete="off"></label></p>
   <fieldset><legend>Questions to ask</legend><div class="topics">${topics}</div></fieldset>
   <p><label>Your own question (optional)<br><input type="text" id="custom" maxlength="300"></label></p>
+  <p><label>Language of the call (you read English)<br>
+    <select id="spoken"><option value="en-GB">English</option><option value="pt-PT">Portuguese</option><option value="es-ES">Spanish</option><option value="fr-FR">French</option></select></label></p>
   <p><label>Calling for a customer who<br>
     <select id="introduce"><option value="cannot_phone">can't make phone calls</option><option value="language_barrier">doesn't speak the language</option><option value="">(say nothing)</option></select></label></p>
   <button id="start">Ring my phone</button>
@@ -65,6 +88,7 @@ export function testPage(): Response {
 <div class="columns">
   <section class="card"><h2>Live captions</h2><ul id="captions"></ul></section>
   <section class="card"><h2>Answers</h2><ul id="findings"></ul><p id="summary"></p></section>
+</div>
 </div>
 
 <script type="module" nonce="${nonce}">
@@ -87,8 +111,8 @@ function row(list, id, className, title, text) {
   return item
 }
 
-function showFinding(f) {
-  row($('findings'), 'f-' + f.id, '', (labels[f.topic] ?? 'Your question') + ': ' + f.status.replace('_', ' ') + ', need met: ' + f.value,
+function showFinding(f, list = $('findings'), prefix = 'f-') {
+  row(list, prefix + f.id, '', (labels[f.topic] ?? 'Your question') + ': ' + f.status.replace('_', ' ') + ', need met: ' + f.value,
     [f.text, ...f.caveats.map((c) => 'Note: ' + c)].join(' '))
 }
 
@@ -98,14 +122,15 @@ const messageStatus = {}
 function show(event) {
   lastSeq = event.seq
   if (event.type === 'state') {
-    $('status').textContent = event.state.replace('_', ' ') + (event.statusDetail ? ': ' + event.statusDetail : '')
+    $('status').textContent = event.state.replace('_', ' ') + (event.statusDetail ? ': ' + event.statusDetail : '') + (event.scheduledFor ? ' at ' + new Date(event.scheduledFor).toLocaleString('en-GB') : '')
     const live = event.state === 'connected'
     $('send').disabled = !live
     $('end').disabled = !(live || event.state === 'queued' || event.state === 'ringing')
     if (done.includes(event.state)) { finished = true; $('start').disabled = false; $('setup').hidden = false; showSummary() }
   } else if (event.type === 'caption') {
     row($('captions'), 'c-' + event.utteranceId, event.speaker + (event.final ? '' : ' live'),
-      event.speaker === 'staff' ? 'Restaurant' : 'CallAhead', event.original)
+      (event.speaker === 'staff' ? 'Restaurant' : 'CallAhead') + ({ pending: ' (translating)', uncertain: ' (translation may be wrong)', failed: ' (could not translate)' }[event.translationStatus] ?? ''),
+      event.translated ? event.translated + '  [' + event.original + ']' : event.original)
     $('captions').scrollTop = $('captions').scrollHeight // moves the list only, never the page
   } else if (event.type === 'finding') {
     showFinding(event.finding)
@@ -130,7 +155,7 @@ async function showSummary() {
   $('summary').textContent = end.summaryText ?? ''
   // Only checked answers stay on the page.
   $('findings').replaceChildren()
-  end.findings.forEach(showFinding)
+  end.findings.forEach((finding) => showFinding(finding))
 }
 
 async function follow() {
@@ -155,16 +180,77 @@ async function follow() {
   }
 }
 
+function readKey() {
+  if (!key) { key = $('key').value.trim(); if (key) sessionStorage.setItem('key', key) }
+}
+function refuseKey() { key = ''; sessionStorage.removeItem('key'); $('key-row').hidden = false }
+
+// ---------- Call log ----------
+
+function pickTab(name) {
+  for (const tab of ['make', 'log']) { $(tab).hidden = tab !== name; $('tab-' + tab).setAttribute('aria-selected', tab === name) }
+  if (name === 'log') loadCalls()
+}
+$('tab-make').addEventListener('click', () => pickTab('make'))
+$('tab-log').addEventListener('click', () => pickTab('log'))
+$('refresh').addEventListener('click', loadCalls)
+$('technical').addEventListener('change', () => $('lines').classList.toggle('hide-technical', !$('technical').checked))
+
+const seconds = (call) => call.startedAt && call.endedAt ? ', ' + Math.round((Date.parse(call.endedAt) - Date.parse(call.startedAt)) / 1000) + ' s' : ''
+
+async function loadCalls() {
+  readKey()
+  $('log-status').textContent = 'Loading...'
+  const reply = await api('calls').catch(() => undefined)
+  if (reply?.status === 404) refuseKey()
+  if (!reply?.ok) { $('log-status').textContent = reply?.status === 404 ? 'Enter the developer key above, then press Refresh.' : 'Could not load the calls. Press Refresh to try again.'; return }
+  const { calls } = await reply.json()
+  $('key-row').hidden = true
+  $('log-status').textContent = calls.length ? '' : 'No calls yet.'
+  $('calls').replaceChildren(...calls.map((call) => {
+    const item = document.createElement('li'), button = document.createElement('button')
+    button.textContent = new Date(call.at).toLocaleString('en-GB') + ' | ' + call.who + ' | ' + call.state.replace('_', ' ') + seconds(call)
+    button.addEventListener('click', () => openCall(call, button))
+    item.append(button)
+    return item
+  }))
+}
+
+let opened
+async function openCall(call, button) {
+  opened = call.id
+  for (const other of $('calls').querySelectorAll('button')) other.removeAttribute('aria-current')
+  button.setAttribute('aria-current', 'true')
+  $('log-title').textContent = button.textContent
+  $('lines').replaceChildren(); $('log-findings').replaceChildren(); $('log-summary').textContent = 'Loading...'
+  const reply = await api('calls/' + call.id).catch(() => undefined)
+  const log = reply?.ok ? await reply.json() : undefined
+  if (opened !== call.id) return // another one was picked since
+  $('log-summary').textContent = log ? log.summaryText ?? '' : 'This log could not be loaded, or has been deleted.'
+  if (!log) return
+  log.findings.forEach((finding) => showFinding(finding, $('log-findings'), 'lf-'))
+  const start = log.timeline[0]?.at
+  $('lines').replaceChildren(...log.timeline.map(({ at, event, text }) => {
+    const line = document.createElement('tr')
+    const spoken = event === 'said' ? 'CallAhead' : event.startsWith('heard') && event.endsWith('final') ? 'Restaurant' : ''
+    line.className = spoken === 'Restaurant' ? 'staff' : spoken || /^(tool|pressed|answered|hung up|failed|interrupted)/.test(event) ? '' : 'technical'
+    for (const words of [((at - start) / 1000).toFixed(1), spoken || event, text ?? '']) {
+      const cell = document.createElement('td'); cell.textContent = words; line.append(cell)
+    }
+    return line
+  }))
+}
+
 $('setup').addEventListener('submit', async (submit) => {
   submit.preventDefault()
-  if (!key) { key = $('key').value.trim(); sessionStorage.setItem('key', key) }
-  const plan = { spokenLang: 'en-GB', readingLang: 'en-GB',
+  readKey()
+  const plan = { spokenLang: $('spoken').value, readingLang: 'en-GB',
     questionIds: [...document.querySelectorAll('[name=topic]:checked')].map((box) => box.value),
     customQuestion: $('custom').value.trim() || undefined, introduceAs: $('introduce').value || undefined }
   $('start').disabled = true; $('status').textContent = 'Starting...'
   const reply = await api('calls', { method: 'POST', body: JSON.stringify(plan) })
   if (!reply.ok) {
-    if (reply.status === 404) { key = ''; sessionStorage.removeItem('key'); $('key-row').hidden = false }
+    if (reply.status === 404) refuseKey()
     $('status').textContent = reply.status === 404 ? 'That key was not accepted.' : 'Could not start: ' + (await reply.text())
     $('start').disabled = false
     return

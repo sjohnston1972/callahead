@@ -207,13 +207,16 @@ async function presentation(p: Omit<z.infer<typeof placeSchema>, 'id'>, key: Cry
   }
 }
 
+import { periodsSchema } from './hours'
 const DETAIL_FIELDS = [
+  'regularOpeningHours',
   'displayName', 'formattedAddress', 'addressComponents', 'primaryTypeDisplayName', 'photos',
   'timeZone', 'internationalPhoneNumber', 'websiteUri', 'accessibilityOptions',
 ].join(',')
 const website = z.object({ websiteUri: z.string().optional() })
 const detail = placeSchema.omit({ id: true, location: true }).extend({
   ...website.shape, formattedAddress: z.string(), internationalPhoneNumber: z.string().optional(),
+  regularOpeningHours: z.object({ periods: periodsSchema.optional() }).optional(),
   accessibilityOptions: z.object({
     wheelchairAccessibleEntrance: z.boolean().optional(),
     wheelchairAccessibleRestroom: z.boolean().optional(),
@@ -242,6 +245,11 @@ export async function websiteFor(env: Env, id: string, signal: AbortSignal) {
 type Details = Awaited<ReturnType<typeof lookUpDetails>>
 const recent = new WeakMap<D1Database, Map<string, { until: number; value: Details }>>()
 
+export function cachedDetails(env: Env, id: string) {
+  const entry = recent.get(env.DB)?.get(id)
+  return entry && entry.until > Date.now() ? entry.value : undefined
+}
+
 export async function details(env: Env, id: string, ip: string): Promise<Details> {
   const known = recent.get(env.DB) ?? new Map<string, { until: number; value: Details }>()
   recent.set(env.DB, known)
@@ -262,7 +270,7 @@ async function lookUpDetails(env: Env, id: string) {
     ...await presentation(p, await encryptionKey(env.SESSION_SECRET)),
     country: p.addressComponents.find(c => c.types.includes('country'))?.shortText,
     zone: p.timeZone?.id, address: p.formattedAddress, site: p.websiteUri,
-    phone: Boolean(p.internationalPhoneNumber?.trim()),
+    phone: p.internationalPhoneNumber?.trim(), periods: p.regularOpeningHours?.periods,
     googleListing: flags ? {
       wheelchairEntrance: flags.wheelchairAccessibleEntrance ?? null,
       wheelchairToilet: flags.wheelchairAccessibleRestroom ?? null,

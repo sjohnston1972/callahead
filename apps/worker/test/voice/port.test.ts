@@ -8,7 +8,8 @@ import { fakeCall, testPlan } from './fake-call'
 
 const reports: CallReport[] = []
 let databaseWorks = true
-vi.mock('../../src/api/call-store', () => ({
+vi.mock('../../src/api/call-store', async (original) => ({
+  ...(await original<typeof import('../../src/api/call-store')>()),
   recordCall: async (_env: Env, report: CallReport) => {
     if (!databaseWorks) throw new Error('secret words')
     reports.push(structuredClone(report))
@@ -79,6 +80,12 @@ it('tries again when the database was down at the end of the call', async () => 
 
 it('never rings anyone while calls are switched off', async () => {
   const env = { REAL_CALLS_ENABLED: 'false' } as Env
-  const call = { callId: 'c1', kind: 'real', to: '+447700900123', plan: testPlan } as const
+  const call = { callId: 'c1', kind: 'real', to: '+447700900123', timeZone: 'Europe/Lisbon', plan: testPlan } as const
   expect(await startCall(env, call)).toEqual({ ok: false, reason: 'calls_disabled' })
+})
+
+it('answers 400, so that the API can explain it, when the question holds contact details', async () => {
+  const call = fakeCall()
+  const plan = { ...testPlan, customQuestion: 'Can you ring me on 07700 900123?' }
+  expect((await call.ask('start', { callId: 'c1', kind: 'real', to: '+351210000000', timeZone: 'Europe/Lisbon', plan })).status).toBe(400)
 })

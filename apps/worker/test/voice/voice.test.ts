@@ -1,4 +1,6 @@
 import { createHmac } from 'node:crypto'
+import { readFileSync, readdirSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Env } from '../../src/env'
 import { handleVoice } from '../../src/voice/handler'
@@ -12,6 +14,20 @@ const sign = (url: string, fields: Record<string, string> = {}) =>
     .update(url + Object.keys(fields).sort().map((k) => k + fields[k]).join(''))
     .digest('base64')
 
+/** The real tables, in memory, behind the part of D1 that the test page uses. */
+function database() {
+  const sql = new DatabaseSync(':memory:')
+  for (const file of readdirSync('migrations').sort()) sql.exec(readFileSync(`migrations/${file}`, 'utf8'))
+  const prepare = (query: string) => ({
+    bind: (...values: string[]) => ({
+      run: () => sql.prepare(query).run(...values),
+      all: async () => ({ results: sql.prepare(query).all(...values) }),
+    }),
+  })
+  const batch = async (statements: { run: () => unknown }[]) => statements.map((statement) => statement.run())
+  return { sql, DB: { prepare, batch } as unknown as D1Database }
+}
+
 const reached: string[] = []
 const sentToSession: string[] = []
 const env = {
@@ -20,6 +36,8 @@ const env = {
   TWILIO_ACCOUNT_SID: 'AC1',
   TWILIO_FROM_NUMBER: '+441632960000',
   MAX_CALL_SECONDS: '300',
+  CAPTION_RETENTION_DAYS: '30',
+  DB: database().DB,
   DEV_TOOLS_ENABLED: 'false',
   DEV_CALL_NUMBER: '+447700900123',
   CALL_SESSION: {
@@ -127,6 +145,30 @@ describe('routes', () => {
     expect(sentToSession).toHaveLength(before)
   })
 
+  it('lists every call for the call log, newest first, and only with the key', async () => {
+    const { sql, DB } = database()
+    const ask = (path: string, init: RequestInit = {}, key = 'k') =>
+      handleVoice(
+        new Request(`http://localhost${path}`, { ...init, headers: { Authorization: `Bearer ${key}` } }),
+        { ...env, DB, DEV_TOOLS_ENABLED: 'true', DEV_TOOLS_KEY: 'k', DEV_ROBOT_APP: 'AP1' },
+        ctx,
+      )
+    const body = JSON.stringify({ spokenLang: 'en-GB', readingLang: 'en-GB', questionIds: ['peanuts'] })
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+    sql.exec(`INSERT INTO test_calls VALUES('old', 'phone', '${daysAgo(31)}');
+      INSERT INTO users(id) VALUES('u');
+      INSERT INTO calls(id, user_id, venue_id, state, is_demo, created_at) VALUES('judge', 'u', 'casa-lima-demo', 'complete', 1, '${daysAgo(2)}')`)
+    await ask('/dev/calls', { method: 'POST', body })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await ask('/dev/calls?robot=menu', { method: 'POST', body })
+
+    expect((await ask('/dev/calls', {}, 'wrong')).status).toBe(404)
+    const { calls } = (await (await ask('/dev/calls')).json()) as { calls: { who: string; state: string }[] }
+    expect(calls.map(({ who }) => who)).toEqual(['robot menu', 'phone', 'demo'])
+    expect(calls[0]?.state).toBe('no log') // the stand-in session has none
+    expect(sql.prepare("SELECT count(*) AS n FROM test_calls WHERE id = 'old'").get()).toEqual({ n: 0 })
+  })
+
   it('serves the test page only when developer tools are on, with scripts locked to our own', async () => {
     const page = (overrides: Partial<Env>) =>
       handleVoice(new Request('http://localhost/dev/call-test'), { ...env, ...overrides }, ctx)
@@ -161,9 +203,10 @@ describe('conversation', () => {
   it('describes the connection with one voice per language', () => {
     const xml = relayTwiml('callahead.test', 'c1', 'pt-PT')
     expect(xml).toContain('url="wss://callahead.test/twilio/relay/c1"')
-    expect(xml.match(/<Language /g)).toHaveLength(2)
+    // All four, because staff may ask for another language. We listen for the language of the call.
+    expect(xml.match(/<Language /g)).toHaveLength(4)
+    expect(xml).toContain('transcriptionLanguage="pt-PT"')
     const english = relayTwiml('callahead.test', 'c1', 'en-GB')
-    expect(english.match(/<Language /g)).toHaveLength(1)
     // Hints must never push an unclear answer towards good news.
     expect(/ hints="([^"]+)"/.exec(english)?.[1]).not.toMatch(/free|safe|yes|separate/i)
   })

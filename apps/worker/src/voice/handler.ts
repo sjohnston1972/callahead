@@ -1,7 +1,8 @@
 // Twilio webhooks, the ConversationRelay WebSocket, and developer-only test routes.
 import type { Env } from '../env'
 import { CallPlanSchema } from './agent'
-import { askSession } from './session'
+import { robotTwiml } from './robot'
+import { askSession, readCall } from './session'
 import { testPage } from './test-page'
 import { isFromTwilio } from './twilio'
 
@@ -11,7 +12,7 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
   const url = new URL(request.url)
   if (url.pathname.startsWith('/dev/')) return handleDev(request, env, url)
 
-  const [, action, callId] = /^\/twilio\/(voice|status|connect-ended|relay)\/([\w-]{1,64})$/.exec(url.pathname) ?? []
+  const [, action, callId] = /^\/twilio\/(voice|status|amd|connect-ended|relay|robot)\/([\w-]{1,64})$/.exec(url.pathname) ?? []
   if (!action || !callId) return notFound()
 
   const signature = request.headers.get('X-Twilio-Signature')
@@ -31,6 +32,11 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
     return new Response('Forbidden', { status: 403 })
   }
 
+  if (action === 'robot') {
+    if (env.DEV_TOOLS_ENABLED !== 'true') return notFound()
+    const [scene = '', line] = callId.split('-')
+    return new Response(robotTwiml(env.APP_HOST, scene, Number(line)), { headers: { 'Content-Type': 'text/xml' } })
+  }
   if (action === 'voice') return askSession(env, callId, 'voice')
   if (action === 'status') {
     return askSession(env, callId, 'status', {
@@ -40,6 +46,12 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
         sequence: Number(fields.SequenceNumber) || 0,
         callSid: fields.CallSid,
       }),
+    })
+  }
+  if (action === 'amd') {
+    return askSession(env, callId, 'amd', {
+      method: 'POST',
+      body: JSON.stringify({ answeredBy: fields.AnsweredBy ?? 'unknown', callSid: fields.CallSid }),
     })
   }
   // connect-ended: the conversation is over, so hang up.
@@ -63,11 +75,19 @@ async function handleDev(request: Request, env: Env, url: URL): Promise<Response
     const plan = CallPlanSchema.safeParse(await request.json().catch(() => null))
     if (!plan.success) return new Response('Choose at least one question', { status: 400 })
     const callId = crypto.randomUUID()
+    const robot = url.searchParams.get('robot')
+    const to = robot === null ? env.DEV_CALL_NUMBER : `app:${env.DEV_ROBOT_APP ?? ''}`
+    const who = robot === null ? 'phone' : `robot ${/^[a-z]{1,20}$/.test(robot) ? robot : ''}`.trim()
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM test_calls WHERE created_at <= ?').bind(logStart(env)),
+      env.DB.prepare('INSERT INTO test_calls(id, who, created_at) VALUES(?, ?, ?)').bind(callId, who, new Date().toISOString()),
+    ])
     return askSession(env, callId, 'start', {
       method: 'POST',
-      body: JSON.stringify({ callId, to: env.DEV_CALL_NUMBER, plan: plan.data }),
+      body: JSON.stringify({ callId, kind: 'test', to, timeZone: 'Europe/Lisbon', plan: plan.data }),
     })
   }
+  if (request.method === 'GET' && url.pathname === '/dev/calls') return callLog(env)
   const [, callId, action = 'state'] = /^\/dev\/calls\/([\w-]{1,64})(?:\/(events|messages|end))?$/.exec(url.pathname) ?? []
   if (!callId) return notFound()
   const isWrite = action === 'messages' || action === 'end'
@@ -77,6 +97,27 @@ async function handleDev(request: Request, env: Env, url: URL): Promise<Response
     headers: request.headers,
     ...(isWrite ? { body: await request.text() } : {}),
   })
+}
+
+/** Older calls have lost their log, because it is deleted after 30 days. */
+const logStart = (env: Env) => new Date(Date.now() - Number(env.CAPTION_RETENTION_DAYS) * 86_400_000).toISOString()
+
+/** The newest calls of every kind. What was said is asked for one call at a time. */
+async function callLog(env: Env): Promise<Response> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, who, created_at AS at FROM test_calls WHERE created_at > ?1
+     UNION ALL SELECT id, CASE WHEN is_demo = 1 THEN 'demo' ELSE 'restaurant' END, created_at FROM calls WHERE created_at > ?1
+     ORDER BY at DESC LIMIT 40`,
+  )
+    .bind(logStart(env))
+    .all<{ id: string; who: string; at: string }>()
+  const calls = await Promise.all(
+    results.map(async (row) => {
+      const live = await readCall(env, row.id).catch(() => null)
+      return { ...row, state: live?.state ?? 'no log', startedAt: live?.startedAt, endedAt: live?.endedAt }
+    }),
+  )
+  return Response.json({ calls }, { headers: { 'Cache-Control': 'no-store' } })
 }
 
 /** Compares hashes, so the time taken does not reveal how much of a guess was right. */

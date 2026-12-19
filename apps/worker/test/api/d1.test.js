@@ -83,7 +83,7 @@ afterEach(() => {
 })
 
 it('sets a host cookie, stores only its hash and rejects missing or incorrect CSRF and foreign origins', async () => {
-  expect(guest.data.calling).toEqual({ allowed: false, quota: null, reason: 'calls_disabled' })
+  expect(guest.data.calling).toEqual({ allowed: false, quota: null, reason: 'sign_in_required' })
   expect(guest.headers.Cookie).toMatch(/^__Host-callahead=[a-f0-9]{64}$/)
   expect(sql.prepare('SELECT id_hash FROM sessions').get().id_hash).not.toBe(guest.headers.Cookie.split('=')[1])
   expect((await request('/session')).headers.get('Set-Cookie')).toContain('Path=/; HttpOnly; Secure; SameSite=Lax')
@@ -236,15 +236,15 @@ it('uses only published evidence, excludes no, requires unanimous yes across all
   const first = (await search(topics)).results[0]
   expect(first).toMatchObject({ filterResult: 'unknown', websiteStatus: 'not_checked' })
   expect(first.distanceMetres).toBeUndefined()
-  expect(sql.prepare('SELECT * FROM venues').get()).toMatchObject({ timezone: 'Europe/Lisbon', default_spoken_lang: 'pt-PT' })
+  expect(sql.prepare('SELECT * FROM venues WHERE id=?').get(first.id)).toMatchObject({ timezone: 'Europe/Lisbon', default_spoken_lang: 'pt-PT' })
   expect(sql.prepare('SELECT * FROM website_checks').all()).toHaveLength(0)
   sql.exec("INSERT INTO users(id) VALUES('u')")
   sql.prepare("INSERT INTO website_checks(id,venue_id,status) VALUES('w',?,'guide_found')").run(first.id)
-  sql.prepare("INSERT INTO calls(id,user_id,venue_id,state) VALUES('c','u',?,'complete')").run(first.id)
   function publish(id, topic, value) {
+    sql.prepare("INSERT INTO calls(id,user_id,venue_id,state) VALUES(?,'u',?,'complete')").run(id,first.id)
     const findings = [{ topic, value, status: value === 'unknown' ? 'unsure' : 'answered', text: 'answer', caveats: [] }]
     sql.prepare(`INSERT INTO reports(id,venue_id,user_id,call_id,published_json,published_at)
-      VALUES(?,?,'u','c',?,?)`).run(id, first.id, JSON.stringify({ findings }), new Date().toISOString())
+      VALUES(?,?,'u',?,?,?)`).run(id, first.id, id, JSON.stringify({ findings }), new Date().toISOString())
   }
   publish('1', 'milk', 'yes')
   expect((await search(topics)).results[0]).toMatchObject({ id: first.id, filterResult: 'unknown', websiteStatus: 'guide_found' })
@@ -404,7 +404,7 @@ it('isolates ordinary users and counts UTC days, months and the shared daily cap
   sql.exec(`INSERT INTO users(id,email) VALUES('a','a@example.test'),('b','b@example.test');
     INSERT INTO venues(id,created_at) VALUES('v','now');
     INSERT INTO calls(id,user_id,venue_id,state,created_at,idempotency_key) VALUES
-      ('active','a','v','connected','2026-05-12T00:00:00Z','same'),
+      ('active','a','v','connected','2026-05-12T12:00:00Z','same'),
       ('yesterday','a','v','complete','2026-05-11T23:59:59Z',NULL),
       ('old','a','v','complete','2026-04-30T23:59:59Z',NULL),
       ('other','b','v','complete','2026-05-12T01:00:00Z','same')`)
@@ -463,7 +463,7 @@ it('removes only expired data from all five tables', async () => {
     INSERT INTO calls(id,user_id,venue_id,state) VALUES('c','u','v','complete');
     INSERT INTO report_previews(id,call_id,user_id,expires_at) VALUES
       ('old','c','u','2000'),('live','c','u','2099');
-    INSERT INTO sessions VALUES('old',NULL,'csrf','1999','2000');
+    INSERT INTO sessions(id_hash,user_id,csrf_token,created_at,expires_at) VALUES('old',NULL,'csrf','1999','2000');
     INSERT INTO sign_in_tokens VALUES('old','a@example.test','/','2000',NULL);
     INSERT INTO idempotency_keys(key,owner,route,created_at) VALUES('old','u','/','2000');
     INSERT INTO rate_limits VALUES('old','1999','2000',1)`)
@@ -677,7 +677,10 @@ it('honours do_not_call, excludes demos, withdrawn and private fields, and accep
     ('c','u','v','complete','${date}',0),('d','u','v','complete','2026-04-01T00:00:00Z',1)`)
   const finding = { topic:'milk', status:'answered', value:'no', text:soup, caveats:[] }
   for (const id of ['public','withdrawn','private','foreign']) {
-    sql.prepare('INSERT INTO reports VALUES(?,?,?, ?,?,?,?,?)').run(id,id==='foreign'?'other':'v','c','u',
+    const venueId=id==='foreign'?'other':'v'
+    sql.prepare("INSERT INTO calls(id,user_id,venue_id,state) VALUES(?,'u',?,'complete')").run(id,venueId)
+    sql.prepare(`INSERT INTO reports(id,venue_id,call_id,user_id,published_json,observed_at,published_at,withdrawn_at)
+      VALUES(?,?,?,?,?,?,?,?)`).run(id,venueId,id,'u',
       JSON.stringify([id==='private'?{ ...finding, userId:'u' }:finding]),date,date,id==='withdrawn'?date:null)
   }
   const data = { targetType:'report', targetId:'public', text:'This changed recently.' }
@@ -905,7 +908,8 @@ it('checks malformed reports independently of website ordering',async ()=>{
   const {id}= (await search()).results[0]
   sql.exec("INSERT INTO users(id) VALUES('u')")
   sql.prepare("INSERT INTO calls(id,user_id,venue_id,state) VALUES('c','u',?,'complete')").run(id)
-  sql.prepare("INSERT INTO reports VALUES('r',?,'c','u','{','now','now',NULL)").run(id)
+  sql.prepare(`INSERT INTO reports(id,venue_id,call_id,user_id,published_json,observed_at,published_at)
+    VALUES('r',?,'c','u','{','now','now')`).run(id)
   expect((await search(['milk'])).results[0].filterResult).toBe('unknown')
 })
 
@@ -1009,4 +1013,377 @@ it('overlaps candidate requests and applies the text limit in link order',async 
   expect(result.incomplete).toBe('budget')
   expect(result.documents.map(d=>new URL(d.sourceUrl).pathname)).toEqual(['/','/menu1','/menu2','/menu3','/menu4'])
   expect(result.documents.flatMap(d=>d.pages).reduce((n,p)=>n+p.text.length+32,0)).toBeLessThanOrEqual(120000)
+})
+
+import * as contract from '@callahead/contract'
+import { recordCall } from '../../src/api/call-store'
+import * as voice from '../../src/voice/session'
+vi.mock('../../src/voice/session', () => ({
+  askSession: vi.fn(), startCall: vi.fn(), readCall: vi.fn(), watchCall: vi.fn(), sendFollowUp: vi.fn(), endCall: vi.fn()
+}))
+
+const plan = { branchId: 'v', readingLang: 'en-GB', spokenLang: 'en-GB', questionIds: ['peanuts'] }
+const demoPlan = { ...plan, branchId: 'casa-lima-demo', answerLang: 'pt-PT', phoneNumber: '+447700900123', consent: true }
+async function actor(id = 'u') {
+  const browser = await session()
+  sql.prepare('INSERT OR IGNORE INTO users(id,is_demo) VALUES(?,?)').run(id, Number(id === 'demo'))
+  sql.prepare('UPDATE sessions SET user_id=? WHERE csrf_token=?').run(id, browser.data.csrfToken)
+  return browser.headers
+}
+async function setupCalls(id) {
+  vi.resetAllMocks()
+  restaurant({ place: { ...listing, websiteUri: undefined, timeZone: { id: 'Europe/London' } } })
+  env.REAL_CALLS_ENABLED = 'true'
+  env.DEMO_CALLS_PER_NUMBER_PER_DAY = '1'
+  voice.startCall.mockResolvedValue({ ok: true, state: 'queued' })
+  voice.readCall.mockResolvedValue(null)
+  return actor(id)
+}
+async function checkResponse(response, status, schema) {
+  const r = await response
+  expect(r.status).toBe(status)
+  if (status === 204) return
+  const data = await r.json()
+  expect((status >= 400 ? ErrorResponseSchema : schema).parse(data)).toEqual(data)
+  return data
+}
+const keyed = (h, key = crypto.randomUUID()) => ({ ...h, 'Idempotency-Key': key })
+const start = (h, status = 201, data = plan, key) => checkResponse(post(data.answerLang ? '/demo/calls' : '/calls', data, keyed(h, key)), status, contract.StartCallResponseSchema)
+const snapshot = (h, id) => checkResponse(request('/calls/' + id, h), 200, contract.CallSnapshotSchema)
+const finish = (callId, seq = 5) => recordCall(env, {callId, lastSeq: seq, attempt: 1, state: 'complete', revision: 1, endedAt: new Date().toISOString(),
+  result: {summaryText: 'Summary', findings: [{id: 'f' + callId, questionId: 'peanuts', topic: 'peanuts', source: 'staff', observedAt: new Date().toISOString(),
+    status: 'answered', value: 'partial', text: 'Ask first', caveats: ['Shared fryer'], eligibleForSharing: true}],
+    followUps: [{ messageId: 'm' + callId, clientMessageId: 'one', text: 'More?', status: 'spoken' }]}})
+it('orders sign-in, CSRF, key, validation, branch and switch checks', async () => {
+  const h = await setupCalls()
+  env.REAL_CALLS_ENABLED = 'false'
+  await start(guest.headers, 401)
+  await start({ ...h, 'X-CSRF-Token': '' }, 403)
+  await checkResponse(post('/calls', plan, h), 400)
+  await start(h, 400, { ...plan, spokenLang: 'es-ES' })
+  await start(h, 404, { ...plan, branchId: 'missing' })
+  await start(h, 503)
+  expect(voice.startCall).not.toHaveBeenCalled()
+})
+it('admits one simultaneous start and replays the winner', async () => {
+  const h = await setupCalls()
+  const results = await Promise.all(['one', 'two'].map(k => post('/calls', plan, keyed(h, k))))
+  const i = results.findIndex(r => r.status === 201)
+  expect(i).toBeGreaterThanOrEqual(0)
+  const first = await checkResponse(results[i], 201, contract.StartCallResponseSchema)
+  await checkResponse(results[1 - i], 409)
+  expect(await start(h, 201, plan, ['one', 'two'][i])).toEqual(first)
+  expect(voice.startCall).toHaveBeenCalledTimes(1)
+  expect((await session(h.Cookie)).data.activeCallId).toBe(first.callId)
+  sql.exec("UPDATE calls SET scheduled_for=NULL,created_at='2020-01-01'")
+  expect((await session(h.Cookie)).data.activeCallId).toBeNull()
+  await start(h)
+})
+it('counts UTC starts and checks recent results before quota and global limits', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-09-01T23:59:59Z'))
+  const h = await setupCalls()
+  env.USER_CALLS_PER_DAY = env.GLOBAL_CALLS_PER_DAY = '1'
+  await finish((await start(h)).callId)
+  expect((await start(h, 409)).error.code).toBe('recent_check_exists')
+  const confirmed = { ...plan, confirmRecentCheck: true }
+  await start(h, 429, confirmed)
+  expect((await session(h.Cookie)).data.calling.reason).toBe('quota_reached')
+  await start(await actor('b'), 429, confirmed)
+  vi.setSystemTime(new Date('2026-09-02T00:00:00Z'))
+  env.USER_CALLS_PER_MONTH = '1'
+  await start(h, 429, confirmed)
+  env.USER_CALLS_PER_MONTH = '2'
+  await start(h, 201, confirmed)
+})
+it('releases refusals but preserves uncertain attempts and keys', async () => {
+  const h = await setupCalls()
+  for (const [reason, status] of [['refused', 500], ['unfit_question', 400], ['calls_disabled', 503]]) {
+    voice.startCall.mockResolvedValueOnce({ ok: false, reason })
+    await start(h, status)
+    expect((await session(h.Cookie)).data.calling.quota.usedToday).toBe(0)
+  }
+  voice.startCall.mockRejectedValueOnce(new Error())
+  await start(h, 500, plan, 'uncertain')
+  await start(h, 409, plan, 'uncertain')
+  expect((await session(h.Cookie)).data.calling.quota.usedToday).toBe(1)
+}, 10000)
+it.each([false, true])('isolates every call operation including demo=%s', async demo => {
+  const h = await setupCalls(demo ? 'demo' : 'a'), other = await actor(demo ? 'demo' : 'b')
+  const { callId } = await start(h, 201, demo ? demoPlan : plan)
+  const path = '/calls/' + callId
+  for (const suffix of ['', '/events']) await checkResponse(request(path + suffix, other), 404)
+  for (const suffix of ['/follow-ups', '/end', '/preview']) await checkResponse(post(path + suffix, {}, keyed(other)), 404)
+  expect((await checkResponse(request('/calls', other), 200, contract.CallListResponseSchema)).calls).toEqual([])
+  expect(voice.readCall).not.toHaveBeenCalled()
+  expect(voice.watchCall).not.toHaveBeenCalled()
+  if (demo) {
+    await start(other, 429, demoPlan)
+    await start(other, 201, { ...demoPlan, phoneNumber: '+351912345678' })
+    await finish(callId)
+    await checkResponse(post(path + '/preview', { revision: 1, findingIds: ['f' + callId] }, h), 403)
+  }
+})
+it('passes events, deduplicates follow-ups, accepts end and maps port failures', async () => {
+  const h = await setupCalls(), path = '/calls/' + (await start(h)).callId
+  voice.watchCall.mockResolvedValue(new Response('stream'))
+  const stream = await request(path + '/events?after=2', h)
+  expect(stream.headers.get('Cache-Control')).toBe('no-store')
+  expect(await stream.text()).toBe('stream')
+  voice.sendFollowUp.mockResolvedValue({ messageId: 'm', status: 'accepted' })
+  const send = (clientMessageId, status) => checkResponse(post(path + '/follow-ups', { clientMessageId, text: 'More?' }, keyed(h)), status, contract.FollowUpResponseSchema)
+  expect(await send('a', 202)).toEqual(await send('a', 202))
+  expect(voice.sendFollowUp).toHaveBeenCalledTimes(1)
+  voice.sendFollowUp.mockResolvedValueOnce('not_connected').mockResolvedValueOnce('too_many')
+  await send('b', 409)
+  await send('c', 429)
+  sql.exec("UPDATE calls SET state='connected'")
+  voice.endCall.mockResolvedValue('ending')
+  for (let i = 0; i < 2; i++) await checkResponse(post(path + '/end', {}, keyed(h)), 202, contract.EndCallResponseSchema)
+})
+it('keeps final data through duplicate and older reports, including late doNotCall', async () => {
+  const h = await setupCalls(), { callId } = await start(h)
+  await finish('unknown')
+  await finish(callId)
+  await recordCall(env, { callId, state: 'failed', lastSeq: 5, revision: 0, attempt: 0, result: { findings: [], followUps: [] } })
+  await recordCall(env, { callId, state: 'connected', lastSeq: 2, revision: 0, attempt: 1, doNotCall: true })
+  expect(await snapshot(h, callId)).toMatchObject({ lastSeq: 5, state: 'complete', summaryText: 'Summary', findings: [{ eligibleForSharing: true }], followUps: [{ text: 'More?' }] })
+  expect(sql.prepare("SELECT do_not_call FROM venues WHERE id='v'").get().do_not_call).toBe(1)
+})
+it('freezes approved answers, enforces revision, expiry and ownership, retains reports and withdraws twice', async () => {
+  const h = await setupCalls(), other = await actor('b'), { callId } = await start(h, 201, { ...plan, customQuestion: 'More?' })
+  await finish(callId)
+  const preview = (status = 200, revision = 1, id = 'f' + callId) => checkResponse(post('/calls/' + callId + '/preview', { revision, findingIds: [id] }, h), status, contract.PreviewResponseSchema)
+  const publish = (p, status = 201, user = h, key) => checkResponse(post('/reports', { previewId: p.previewId }, keyed(user, key)), status, contract.PublishResponseSchema)
+  await preview(409, 0)
+  const second = await start(other, 201, { ...plan, confirmRecentCheck: true })
+  await finish(second.callId)
+  await preview(400, 1, 'f' + second.callId)
+  const stale = await preview()
+  sql.exec('UPDATE calls SET revision=2')
+  await publish(stale, 409)
+  const expired = await preview(200, 2)
+  sql.exec("UPDATE report_previews SET expires_at='2000'")
+  await publish(expired, 409)
+  const p = await preview(200, 2)
+  await publish(p, 404, other)
+  const { reportId } = await publish(p, 201, h, 'original')
+  expect(await publish(p)).toEqual({ reportId })
+  const remove = (user, status) => checkResponse(request('/reports/' + reportId, user, undefined, 'DELETE'), status)
+  await remove(other, 404)
+  sql.exec("UPDATE calls SET ended_at='2020-01-01T00:00:00Z'")
+  await cleanupExpired(env)
+  const saved = await snapshot(h, callId)
+  expect(saved.customQuestion).toBeUndefined()
+  expect(saved.summaryText).toBeUndefined()
+  expect(saved.followUps[0].text).toBeNull()
+  const reports = async () => (await checkResponse(request('/restaurants/v'), 200, contract.BranchDetailSchema)).reports
+  expect(await reports()).toMatchObject([{ ...p.report, id: reportId }])
+  await remove(h, 204)
+  await remove(h, 204)
+  expect((await publish(p, 409)).error.code).toBe('stale_preview')
+  expect((await publish(p, 409, h, 'original')).error.code).toBe('stale_preview')
+  expect(await reports()).toEqual([])
+})
+it('saves and clears preferences', async () => {
+  const h = await setupCalls()
+  const path = '/preferences'
+  const defaults = await checkResponse(request(path, h), 200, contract.PreferencesSchema)
+  for (const data of [{ ...defaults, needs: ['peanuts'] }, defaults]) {
+    expect(await checkResponse(request(path, { ...h, 'Content-Type': 'application/json' }, JSON.stringify(data), 'PUT'), 200, contract.PreferencesSchema)).toEqual(data)
+    expect(await checkResponse(request(path, h), 200, contract.PreferencesSchema)).toEqual(data)
+  }
+})
+it('checks demo consent, routing and cleanup', async () => {
+  const h = await setupCalls('demo')
+  const detail = await checkResponse(request('/restaurants/casa-lima-demo'), 200, contract.BranchDetailSchema)
+  expect(detail.name).toBe('Casa Lima (demo)')
+  expect(remote).not.toHaveBeenCalled()
+  await start(h, 403)
+  await start(h, 400, { ...demoPlan, consent: false })
+  const { callId } = await start(h, 201, demoPlan)
+  expect(voice.startCall.mock.calls[0][1]).toMatchObject({ kind: 'demo', plan: { spokenLang: 'pt-PT' } })
+  await recordCall(env, { callId, attempt: 1, lastSeq: 2, state: 'declined', revision: 0, doNotCall: true })
+  sql.exec("UPDATE calls SET created_at='2020-01-01'")
+  await cleanupExpired(env)
+  expect(sql.prepare('SELECT to_number FROM calls').get().to_number).toBeNull()
+  expect(sql.prepare("SELECT do_not_call FROM venues WHERE id='casa-lima-demo'").get().do_not_call).toBe(0)
+})
+
+
+it('keeps demo preferences private to each browser', async () => {
+  const a = await setupCalls('demo'), b = await actor('demo')
+  const read = h => checkResponse(request('/preferences', h), 200, contract.PreferencesSchema)
+  const original = await read(a)
+  const saved = { ...original, needs: ['peanuts'] }
+  await checkResponse(request('/preferences', { ...a, 'Content-Type': 'application/json' }, JSON.stringify(saved), 'PUT'), 200, contract.PreferencesSchema)
+  expect(await read(a)).toEqual(saved)
+  expect(await read(b)).toEqual(original)
+})
+it('holds a scheduled call, sends only the server number and merges live parts', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-10-01T01:00:00Z'))
+  const h = await setupCalls()
+  remote.mockImplementation(async () => Response.json({...listing, internationalPhoneNumber: '+44 20 7123 4567',
+    regularOpeningHours: { periods: [{ open: { day: 4, hour: 12 }, close: { day: 4, hour: 18 } }] }}))
+  const result = await start(h, 201, { ...plan, to: '+14155550123' })
+  expect(result.scheduledFor).toBe('2026-10-01T11:00:00.000Z')
+  expect(voice.startCall.mock.calls[0][1]).toMatchObject({ to: '+442071234567', scheduledFor: result.scheduledFor })
+  vi.advanceTimersByTime(700000)
+  await start(h, 409)
+  voice.readCall.mockResolvedValue({ state: 'connected', lastSeq: 3, revision: 0, captions: [], followUps: [], findings: [], statusDetail: 'Talking' })
+  expect(await snapshot(h, result.callId)).toMatchObject({ state: 'connected', statusDetail: 'Talking', lastSeq: 3 })
+  expect((await snapshot(h, result.callId)).scheduledFor).toBeUndefined()
+})
+it('paginates tied times without Google and returns snapshots when Google fails', async () => {
+  const h = await setupCalls()
+  for (let i = 0; i < 21; i++) sql.prepare(`INSERT INTO calls(id,user_id,venue_id,state,created_at,spoken_lang,reading_lang,question_ids_json)
+    VALUES(?,'u','v','failed','2026-01-01T00:00:00Z','en-GB','en-GB','[]')`).run(String(i))
+  const page = cursor => checkResponse(request('/calls' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), h), 200, contract.CallListResponseSchema)
+  const first = await page()
+  expect(first.calls).toHaveLength(20)
+  const last = await page(first.nextCursor)
+  expect(last.nextCursor).toBeNull()
+  expect(new Set([...first.calls, ...last.calls].map(c => c.id)).size).toBe(21)
+  expect(remote).not.toHaveBeenCalled()
+  remote.mockRejectedValue(new Error())
+  expect((await snapshot(h, '0')).branch.name).toBeTruthy()
+})
+it('rejects personal text in caveats and hides custom answers after retention', async () => {
+  const h = await setupCalls(), { callId } = await start(h)
+  await finish(callId)
+  const preview = () => checkResponse(post('/calls/' + callId + '/preview', { revision: 1, findingIds: ['f' + callId] }, h), 400)
+  for (const value of ['mail@example.test', '+44 1234 567890', 'example.test/path']) {
+    sql.prepare('UPDATE findings SET caveats_json=?').run(JSON.stringify([value]))
+    await preview()
+  }
+  sql.exec("UPDATE findings SET question_id='custom',topic='custom',original_text='private',eligible_for_sharing=0")
+  await preview()
+  sql.exec("UPDATE calls SET ended_at='2020-01-01T00:00:00Z'")
+  await cleanupExpired(env)
+  expect(sql.prepare('SELECT text,original_text FROM findings').get()).toEqual({ text: null, original_text: null })
+  expect(sql.prepare('SELECT session_id,to_number FROM calls').get()).toEqual({ session_id: null, to_number: null })
+  expect((await snapshot(h, callId)).findings[0].text).toBe('')
+})
+it('rejects uncallable branches, missing keys, unknown calls and invalid owners', async () => {
+  const h = await setupCalls()
+  await start(h, 403, { ...plan, branchId: 'casa-lima-demo' })
+  await start(h, 403, demoPlan)
+  sql.exec("UPDATE venues SET do_not_call=1 WHERE id='v'")
+  await start(h, 403)
+  sql.exec("UPDATE venues SET do_not_call=0 WHERE id='v'")
+  remote.mockImplementation(async () => Response.json({ ...listing, internationalPhoneNumber: '+14155550123' }))
+  await start(h, 403)
+  for (const suffix of ['', '/events']) await checkResponse(request('/calls/missing' + suffix, h), 404)
+  for (const suffix of ['/follow-ups', '/end', '/preview']) await checkResponse(post('/calls/missing' + suffix, {}, keyed(h)), 404)
+  await checkResponse(post('/reports', {}, h), 400)
+  await checkResponse(request('/reports/missing', h, undefined, 'DELETE'), 404)
+})
+it('separates demo caps from real caps and limits repeated attempts from one network', async () => {
+  const h = await setupCalls('demo'), other = await actor('demo')
+  env.DEMO_CALLS_PER_DAY = '1'
+  await start(h, 201, demoPlan)
+  await start(other, 429, { ...demoPlan, phoneNumber: '+351912345678' })
+  expect((await session(other.Cookie)).data.calling.reason).toBe('daily_cap_reached')
+  await start(await actor('real'))
+  env.DEMO_CALLS_PER_DAY = '50'
+  for (let i = 0; i < 8; i++) await start(h, 409, demoPlan)
+  expect((await start(h, 429, demoPlan)).error.code).toBe('rate_limited')
+})
+it('replays simultaneous starts and enforces one published report per call', async () => {
+  const h = await setupCalls()
+  const [a, b] = await Promise.all([start(h, 201, plan, 'same'), start(h, 201, plan, 'same')])
+  expect(a).toEqual(b)
+  expect(voice.startCall).toHaveBeenCalledTimes(1)
+  await finish(a.callId)
+  const make = () => checkResponse(post('/calls/' + a.callId + '/preview', { revision: 1, findingIds: ['f' + a.callId] }, h), 200, contract.PreviewResponseSchema)
+  const previews = await Promise.all([make(), make()])
+  const publish = (p, key) => post('/reports', { previewId: p.previewId }, keyed(h, key))
+  const results = await Promise.all(previews.map((p, i) => publish(p, String(i))))
+  const i = results.findIndex(r => r.status === 201)
+  const first = await checkResponse(results[i], 201, contract.PublishResponseSchema)
+  await checkResponse(results[1 - i], 409)
+  expect(await checkResponse(publish(previews[i], String(i)), 201, contract.PublishResponseSchema)).toEqual(first)
+})
+
+it('loads 0003 without a byte order mark', () => {
+  expect(readFileSync(new URL('../../migrations/0003_calls.sql', import.meta.url), 'utf8').charCodeAt(0)).not.toBe(0xfeff)
+})
+it.each(['queued','ringing','connected','ending','summarising'])('expires stuck %s consistently', async state => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const h = await setupCalls(), { callId } = await start(h)
+  const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString()
+  const queued = state === 'queued'
+  sql.prepare('UPDATE calls SET state=?,updated_at=?,scheduled_for=?').run(state, ago(queued ? 100 : 29), queued ? ago(-10) : null)
+  await cleanupExpired(env)
+  expect((await session(h.Cookie)).data.activeCallId).toBe(callId)
+  await start(h, 409)
+  if (queued) {
+    sql.prepare('UPDATE calls SET updated_at=?,scheduled_for=?').run(ago(9), ago(20))
+    expect((await session(h.Cookie)).data.activeCallId).toBe(callId)
+  }
+  sql.prepare('UPDATE calls SET updated_at=?,scheduled_for=?').run(ago(30), queued ? ago(10) : null)
+  expect((await session(h.Cookie)).data.activeCallId).toBeNull()
+  expect((await snapshot(h, callId)).state).toBe('failed')
+  expect((await checkResponse(request('/calls', h), 200, contract.CallListResponseSchema)).calls[0].state).toBe('failed')
+  await start(h)
+  await cleanupExpired(env)
+  const row = () => sql.prepare('SELECT * FROM calls WHERE id=?').get(callId)
+  expect(row().state).toBe('failed')
+  expect(row().to_number).toBeTruthy()
+  vi.setSystemTime(Date.now() + 31 * 86400000)
+  await cleanupExpired(env)
+  expect(row().to_number).toBeNull()
+})
+it('ends an abandoned call without the session', async () => {
+  const h = await setupCalls(), { callId } = await start(h)
+  sql.exec("UPDATE calls SET scheduled_for=NULL,created_at='2020-01-01'")
+  expect(await checkResponse(post('/calls/'+callId+'/end', {}, keyed(h)), 202, contract.EndCallResponseSchema)).toEqual({ state: 'failed' })
+})
+it('conditionally cancels only an old unknown queue', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const h = await setupCalls(), { callId } = await start(h)
+  const end = status => checkResponse(post('/calls/'+callId+'/end', {}, keyed(h)), status, contract.EndCallResponseSchema)
+  voice.askSession.mockImplementation(async () => new Response(null, { status: 404 }))
+  vi.setSystemTime(Date.now()+30000)
+  await end(404)
+  vi.setSystemTime(Date.now()+1)
+  voice.askSession.mockResolvedValueOnce(new Response(null, { status: 503 }))
+  await end(500)
+  expect((await snapshot(h, callId)).state).toBe('queued')
+  expect(await end(202)).toEqual({ state: 'cancelled' })
+  expect((await snapshot(h, callId)).state).toBe('cancelled')
+})
+it('protects a queue that advances during end', async () => {
+  const h = await setupCalls(), { callId } = await start(h)
+  sql.prepare('UPDATE calls SET created_at=?').run(new Date(Date.now()-60000).toISOString())
+  voice.askSession.mockImplementation(async () => {
+    sql.exec("UPDATE calls SET state='ringing',last_seq=1")
+    return new Response(null, { status: 404 })
+  })
+  await checkResponse(post('/calls/'+callId+'/end', {}, keyed(h)), 404)
+  expect((await snapshot(h, callId)).state).toBe('ringing')
+})
+it('applies configured retention and falls back safely', async () => {
+  const h = await setupCalls(), { callId } = await start(h)
+  await finish(callId)
+  const ended = Date.now()-3*86400000
+  sql.prepare('UPDATE calls SET ended_at=?').run(new Date(ended).toISOString())
+  for (const days of ['0','-1','NaN','Infinity']) {
+    env.CAPTION_RETENTION_DAYS = days
+    await cleanupExpired(env)
+    expect((await snapshot(h, callId)).summaryText).toBe('Summary')
+  }
+  env.CAPTION_RETENTION_DAYS = '2'
+  expect((await snapshot(h, callId)).captionsExpireAt).toBe(new Date(ended+2*86400000).toISOString())
+  await cleanupExpired(env)
+  expect((await snapshot(h, callId)).summaryText).toBeUndefined()
+})
+it('screens preview fields independently and permits dates', async () => {
+  const h = await setupCalls(), { callId } = await start(h)
+  await finish(callId)
+  for (const fields of [['1234','567','8901'], ['2026-12-19','19/12/2026']]) {
+    sql.prepare('UPDATE findings SET text=?,caveats_json=?').run(fields[0], JSON.stringify(fields.slice(1)))
+    await checkResponse(post('/calls/'+callId+'/preview', { revision: 1, findingIds: ['f'+callId] }, h), 200, contract.PreviewResponseSchema)
+  }
 })
