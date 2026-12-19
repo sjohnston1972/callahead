@@ -20,6 +20,17 @@ describe('front door', () => {
     expect(ErrorResponseSchema.safeParse(await response.json()).success).toBe(true)
   })
 
+  it.each([
+    ['http on the real site', 'http', { 'cf-ray': 'x' }, 308],
+    ['https on the real site', 'https', { 'cf-ray': 'x' }, 200],
+    ['http in local development', 'http', {}, 200],
+  ])('%s', async (_, scheme, headers, status) => {
+    const request = new Request(`${scheme}://callahead.test/calls?a=1`, { headers: headers as HeadersInit })
+    const response = await worker.fetch(request as Parameters<typeof worker.fetch>[0], { ...env, APP_HOST: 'callahead.test' }, ctx)
+    expect(response.status).toBe(status)
+    if (status === 308) expect(response.headers.get('location')).toBe('https://callahead.test/calls?a=1')
+  })
+
   it('never serves the app to Twilio', async () => {
     expect((await get('/twilio/voice/c1')).status).toBe(404)
   })

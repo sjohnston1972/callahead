@@ -11,7 +11,13 @@ export { CallSession } from './voice/call-session'
 
 export default {
   async fetch(request, env, ctx) {
-    const { pathname } = new URL(request.url)
+    const url = new URL(request.url)
+    const { pathname } = url
+    // Plain http can be read on the way, so send people to https. cf-ray is only there on the real site, not in local tests.
+    if (url.protocol === 'http:' && url.hostname === env.APP_HOST && request.headers.has('cf-ray')) {
+      url.protocol = 'https:'
+      return Response.redirect(url.href, 308)
+    }
     if (pathname.startsWith('/api/')) return handleApi(request, env, ctx)
     if (pathname.startsWith('/twilio/') || pathname.startsWith('/dev/')) return handleVoice(request, env, ctx)
     return env.ASSETS.fetch(request)

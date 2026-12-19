@@ -1,6 +1,7 @@
 // Twilio webhooks, the ConversationRelay WebSocket, and developer-only test routes.
-import { LanguageSchema } from '@callahead/contract'
 import type { Env } from '../env'
+import { CallPlanSchema } from './agent'
+import { testPage } from './test-page'
 import { isFromTwilio } from './twilio'
 
 const notFound = () => new Response('Not found', { status: 404 })
@@ -39,7 +40,11 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
   if (action === 'status') {
     return askSession(env, callId, 'status', {
       method: 'POST',
-      body: JSON.stringify({ status: fields.CallStatus ?? 'unknown', sequence: Number(fields.SequenceNumber) || 0 }),
+      body: JSON.stringify({
+        status: fields.CallStatus ?? 'unknown',
+        sequence: Number(fields.SequenceNumber) || 0,
+        callSid: fields.CallSid,
+      }),
     })
   }
   // connect-ended: the conversation is over, so hang up.
@@ -55,20 +60,28 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
  */
 async function handleDev(request: Request, env: Env, url: URL): Promise<Response> {
   if (env.DEV_TOOLS_ENABLED !== 'true' || !env.DEV_TOOLS_KEY) return notFound()
+  // The page itself holds nothing private. Everything it asks for needs the key.
+  if (request.method === 'GET' && url.pathname === '/dev/call-test') return testPage()
   if (!(await sameText(request.headers.get('Authorization') ?? '', `Bearer ${env.DEV_TOOLS_KEY}`))) return notFound()
 
-  if (request.method === 'POST' && url.pathname === '/dev/echo-call') {
-    const spokenLang = LanguageSchema.safeParse(url.searchParams.get('lang') ?? 'en-GB')
-    if (!spokenLang.success) return new Response('Unsupported lang', { status: 400 })
+  if (request.method === 'POST' && url.pathname === '/dev/calls') {
+    const plan = CallPlanSchema.safeParse(await request.json().catch(() => null))
+    if (!plan.success) return new Response('Choose at least one question', { status: 400 })
     const callId = crypto.randomUUID()
     return askSession(env, callId, 'start', {
       method: 'POST',
-      body: JSON.stringify({ callId, to: env.DEV_CALL_NUMBER, spokenLang: spokenLang.data }),
+      body: JSON.stringify({ callId, to: env.DEV_CALL_NUMBER, plan: plan.data }),
     })
   }
-  const [, callId] = /^\/dev\/calls\/([\w-]{1,64})$/.exec(url.pathname) ?? []
-  if (request.method === 'GET' && callId) return askSession(env, callId, 'state')
-  return notFound()
+  const [, callId, action = 'state'] = /^\/dev\/calls\/([\w-]{1,64})(?:\/(events|messages|end))?$/.exec(url.pathname) ?? []
+  if (!callId) return notFound()
+  const isWrite = action === 'messages' || action === 'end'
+  if (request.method !== (isWrite ? 'POST' : 'GET')) return notFound()
+  return askSession(env, callId, action + url.search, {
+    method: request.method,
+    headers: request.headers,
+    ...(isWrite ? { body: await request.text() } : {}),
+  })
 }
 
 /** Compares hashes, so the time taken does not reveal how much of a guess was right. */

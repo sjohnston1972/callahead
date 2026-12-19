@@ -2,7 +2,7 @@ import { WebsiteEvidenceSchema, type WebsiteEvidence, type WebsiteStatus } from 
 import type { Env } from '../env'
 import { extract } from './claims'
 import { CheckError, crawl } from './crawl'
-import { Failure, iso, limit } from './common'
+import { dailyLimit, Failure, iso, limit } from './common'
 import { websiteFor } from './places'
 
 type Row = {
@@ -73,6 +73,7 @@ export async function start(env: Env, ctx: ExecutionContext, ip: string, id: str
   if (!empty) {
     await limit(env, 'checks', ip, 12, 3600)
     await limit(env, 'branch-checks', id, 6, 3600)
+    await dailyLimit(env, 'checks', ip)
   }
   const key = crypto.randomUUID()
   const won = await env.DB.prepare(`INSERT INTO website_checks(id,venue_id,status,checked_at)

@@ -4,7 +4,7 @@ import {
 } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
-import { encoder, Failure, hash, iso, limit } from './common'
+import { dailyLimit, encoder, Failure, hash, iso, limit } from './common'
 
 const CARD_FIELDS = [
   'places.id', 'places.displayName', 'places.addressComponents', 'places.location',
@@ -125,6 +125,7 @@ export function spokenLanguage(env: Env, country: string) {
 }
 export async function search(env: Env, ip: string, data: z.output<typeof SearchRequestSchema>) {
   await limit(env, 'search', ip, 30, 60)
+  await dailyLimit(env, 'searches', ip)
   const key = await encryptionKey(env.SESSION_SECRET)
   const { coordinates, city, query, topics, cursor } = data
   const body = {
@@ -236,7 +237,25 @@ export async function websiteFor(env: Env, id: string, signal: AbortSignal) {
   return website.parse(await lookup(env, id, 'websiteUri', signal)).websiteUri
 }
 
-export async function details(env: Env, id: string) {
+// A page asks again every few seconds while a website check runs. Google charges for each look-up,
+// so an answer is kept in memory for one minute. It is never stored.
+type Details = Awaited<ReturnType<typeof lookUpDetails>>
+const recent = new WeakMap<D1Database, Map<string, { until: number; value: Details }>>()
+
+export async function details(env: Env, id: string, ip: string): Promise<Details> {
+  const known = recent.get(env.DB) ?? new Map<string, { until: number; value: Details }>()
+  recent.set(env.DB, known)
+  const now = Date.now()
+  for (const [key, { until }] of known) if (until <= now) known.delete(key)
+  const found = known.get(id)
+  if (found) return found.value
+  await dailyLimit(env, 'details', ip)
+  const value = await lookUpDetails(env, id)
+  known.set(id, { until: now + 60000, value })
+  return value
+}
+
+async function lookUpDetails(env: Env, id: string) {
   const p = detail.parse(await lookup(env, id, DETAIL_FIELDS))
   const flags = p.accessibilityOptions
   return {
