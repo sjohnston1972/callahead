@@ -3,6 +3,7 @@
 import type { CallState, FollowUpRequest, FollowUpResponse } from '@callahead/contract'
 import type { LiveCall, NewCall, StartResult } from '../call-port'
 import type { Env } from '../env'
+import { switchedOn } from '../test-restaurant'
 
 /** Sends a request to the one CallSession that owns this call. */
 export function askSession(env: Env, callId: string, action: string, init?: RequestInit): Promise<Response> {
@@ -15,8 +16,8 @@ const post = (env: Env, callId: string, action: string, body: unknown) =>
 
 /** Takes up to 5 seconds when there is a custom question, because that is checked first. */
 export async function startCall(env: Env, call: NewCall): Promise<StartResult> {
-  // Calls to restaurants and judges have one main switch. Developer test calls do not come through here.
-  if (env.REAL_CALLS_ENABLED !== 'true') return { ok: false, reason: 'calls_disabled' }
+  // Calls to restaurants and judges have one main switch.
+  if (!switchedOn(env, call.to)) return { ok: false, reason: 'calls_disabled' }
   const reply = await post(env, call.callId, 'start', call)
   if (reply.ok) return { ok: true, ...(await reply.json<{ state: CallState; scheduledFor?: string }>()) }
   return { ok: false, reason: reply.status === 400 ? 'unfit_question' : 'refused' }

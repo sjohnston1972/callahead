@@ -3,6 +3,7 @@ import {
   SearchRequestSchema, CorrectionRequestSchema, IdSchema, PublishResponseSchema
 } from '@callahead/contract'
 import { z } from 'zod'
+import { testId, testPhone } from '../test-restaurant'
 import type { Env } from '../env'
 import { confirmation, current, demoLogin, idempotencyOwner, logout, magic, session, verify } from './auth'
 import { dailyLimit, Failure, idempotent, input, limit, logUnexpected } from './common'
@@ -119,6 +120,8 @@ export async function handleApi(request: Request, env: Env, ctx: ExecutionContex
     }
     const origin = request.headers.get('Origin')
     const restaurant = /^\/restaurants\/([^/]+)(?:\/(checks|corrections))?$/.exec(path)
+    // The test restaurant does not exist for anybody else.
+    if (restaurant?.[1] === testId && !testPhone(env, (await current(request, env))?.user_id)) throw new Failure('not_found')
     if (request.method === 'GET') {
       if (restaurant && !restaurant[2]) {
         route = '/restaurants/:id'
@@ -164,7 +167,7 @@ export async function handleApi(request: Request, env: Env, ctx: ExecutionContex
       case '/auth/magic-link': return await magic(env, ip, input(MagicLinkRequestSchema, body))
       case '/auth/demo-code': return await demoLogin(env, old, ip, input(DemoCodeRequestSchema, body).code)
       case '/auth/logout': return await logout(env, old)
-      default: return await search(env, ip, input(SearchRequestSchema, body))
+      default: return await search(env, ip, input(SearchRequestSchema, body), !!testPhone(env, old.user_id))
     }
   } catch (error) {
     if (error instanceof Failure) return error.response()

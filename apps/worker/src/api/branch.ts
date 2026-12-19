@@ -9,9 +9,12 @@ import { screenContact, Failure, iso, limit } from './common'
 import { details, spokenLanguage } from './places'
 
 import { branchNumber } from './numbers'
+import { counted, testAddress, testId, testName } from '../test-restaurant'
 
 export const demoId = 'casa-lima-demo'
 export const demoName = 'Casa Lima (demo)'
+/** Restaurants that are not in Google. */
+export const ownNames = new Map([[demoId, demoName], [testId, testName]])
 type Venue = {
   google_place_id: string | null; country_code: string | null; timezone: string | null
   default_spoken_lang: string | null; do_not_call: number
@@ -62,20 +65,21 @@ export async function branch(env: Env, ctx: ExecutionContext, id: string, ip: st
   }
   const lastPhoneCheckAt = await env.DB.prepare(`SELECT max(ended_at) AS last FROM calls
     WHERE venue_id=? AND is_demo=0 AND state='complete'`).bind(id).first<string>('last')
-  const count = await env.DB.prepare('SELECT count(*) AS n FROM calls WHERE is_demo=0 AND created_at>=?')
+  const count = await env.DB.prepare(`SELECT count(*) AS n FROM calls WHERE is_demo=0 AND ${counted} AND created_at>=?`)
     .bind(iso().slice(0,10)).first<number>('n')
-  const reason = !p?.phone ? 'no_phone_number' : row.do_not_call ? 'do_not_call'
+  const test = id === testId
+  const reason = test ? undefined : !p?.phone ? 'no_phone_number' : row.do_not_call ? 'do_not_call'
     : !branchNumber(country,p.phone) || !defaultSpokenLang ? 'unsupported_country' : env.REAL_CALLS_ENABLED !== 'true' ? 'calls_disabled'
     : (count ?? 0) >= Number(env.GLOBAL_CALLS_PER_DAY) ? 'daily_cap_reached' : undefined
   const corrections = await env.DB.prepare(`SELECT id,target_type AS targetType,target_id AS targetId,
     topic,text,created_at AS createdAt FROM community_corrections WHERE venue_id=? AND hidden=0 ORDER BY created_at DESC`)
     .bind(id).all()
   return Response.json(BranchDetailSchema.parse({
-    id, name: id === demoId ? demoName : p?.name ?? '', address: p?.address ?? '', neighbourhood: p?.neighbourhood ?? null,
+    id, name: ownNames.get(id) ?? p?.name ?? '', address: test ? testAddress : p?.address ?? '', neighbourhood: p?.neighbourhood ?? null,
     cuisine: p?.cuisine ?? null, photo: p?.photo ?? null, googleListing: p?.googleListing ?? null,
-    websiteUrl: p?.site ? address(p.site, undefined, env.APP_HOST)?.href ?? null : null, timeZone, defaultSpokenLang, isDemo: !place,
+    websiteUrl: p?.site ? address(p.site, undefined, env.APP_HOST)?.href ?? null : null, timeZone, defaultSpokenLang, isDemo: !place && !test,
     calling: { available: !reason, reason, lastPhoneCheckAt },
-    website: await evidence(env, id), reports: await reports(env, id),
+    website: test ? { status: 'no_website', checkedAt: null, claims: [], pdfTexts: [] } : await evidence(env, id), reports: await reports(env, id),
     corrections: corrections.results.map(c => ({ ...c, targetId: c.targetId ?? undefined, topic: c.topic ?? undefined })),
   }), { headers: { 'Cache-Control': 'no-store' } })
 }

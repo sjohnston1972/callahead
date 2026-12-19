@@ -5,7 +5,8 @@ import type { Env } from '../env'
 import { retentionMs } from './cleanup'
 import { askSession, endCall, readCall, sendFollowUp, watchCall } from '../voice/session'
 import { idempotencyOwner, type Session } from './auth'
-import { demoName } from './branch'
+import { ownNames } from './branch'
+import { testAddress, testId } from '../test-restaurant'
 import { abandoned, cutoffs } from './admission'
 import { Failure, idempotent, input, iso } from './common'
 import { cachedDetails, details } from './places'
@@ -40,8 +41,8 @@ async function header(env: Env, c: Row, ip?: string) {
   }
   return {
     id: c.id, kind: c.is_demo ? 'demo' : 'real', state: c.abandoned ? 'failed' : c.state,
-    branch: { id: c.venue_id, name: c.is_demo ? demoName : p?.name ?? 'Branch ' + c.venue_id.slice(0, 8),
-      address: p?.address ?? '', timeZone: c.timezone ?? p?.zone ?? 'UTC' },
+    branch: { id: c.venue_id, name: ownNames.get(c.venue_id) ?? p?.name ?? 'Branch ' + c.venue_id.slice(0, 8),
+      address: c.venue_id === testId ? testAddress : p?.address ?? '', timeZone: c.timezone ?? p?.zone ?? 'UTC' },
     createdAt: c.created_at, startedAt: c.started_at ?? undefined, endedAt: c.ended_at ?? undefined,
     scheduledFor: c.abandoned ? undefined : c.scheduled_for ?? undefined,
     sharing: c.report_id ? { reportId: c.report_id, status: c.withdrawn_at ? 'withdrawn' : 'published' } : { status: 'private' },

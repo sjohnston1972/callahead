@@ -6,6 +6,7 @@ import { z } from 'zod'
 import type { Env } from '../env'
 import { dailyLimit, encoder, Failure, hash, input, iso, limit, logUnexpected, randomToken } from './common'
 
+import { counted, testPhone } from '../test-restaurant'
 import { active, cutoffs } from './admission'
 
 const cookieName = '__Host-callahead'
@@ -60,7 +61,7 @@ export async function session(env: Env, existing: Session | null, ip: string) {
     const month = today.slice(0, 7)
     const counts = await env.DB.prepare(`SELECT count(*) AS total,
       count(CASE WHEN created_at >= ? THEN 1 END) AS today
-      FROM calls WHERE user_id=? AND is_demo=? AND created_at>=? AND (?=0 OR session_id=?)`)
+      FROM calls WHERE user_id=? AND is_demo=? AND ${counted} AND created_at>=? AND (?=0 OR session_id=?)`)
       .bind(today, user.id, Number(demo), month, Number(demo), existing?.id_hash ?? null)
       .first<{ total: number; today: number }>()
     if (!counts) throw new Failure('internal')
@@ -70,12 +71,13 @@ export async function session(env: Env, existing: Session | null, ip: string) {
     const daysInMonth = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate()
     const monthlyLimit = demo ? dailyLimit * daysInMonth : Number(env.USER_CALLS_PER_MONTH)
     calling.quota = { usedToday: counts.today, usedThisMonth: counts.total, dailyLimit, monthlyLimit }
-    const global = await env.DB.prepare('SELECT count(*) AS n FROM calls WHERE is_demo=? AND created_at>=?')
+    const global = await env.DB.prepare(`SELECT count(*) AS n FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?`)
       .bind(Number(demo), today).first<number>('n')
     if (!demo && (counts.today >= dailyLimit || counts.total >= monthlyLimit)) calling.reason = 'quota_reached'
     else if ((global ?? 0) >= Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY))
       calling.reason = 'daily_cap_reached'
-    else if (env.REAL_CALLS_ENABLED !== 'true') calling.reason = 'calls_disabled'
+    // A test account can ring the test restaurant. The page of each other restaurant still says that calls are off.
+    else if (env.REAL_CALLS_ENABLED !== 'true' && !testPhone(env, user.id)) calling.reason = 'calls_disabled'
     activeCallId = await env.DB.prepare(`SELECT id FROM calls WHERE user_id=? AND is_demo=?
       AND (?=0 OR session_id=?) AND ${active}
       ORDER BY created_at DESC,rowid DESC LIMIT 1`)

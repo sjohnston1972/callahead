@@ -4,6 +4,7 @@ import {
 } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
+import { testId, testName } from '../test-restaurant'
 import { dailyLimit, encoder, Failure, hash, iso, limit } from './common'
 
 const CARD_FIELDS = [
@@ -123,7 +124,7 @@ export function spokenLanguage(env: Env, country: string) {
   const language = languages.get(country)
   return language && env.SUPPORTED_LANGUAGES.split(',').some(s => s.trim() === language) ? language : null
 }
-export async function search(env: Env, ip: string, data: z.output<typeof SearchRequestSchema>) {
+export async function search(env: Env, ip: string, data: z.output<typeof SearchRequestSchema>, tester = false) {
   await limit(env, 'search', ip, 30, 60)
   await dailyLimit(env, 'searches', ip)
   const key = await encryptionKey(env.SESSION_SECRET)
@@ -153,7 +154,11 @@ export async function search(env: Env, ip: string, data: z.output<typeof SearchR
   if (places.length < found.length) console.error('Google places skipped', found.length - places.length)
   // If every one was skipped, something is wrong. Never show that as "no restaurants".
   if (found.length && !places.length) throw new Failure('internal')
-  const results = []
+  const results: unknown[] = [] // checked by SearchResponseSchema below
+  if (tester && !cursor && testName.toLowerCase().includes(query?.trim().toLowerCase() ?? '')) {
+    results.push({ id: testId, name: testName, neighbourhood: null, cuisine: null, photo: null, websiteStatus: 'no_website',
+      filterResult: topics.length ? 'unknown' : 'not_filtered' })
+  }
   if (places.length) {
     const branches = await env.DB.batch<{ id: string }>(places.map(p => {
       const country = p.addressComponents.find(c => c.types.includes('country'))?.shortText ?? null

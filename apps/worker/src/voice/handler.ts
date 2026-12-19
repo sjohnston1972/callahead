@@ -1,5 +1,6 @@
 // Twilio webhooks, the ConversationRelay WebSocket, and developer-only test routes.
 import type { Env } from '../env'
+import { testId } from '../test-restaurant'
 import { CallPlanSchema } from './agent'
 import { robotTwiml } from './robot'
 import { askSession, readCall } from './session'
@@ -102,11 +103,12 @@ async function handleDev(request: Request, env: Env, url: URL): Promise<Response
 /** Older calls have lost their log, because it is deleted after 30 days. */
 const logStart = (env: Env) => new Date(Date.now() - Number(env.CAPTION_RETENTION_DAYS) * 86_400_000).toISOString()
 
-/** The newest calls of every kind. What was said is asked for one call at a time. */
+/** The newest test calls and judge calls. Calls by other users are private, so they are not here. */
 async function callLog(env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(
     `SELECT id, who, created_at AS at FROM test_calls WHERE created_at > ?1
-     UNION ALL SELECT id, CASE WHEN is_demo = 1 THEN 'demo' ELSE 'restaurant' END, created_at FROM calls WHERE created_at > ?1
+     UNION ALL SELECT id, CASE WHEN is_demo = 1 THEN 'demo' ELSE 'app test' END, created_at FROM calls
+       WHERE created_at > ?1 AND (is_demo = 1 OR venue_id = '${testId}')
      ORDER BY at DESC LIMIT 40`,
   )
     .bind(logStart(env))

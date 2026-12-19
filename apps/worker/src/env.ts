@@ -25,11 +25,15 @@ export interface Env {
   RESEND_API_KEY: string
   SESSION_SECRET: string
   DEMO_ACCESS_CODE: string
-  /** Unlocks /dev routes, which can only ring DEV_CALL_NUMBER. Removed in I1. */
+  /** Unlocks /dev routes, which can only ring DEV_CALL_NUMBER. */
   DEV_TOOLS_KEY?: string
+  /** Our own phone: for the /dev routes and the test restaurant. */
   DEV_CALL_NUMBER?: string
   /** The Twilio application that plays the restaurant in tests, such as AP123. Not a secret. */
   DEV_ROBOT_APP?: string
+  /** IDs of the two accounts that see the test restaurant: one rings our phone, the other the robot. Not secret. */
+  TEST_USER_ID?: string
+  TEST_ROBOT_USER_ID?: string
 
   // Cloudflare resources
   ASSETS: Fetcher

@@ -21,6 +21,7 @@ import { z } from 'zod'
 import { mayRing, recordCall } from '../api/call-store'
 import type { LiveCall } from '../call-port'
 import type { Env } from '../env'
+import { switchedOn } from '../test-restaurant'
 import {
   CallbackSchema,
   callInstructions,
@@ -420,7 +421,7 @@ export class CallSession implements DurableObject {
     await this.ctx.storage.setAlarm(Date.now() + NO_NEWS_MS)
     try {
       // The main switch may have been turned off while this call was waiting.
-      if (call.kind !== 'test' && this.env.REAL_CALLS_ENABLED !== 'true') throw new TwilioRefusal('calls are switched off')
+      if (call.kind !== 'test' && !switchedOn(this.env, call.to)) throw new TwilioRefusal('calls are switched off')
       if (!call.to) throw new TwilioRefusal('no number')
       // Staff may have said "never ring again" to somebody else since then. If we cannot check, we do not ring.
       if (call.kind === 'real' && !(await mayRing(this.env, call.callId).catch(() => false))) throw new TwilioRefusal('opted out, or not checked')

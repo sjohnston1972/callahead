@@ -1290,6 +1290,66 @@ it('separates demo caps from real caps and limits repeated attempts from one net
   for (let i = 0; i < 8; i++) await start(h, 409, demoPlan)
   expect((await start(h, 429, demoPlan)).error.code).toBe('rate_limited')
 })
+const testPlan = { ...plan, branchId: 'casa-lima-test' }
+async function setupTester(id = 'tester') {
+  const h = await setupCalls(id)
+  // Calls to restaurants and judges are switched off.
+  Object.assign(env, { REAL_CALLS_ENABLED: 'false', TEST_USER_ID: 'tester', DEV_CALL_NUMBER: '+447700900999',
+    TEST_ROBOT_USER_ID: 'robot', DEV_ROBOT_APP: 'AP1' })
+  return h
+}
+it('shows the test restaurant only to the test accounts', async () => {
+  const h = await setupTester()
+  const find = async (headers, query) => (await checkResponse(post('/restaurants/search', { city: 'Lisbon', topics: ['milk'], ...query }, headers),
+    200, SearchResponseSchema)).results.filter(r => r.id === 'casa-lima-test')
+  expect(await find(h)).toMatchObject([{ name: 'Casa Lima (test)', websiteStatus: 'no_website', filterResult: 'unknown' }])
+  expect(await find(h, { query: 'casa' })).toHaveLength(1)
+  expect(await find(h, { query: 'pizza' })).toHaveLength(0)
+  const page = await checkResponse(request('/restaurants/casa-lima-test', h), 200, contract.BranchDetailSchema)
+  expect(page).toMatchObject({ name: 'Casa Lima (test)', isDemo: false, calling: { available: true }, website: { status: 'no_website' } })
+
+  const others = [guest.headers, await actor('somebody'), await actor('demo')]
+  for (const other of others) {
+    expect(await find(other)).toEqual([])
+    await checkResponse(request('/restaurants/casa-lima-test', other), 404)
+    await checkResponse(post('/restaurants/casa-lima-test/checks', {}, other), 404)
+    await checkResponse(post('/restaurants/casa-lima-test/corrections', { targetType: 'branch', text: 'Hello there' }, other), 404)
+  }
+  await start(others[1], 404, testPlan)
+  expect(voice.startCall).not.toHaveBeenCalled()
+})
+it('rings only our own phone from the test restaurant, while restaurants stay switched off', async () => {
+  const h = await setupTester()
+  expect((await session(h.Cookie)).data.calling).toMatchObject({ allowed: true })
+  await start(h, 503)
+  const { callId } = await start(h, 201, testPlan)
+  expect(voice.startCall.mock.lastCall[1]).toMatchObject({ kind: 'real', to: '+447700900999', timeZone: 'Europe/London' })
+  expect(voice.startCall.mock.lastCall[1].scheduledFor).toBeUndefined()
+  expect((await snapshot(h, callId)).branch).toMatchObject({ name: 'Casa Lima (test)' })
+  // "Never ring again" from our own phone must not end the testing.
+  await recordCall(env, { callId, lastSeq: 9, attempt: 1, state: 'declined', revision: 1, doNotCall: true })
+  expect((await request('/restaurants/casa-lima-test', h).then(r => r.json())).calling.available).toBe(true)
+
+  const robot = await actor('robot')
+  await start(robot, 201, testPlan)
+  expect(voice.startCall.mock.lastCall[1].to).toBe('app:AP1')
+  // Without a phone or a robot in the settings, nobody is a tester.
+  env.DEV_CALL_NUMBER = ''
+  await start(h, 404, testPlan)
+})
+it('does not count test calls as calls to restaurants, but has its own daily limit', async () => {
+  const h = await setupTester()
+  const add = n => { for (let i = 0; i < n; i++) sql.prepare(`INSERT INTO calls(id,user_id,venue_id,state,created_at)
+    VALUES(?,'tester','casa-lima-test','failed',?)`).run(crypto.randomUUID(), new Date().toISOString()) }
+  env.GLOBAL_CALLS_PER_DAY = '5'
+  add(19)
+  expect((await session(h.Cookie)).data.calling).toMatchObject({ allowed: true, quota: { usedToday: 0, usedThisMonth: 0 } })
+  env.REAL_CALLS_ENABLED = 'true'
+  await finish((await start(await actor('somebody'))).callId)
+  await finish((await start(h, 201, testPlan)).callId)
+  expect((await start(h, 429, { ...testPlan, confirmRecentCheck: true })).error.code).toBe('quota_reached')
+  await start(h, 201, { ...plan, confirmRecentCheck: true })
+})
 it('replays simultaneous starts and enforces one published report per call', async () => {
   const h = await setupCalls()
   const [a, b] = await Promise.all([start(h, 201, plan, 'same'), start(h, 201, plan, 'same')])

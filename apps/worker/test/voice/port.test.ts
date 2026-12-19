@@ -3,6 +3,7 @@ import { CallSnapshotSchema } from '@callahead/contract'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { CallReport } from '../../src/call-port'
 import type { Env } from '../../src/env'
+import { switchedOn } from '../../src/test-restaurant'
 import { startCall } from '../../src/voice/session'
 import { fakeCall, testPlan } from './fake-call'
 
@@ -76,6 +77,14 @@ it('tries again when the database was down at the end of the call', async () => 
   await call.alarm()
   expect(reports.at(-1)).toMatchObject({ state: 'complete', callId: 'c1' })
   expect(call.alarmAt()).toBeGreaterThan(Date.now() + 29 * 24 * 60 * 60 * 1000)
+})
+
+it('may always ring our own test phone and the robot, and nobody else, while calls are switched off', () => {
+  const env = { REAL_CALLS_ENABLED: 'false', DEV_CALL_NUMBER: '+447700900123', DEV_ROBOT_APP: 'AP1' } as Env
+  expect(['+447700900123', 'app:AP1', '+447700900124', 'app:AP2', '', undefined].map((to) => switchedOn(env, to))).toEqual([true, true, false, false, false, false])
+  const bare = { REAL_CALLS_ENABLED: 'false', DEV_CALL_NUMBER: '' } as Env
+  expect(['', 'app:', 'app:undefined', undefined].some((to) => switchedOn(bare, to))).toBe(false)
+  expect(switchedOn({ REAL_CALLS_ENABLED: 'true' } as Env, '+351211234567')).toBe(true)
 })
 
 it('never rings anyone while calls are switched off', async () => {

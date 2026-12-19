@@ -1,6 +1,7 @@
 import { StartCallRequestSchema, StartDemoCallRequestSchema, StartCallResponseSchema } from '@callahead/contract'
 import type { Env } from '../env'
 import { startCall } from '../voice/session'
+import { counted, switchedOn, TEST_CALLS_PER_DAY, testId, testPhone } from '../test-restaurant'
 import type { Session } from './auth'
 import { defaults, demoId, venue, zone } from './branch'
 import { Failure, input, iso, limit } from './common'
@@ -16,12 +17,15 @@ export const abandoned = `((state='queued' AND ${lastActivity}<=?) OR (${running
 export const active = `(state='queued' OR ${running}) AND NOT ${abandoned}`
 export const cutoffs = (now: number) => [iso(now - 10 * 60000), iso(now - 30 * 60000)]
 
-async function destination(env: Env, id: string, ip: string, demoPhone?: string) {
+async function destination(env: Env, s: Session, id: string, ip: string, demoPhone?: string) {
+  const test = id === testId && testPhone(env, s.user_id)
+  if (id === testId && !test) throw new Failure('not_found')
   const row = await venue(env, id)
   if (demoPhone) {
     if (id !== demoId || !demoNumber(demoPhone)) throw new Failure('invalid_request')
     return { to: demoPhone, timeZone: zone(row.timezone) ?? 'Europe/Lisbon', scheduledFor: undefined }
   }
+  if (test) return { to: test, timeZone: zone(row.timezone) ?? 'Europe/London', scheduledFor: undefined }
   if (!row.google_place_id || row.do_not_call) throw new Failure('not_allowed')
   const p = await details(env, row.google_place_id, ip)
   const country = p.country ?? row.country_code ?? ''
@@ -41,8 +45,8 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
   const { readingLang, questionIds, customQuestion, introduceAs, branchId } = data
   if (questionIds.length > 24 || !env.SUPPORTED_LANGUAGES.split(',').some(l => l.trim() === spokenLang))
     throw new Failure('invalid_request')
-  const { to, timeZone, scheduledFor } = await destination(env, branchId, ip, 'phoneNumber' in data ? data.phoneNumber : undefined)
-  if (env.REAL_CALLS_ENABLED !== 'true') throw new Failure('calls_disabled')
+  const { to, timeZone, scheduledFor } = await destination(env, s, branchId, ip, 'phoneNumber' in data ? data.phoneNumber : undefined)
+  if (!switchedOn(env, to)) throw new Failure('calls_disabled')
   if (demo) await limit(env, 'demo-start', ip, 10, 86400)
 
   const now = Date.now()
@@ -57,12 +61,14 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
     WHEN ?=0 AND EXISTS(SELECT 1 FROM calls WHERE venue_id=? AND is_demo=0 AND state='complete'
       AND ended_at>=?) THEN 'recent_check_exists'
     WHEN ${demo ? '(SELECT count(*) FROM calls WHERE is_demo=1 AND to_number=? AND created_at>=?)>=?'
-      : `(SELECT count(*) FROM calls WHERE is_demo=0 AND user_id=? AND created_at>=?)>=?
-      OR (SELECT count(*) FROM calls WHERE is_demo=0 AND user_id=? AND created_at>=?)>=?`} THEN 'quota_reached'
-    WHEN (SELECT count(*) FROM calls WHERE is_demo=? AND created_at>=?)>=? THEN 'global' END`
+      : branchId === testId ? '(SELECT count(*) FROM calls WHERE venue_id=? AND created_at>=?)>=?'
+      : `(SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?
+      OR (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?`} THEN 'quota_reached'
+    WHEN (SELECT count(*) FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?)>=? THEN 'global' END`
   const args = [branchId, s.user_id, +demo, +demo, s.id_hash, ...cutoffs(now),
     Number(demo || !!data.confirmRecentCheck), branchId, iso(now - 14 * 86400000),
     ...demo ? [to, today, Number(env.DEMO_CALLS_PER_NUMBER_PER_DAY)]
+      : branchId === testId ? [testId, today, TEST_CALLS_PER_DAY]
       : [s.user_id, today, Number(env.USER_CALLS_PER_DAY), s.user_id, month, Number(env.USER_CALLS_PER_MONTH)],
     +demo, today, Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY)]
   const inserted = await env.DB.prepare(`INSERT INTO calls(id,user_id,venue_id,idempotency_key,to_number,is_demo,
