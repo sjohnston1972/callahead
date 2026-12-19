@@ -6,6 +6,7 @@ import type { Session } from './auth'
 import { defaults, demoId, venue, zone } from './branch'
 import { Failure, input, iso, limit } from './common'
 import { schedule } from './hours'
+import { insertBooking, prepareBooking } from './bookings'
 import { branchNumber, demoNumber } from './numbers'
 import { details, spokenLanguage } from './places'
 
@@ -41,6 +42,7 @@ async function destination(env: Env, s: Session, id: string, ip: string, demoPho
 export async function admit(env: Env, s: Session, ip: string, demo: boolean, key: string, body: unknown) {
   const data = demo ? input(StartDemoCallRequestSchema, body) : input(StartCallRequestSchema, body)
   if (demo !== !!s.is_demo) throw new Failure('not_allowed')
+  if (data.booking && env.BOOKINGS_ENABLED !== 'true') throw new Failure('calls_disabled')
   const spokenLang = 'answerLang' in data ? data.answerLang : data.spokenLang
   const { readingLang, questionIds, customQuestion, introduceAs, branchId } = data
   if (questionIds.length > 24 || !env.SUPPORTED_LANGUAGES.split(',').some(l => l.trim() === spokenLang))
@@ -50,6 +52,7 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
   if (demo) await limit(env, 'demo-start', ip, 10, 86400)
 
   const now = Date.now()
+  const booking = prepareBooking(data.booking, timeZone, now, scheduledFor)
   const today = iso(now).slice(0, 10)
   const month = today.slice(0, 7)
   const callId = crypto.randomUUID()
@@ -71,12 +74,13 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       : branchId === testId ? [testId, today, TEST_CALLS_PER_DAY]
       : [s.user_id, today, Number(env.USER_CALLS_PER_DAY), s.user_id, month, Number(env.USER_CALLS_PER_MONTH)],
     Number(branchId === testId), +demo, today, Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY)]
-  const inserted = await env.DB.prepare(`INSERT INTO calls(id,user_id,venue_id,idempotency_key,to_number,is_demo,
+  const insert = env.DB.prepare(`INSERT INTO calls(id,user_id,venue_id,idempotency_key,to_number,is_demo,
     session_id,spoken_lang,reading_lang,question_ids_json,custom_question,state,scheduled_for,created_at)
     SELECT ?,?,?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (${decision}) IS NULL RETURNING id`)
     .bind(callId, s.user_id, branchId, key, branchId === testId ? null : to, +demo, s.id_hash, spokenLang, readingLang, JSON.stringify(questionIds),
-      customQuestion ?? null, scheduledFor ?? null, iso(now), ...args).first()
-  if (!inserted) {
+      customQuestion ?? null, scheduledFor ?? null, iso(now), ...args)
+  const [inserted] = await env.DB.batch([insert, ...booking ? [insertBooking(env, callId, booking)] : []])
+  if (!inserted?.results.length) {
     const reason = await env.DB.prepare('SELECT ' + decision + ' AS reason').bind(...args)
       .first<'global' | 'quota_reached' | 'conflict' | 'not_allowed' | 'recent_check_exists'>('reason')
     if (reason === 'global' || reason === 'quota_reached') {
@@ -86,6 +90,7 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
     throw new Failure(reason ?? 'conflict')
   }
   const result = await startCall(env, {callId, kind: demo ? 'demo' : 'real', to, timeZone,
+    ...booking && { booking },
     plan: { spokenLang, readingLang, questionIds, ...customQuestion && { customQuestion }, ...introduceAs && { introduceAs } },
     ...scheduledFor && { scheduledFor }}).catch(() => {
       // Even a typed exception from the port is ambiguous. Never release the key.
@@ -93,6 +98,8 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
     })
   if (!result.ok) {
     await env.DB.prepare('DELETE FROM calls WHERE id=?').bind(callId).run()
+    if (result.reason === 'unfit_note')
+      throw new Failure('invalid_request', undefined, 'Your note must not contain names or contact details.')
     if (result.reason === 'unfit_question')
       throw new Failure('invalid_request', undefined, 'Your question must not contain names or contact details.')
     throw new Failure(result.reason === 'refused' ? 'internal' : 'calls_disabled')

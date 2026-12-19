@@ -55,6 +55,7 @@ export async function session(env: Env, existing: Session | null, ip: string) {
   const user = existing?.user_id ? { id: existing.user_id, email: existing.email, isDemo: demo } : null
   let activeCallId = null
   const calling: SessionResponse['calling'] = { allowed: false, quota: null }
+  calling.bookings = env.BOOKINGS_ENABLED === 'true'
   if (!user) calling.reason = 'sign_in_required'
   if (user) {
     const today = iso().slice(0, 10)

@@ -83,7 +83,7 @@ afterEach(() => {
 })
 
 it('sets a host cookie, stores only its hash and rejects missing or incorrect CSRF and foreign origins', async () => {
-  expect(guest.data.calling).toEqual({ allowed: false, quota: null, reason: 'sign_in_required' })
+  expect(guest.data.calling).toEqual({ allowed: false, bookings: false, quota: null, reason: 'sign_in_required' })
   expect(guest.headers.Cookie).toMatch(/^__Host-callahead=[a-f0-9]{64}$/)
   expect(sql.prepare('SELECT id_hash FROM sessions').get().id_hash).not.toBe(guest.headers.Cookie.split('=')[1])
   expect((await request('/session')).headers.get('Set-Cookie')).toContain('Path=/; HttpOnly; Secure; SameSite=Lax')
@@ -1019,7 +1019,7 @@ import * as contract from '@callahead/contract'
 import { recordCall } from '../../src/api/call-store'
 import * as voice from '../../src/voice/session'
 vi.mock('../../src/voice/session', () => ({
-  askSession: vi.fn(), startCall: vi.fn(), readCall: vi.fn(), watchCall: vi.fn(), sendFollowUp: vi.fn(), endCall: vi.fn()
+  answerOffer: vi.fn(), askSession: vi.fn(), startCall: vi.fn(), readCall: vi.fn(), watchCall: vi.fn(), sendFollowUp: vi.fn(), endCall: vi.fn()
 }))
 
 const plan = { branchId: 'v', readingLang: 'en-GB', spokenLang: 'en-GB', questionIds: ['peanuts'] }
@@ -1050,6 +1050,161 @@ async function checkResponse(response, status, schema) {
 const keyed = (h, key = crypto.randomUUID()) => ({ ...h, 'Idempotency-Key': key })
 const start = (h, status = 201, data = plan, key) => checkResponse(post(data.answerLang ? '/demo/calls' : '/calls', data, keyed(h, key)), status, contract.StartCallResponseSchema)
 const snapshot = (h, id) => checkResponse(request('/calls/' + id, h), 200, contract.CallSnapshotSchema)
+
+// Table bookings use the same HTTP and SQLite harness as ordinary calls.
+const terms = { date: '2026-06-03', time: '19:00', partySize: 3 }
+const booking = { ...terms, firstName: 'Sam', lastName: 'Lee', phoneNumber: '+447700900111', note: 'Private request' }
+const bookedPlan = { ...plan, booking }
+const savedBooking = () => sql.prepare('SELECT * FROM bookings').get()
+async function bookingSetup(id = 'u') {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-06-01T12:00Z'))
+  const h = await setupCalls(id)
+  const lookup = remote.getMockImplementation()
+  remote.mockImplementation((url, init) => url === 'https://api.resend.com/emails' ? Response.json({}) : lookup(url, init))
+  env.BOOKINGS_ENABLED = 'true'
+  if (id !== 'demo') sql.prepare('UPDATE users SET email=? WHERE id=?').run(email, id)
+  return h
+}
+function checked(callId, result = { status: 'confirmed' }, lastSeq = 3) {
+  return recordCall(env, { callId, state: 'complete', attempt: 1, revision: 1, lastSeq,
+    endedAt: new Date().toISOString(), result: { findings: [], followUps: [], booking: { ...terms, ...result } } })
+}
+it('advertises and enforces the booking switch and rejects past and distant bookings', async () => {
+  const h = await bookingSetup()
+  expect((await session(h.Cookie)).data.calling.bookings).toBe(true)
+  env.BOOKINGS_ENABLED = 'false'
+  expect((await start(h, 503, bookedPlan)).error.code).toBe('calls_disabled')
+  env.BOOKINGS_ENABLED = 'true'
+  for (const date of ['2026-05-31', '2026-09-01'])
+    await start(h, 400, { ...plan, booking: { ...booking, date } })
+  expect(voice.startCall).not.toHaveBeenCalled()
+})
+it('rejects tables before the scheduled call', async () => {
+  const h = await bookingSetup()
+  remote.mockImplementation(async () => Response.json({ ...listing,
+    regularOpeningHours: { periods: [{ open: { day: 3, hour: 20 }, close: { day: 3, hour: 22 } }] } }))
+  await start(h, 400, bookedPlan)
+})
+it('releases both rows on unfit notes and saves the request before dialling', async () => {
+  const h = await bookingSetup()
+  voice.startCall.mockResolvedValueOnce({ ok: false, reason: 'unfit_note' })
+  expect((await start(h, 400, bookedPlan)).error.message).toBe('Your note must not contain names or contact details.')
+  expect(savedBooking()).toBeUndefined()
+  voice.startCall.mockImplementationOnce(async (_, call) => {
+    expect(call.booking).toEqual(booking)
+    expect(savedBooking()).toMatchObject({ call_id: call.callId, status: 'requested', note: booking.note })
+    return { ok: true, state: 'queued' }
+  })
+  await start(h, 201, bookedPlan)
+  await start(h, 409, bookedPlan)
+  expect(sql.prepare('SELECT count(*) n FROM bookings').get().n).toBe(1)
+})
+it('fixes demo identity, isolates sessions and skips mail', async () => {
+  const h = await bookingSetup('demo')
+  const { callId } = await start(h, 201, { ...demoPlan, booking })
+  expect(voice.startCall.mock.lastCall[1].booking).toMatchObject({
+    firstName: 'Alex', lastName: 'Morgan', phoneNumber: '+447700900123' })
+  await checkResponse(request('/calls/' + callId, await actor('demo')), 404)
+  await checked(callId)
+  expect((await snapshot(h, callId)).booking.emailStatus).toBe('no_address')
+  expect(remote).not.toHaveBeenCalled()
+})
+it('restores the live offer and restricts answers to its owner with CSRF', async () => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  const offer = { id: 'offer', kind: 'all_met', expiresAt: '2026-06-01T12:00:30Z', change: false, concerns: [] }
+  const live = { ...terms, time: '20:00', status: 'offered', offer }
+  voice.readCall.mockResolvedValue({ state: 'connected', lastSeq: 2, revision: 1,
+    captions: [], findings: [], followUps: [], booking: live })
+  expect((await snapshot(h, callId)).booking).toEqual({ ...live, name: 'Sam Lee', restaurantPhone: '+441234567890' })
+  const answer = { offerId: offer.id, decision: 'book' }
+  const tap = (headers, status) => checkResponse(post('/calls/' + callId + '/booking', answer, headers),
+    status, contract.BookingAnswerResponseSchema)
+  const other = await actor('other')
+  await checkResponse(request('/calls/' + callId, other), 404)
+  await tap(other, 404)
+  await tap({ Cookie: h.Cookie }, 403)
+  expect(voice.answerOffer).not.toHaveBeenCalled()
+  voice.answerOffer.mockResolvedValueOnce('closed').mockResolvedValue({ ...terms, status: 'booking', name: 'private' })
+  expect((await tap(h, 409)).error.code).toBe('conflict')
+  for (let i = 0; i < 2; i++) expect((await tap(h, 200)).booking).toEqual({ ...terms, status: 'booking' })
+  expect(voice.answerOffer).toHaveBeenCalledWith(env, callId, answer)
+})
+it('claims one confirmation across simultaneous reports and ignores stale results', async () => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  remote.mockClear()
+  const result = { status: 'confirmed', time: '20:00', condition: 'Outside', lateWarning: true, noteConfirmed: false }
+  await Promise.all([checked(callId, result), checked(callId, result)])
+  await checked(callId, { status: 'not_booked', reason: 'full' }, 2)
+  expect((await snapshot(h, callId)).booking).toMatchObject({ ...result, emailStatus: 'sent', name: 'Sam Lee' })
+  expect(remote).toHaveBeenCalledTimes(1)
+  const [url, init] = remote.mock.lastCall
+  expect(url).toBe('https://api.resend.com/emails')
+  expect(new Headers(init.headers).get('Idempotency-Key')).toBe('booking/' + callId)
+  expect(JSON.parse(init.body).to).toEqual([email])
+  for (const part of ['Cafe', 'Address', '+441234567890', 'Sam Lee', 'Outside', '20:00', origin + '/calls/' + callId])
+    expect(init.body).toContain(part)
+  for (const part of [booking.note, booking.phoneNumber, 'peanuts']) expect(init.body).not.toContain(part)
+})
+it.each(['not_booked', 'unconfirmed'])('does not email %s', async status => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  remote.mockClear()
+  await checked(callId, status === 'not_booked' ? { status, reason: 'full' } : { status })
+  await checked(callId, { status: 'confirmed' }, 2)
+  expect(savedBooking().status).toBe(status)
+  if (status === 'not_booked') expect(savedBooking()).toMatchObject({
+    reason: 'full', first_name: null, last_name: null, phone_number: null, note: null })
+  expect(remote).not.toHaveBeenCalled()
+})
+it('still sends without Google and stops after three failed attempts', async () => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  vi.advanceTimersByTime(61000)
+  remote.mockReset().mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error())
+    .mockImplementation(async () => new Response(null, { status: 503 }))
+  await checked(callId)
+  await checked(callId)
+  expect(remote.mock.calls.filter(([url]) => url.includes('resend'))).toHaveLength(3)
+  expect(savedBooking()).toMatchObject({ status: 'confirmed', email_status: 'failed' })
+})
+it('uses the shared email cap', async () => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  const { dailyLimit } = await import('../../src/api/common')
+  for (let i = 0; i < 60; i++) await dailyLimit(env, 'emails', String(i))
+  remote.mockClear()
+  await checked(callId)
+  expect(remote).not.toHaveBeenCalled()
+  expect(savedBooking().email_status).toBe('failed')
+})
+it('emails the test restaurant name without the test phone', async () => {
+  const h = await bookingSetup()
+  Object.assign(env, { TEST_USER_ID: 'u', DEV_CALL_NUMBER: '+447700900999' })
+  const { callId } = await start(h, 201, { ...testPlan, booking })
+  await checked(callId)
+  expect(remote.mock.lastCall[1].body).toContain('Casa Lima (test)')
+  expect(savedBooking().email_status).toBe('sent')
+  expect(remote.mock.lastCall[1].body).not.toContain(env.DEV_CALL_NUMBER)
+  expect((await snapshot(h, callId)).booking.restaurantPhone).toBeUndefined()
+})
+it('expires sending after a day, contacts at local midnight and notes after 30 days', async () => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  await checked(callId)
+  sql.exec("UPDATE bookings SET email_status='sending'")
+  vi.advanceTimersByTime(86400000)
+  await cleanupExpired(env)
+  expect(savedBooking()).toMatchObject({ email_status: 'failed', first_name: 'Sam' })
+  vi.setSystemTime(new Date('2026-06-03T23:00Z'))
+  await cleanupExpired(env)
+  expect(savedBooking()).toMatchObject({ first_name: null, last_name: null, phone_number: null, note: booking.note })
+  vi.setSystemTime(new Date('2026-07-01T12:00Z'))
+  await cleanupExpired(env)
+  expect(savedBooking()).toMatchObject({ note: null, date: terms.date, party_size: 3 })
+})
 const finish = (callId, seq = 5) => recordCall(env, {callId, lastSeq: seq, attempt: 1, state: 'complete', revision: 1, endedAt: new Date().toISOString(),
   result: {summaryText: 'Summary', findings: [{id: 'f' + callId, questionId: 'peanuts', topic: 'peanuts', source: 'staff', observedAt: new Date().toISOString(),
     status: 'answered', value: 'partial', text: 'Ask first', caveats: ['Shared fryer'], eligibleForSharing: true}],

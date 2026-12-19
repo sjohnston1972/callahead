@@ -10,6 +10,7 @@ import { dailyLimit, Failure, idempotent, input, limit, logUnexpected } from './
 import { photo, search } from './places'
 import { branch, check, correct } from './branch'
 import { admit } from './admission'
+import { answerBooking } from './bookings'
 import { end, events, followUp, history, ownedCall, snapshot } from './calls'
 import { preview, publish, withdraw } from './reports'
 import { preferences } from './preferences'
@@ -45,7 +46,7 @@ async function privateRoute(request: Request, env: Env, path: string, ip: string
   }
   const report = /^\/reports\/([^/]+)$/.exec(path)
   if (method === 'DELETE' && report && !s.is_demo) return withdraw(env, user, input(IdSchema, report[1]))
-  const match = /^\/calls\/([^/]+)(?:\/(events|end|follow-ups|preview))?$/.exec(path)
+  const match = /^\/calls\/([^/]+)(?:\/(events|end|follow-ups|preview|booking))?$/.exec(path)
   if (match) {
     const c = await ownedCall(env, s, input(IdSchema, match[1]))
     if (method === 'GET') {
@@ -53,6 +54,7 @@ async function privateRoute(request: Request, env: Env, path: string, ip: string
       if (match[2] === 'events') return events(env, c, request)
     }
     if (method === 'POST') {
+      if (match[2] === 'booking') return answerBooking(env, c.id, await readBody(request, path))
       if (match[2] === 'preview') return preview(env, c, user, await readBody(request, path))
       if (match[2] === 'follow-ups') return run(async () => followUp(env, s, c, await readBody(request, path)))
       if (match[2] === 'end') return run(() => end(env, c))

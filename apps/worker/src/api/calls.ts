@@ -3,6 +3,7 @@ import { CallListResponseSchema, CallSnapshotSchema, EndCallResponseSchema, Foll
 import { z } from 'zod'
 import type { Env } from '../env'
 import { retentionMs } from './cleanup'
+import { bookingDetails } from './bookings'
 import { askSession, endCall, readCall, sendFollowUp, watchCall } from '../voice/session'
 import { idempotencyOwner, type Session } from './auth'
 import { ownNames } from './branch'
@@ -12,6 +13,7 @@ import { Failure, idempotent, input, iso } from './common'
 import { cachedDetails, details } from './places'
 
 export type Row = {
+  to_number: string | null
   id: string; venue_id: string; is_demo: number; timezone: string; google_place_id: string | null; abandoned: number
   created_at: string; started_at: string | null; ended_at: string | null; scheduled_for: string | null
   revision: number; last_seq: number; state: CallState; report_id: string | null; withdrawn_at: string | null
@@ -69,8 +71,10 @@ export async function snapshot(env: Env, c: Row, ip: string) {
   const live = c.abandoned ? null : await readCall(env, c.id)
   let endedAt = c.ended_at
   let parts
+  let liveBooking
   if (live && live.lastSeq >= c.last_seq && (!isTerminalState(c.state) || live.state === c.state)) {
     endedAt = live.endedAt ?? endedAt
+    if (!isTerminalState(c.state)) liveBooking = live.booking
     parts = { ...live, scheduledFor: live.scheduledFor }
   } else {
     const findings = await env.DB.prepare(`SELECT id,question_id AS questionId,topic,status,value,coalesce(text,'') AS text,
@@ -84,6 +88,7 @@ export async function snapshot(env: Env, c: Row, ip: string) {
   return Response.json(CallSnapshotSchema.parse({...base, spokenLang: c.spoken_lang, readingLang: c.reading_lang,
     questionIds: JSON.parse(c.question_ids_json), customQuestion: c.custom_question ?? undefined,
     summaryText: c.summary_text ?? undefined, ...parts,
+    booking: await bookingDetails(env, c, liveBooking),
     captionsExpireAt: endedAt ? iso(Date.parse(endedAt) + retentionMs(env)) : undefined}))
 }
 
