@@ -1128,6 +1128,41 @@ describe('Second round recheck fixes (Outstanding problems 1-8)', () => {
     }
   })
 
+  it('never brings back the old account when a session reply from before the sign-out arrives last', async () => {
+    const user = userEvent.setup()
+    const client = createAppQueryClient()
+    configureMockSession({ signedIn: true, userId: 'user-1', email: 'old@example.com' })
+    renderAt('/', client)
+    const header = await screen.findByTestId('header-account')
+    const signOut = await within(header).findByRole('button', { name: 'Sign out' })
+    const old = client.getQueryData(['session']) as Record<string, unknown>
+
+    // A refresh, such as after coming back to this tab, that the server answers very late.
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.get(
+        `${API_BASE}/session`,
+        async () => {
+          await gate
+          return HttpResponse.json(old)
+        },
+        { once: true },
+      ),
+    )
+    const late = client.refetchQueries({ queryKey: ['session'] })
+    await user.click(signOut)
+    await within(header).findByText('Not signed in')
+    await act(async () => {
+      release()
+      await late
+    })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+
+    expect(client.getQueryData<{ user: unknown }>(['session'])?.user).toBeNull()
+    expect(within(header).getByText('Not signed in')).toBeInTheDocument()
+  })
+
   it('Problem 4: rejects NANP 700/710 (+17002345678, +17102345678) and Irish 700 (+35370012345) matching worker numbers.ts', async () => {
     expect(isValidDemoPhoneNumber('+17002345678')).toBe(false)
     expect(isValidDemoPhoneNumber('+17102345678')).toBe(false)

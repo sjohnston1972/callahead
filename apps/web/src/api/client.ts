@@ -103,10 +103,10 @@ export async function fetchSession(signal?: AbortSignal): Promise<SessionRespons
     signal,
     allowSessionRefresh: false,
   })
-  if (epoch === authEpoch) {
-    setCsrfToken(session.csrfToken)
-    notifySessionListeners(session)
-  }
+  // Somebody signed out while we waited, so this answer is about the old account. Ask again.
+  if (epoch !== authEpoch) return fetchSession(signal)
+  setCsrfToken(session.csrfToken)
+  notifySessionListeners(session)
   return session
 }
 
