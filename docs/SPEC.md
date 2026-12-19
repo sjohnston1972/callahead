@@ -494,6 +494,8 @@ Secrets via `wrangler secret`, set by Steven: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH
 
 Vars in `wrangler.toml`: host, model names, quotas, caps, demo limits, call length cap, supported languages, `REAL_CALLS_ENABLED` (default false), `DEV_TOOLS_ENABLED` (default false). `REAL_CALLS_ENABLED` controls calls to restaurants and judges. Test calls from `/dev` routes are separate: they need `DEV_TOOLS_ENABLED` and the secret `DEV_TOOLS_KEY`, and can only ring the number in the secret `DEV_CALL_NUMBER`. Both are removed in I1.
 
+**Test restaurant:** "Casa Lima (test)" (`casa-lima-test`) appears in search only for the two accounts named in `TEST_USER_ID` and `TEST_ROBOT_USER_ID`. For everybody else it does not exist. It rings `DEV_CALL_NUMBER` (our own phone) or the test robot, never a restaurant, so it works while `REAL_CALLS_ENABLED` is false. Its calls have their own limit of 20 a day and do not count towards the limits for real restaurants.
+
 Local development uses `.dev.vars`. Steven's own keys live in `.env` in the main folder. Both are listed in `.gitignore`. Coding agents never receive production secrets.
 
 ## 18. Build plan: three agents, three tracks
