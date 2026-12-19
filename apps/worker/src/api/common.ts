@@ -1,0 +1,104 @@
+import type { ErrorResponse } from '@callahead/contract'
+import { z } from 'zod'
+import type { Env } from '../env'
+
+export const iso = (ms = Date.now()) => new Date(ms).toISOString()
+export const encoder = new TextEncoder()
+export function randomToken() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('')
+}
+export async function hash(text: string) {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(text))
+  return btoa(String.fromCharCode(...new Uint8Array(digest)))
+}
+
+const errors = {
+  invalid_request: [400, 'Invalid request'],
+  not_allowed: [403, 'Action not allowed'],
+  not_found: [404, 'Not found'],
+  conflict: [409, 'Request in progress'],
+  rate_limited: [429, 'Too many requests'],
+  internal: [500, 'Something went wrong'],
+} as const
+
+export class Failure extends Error {
+  constructor(readonly code: keyof typeof errors, readonly retryAfterSeconds?: number) {
+    super(code)
+  }
+  response() {
+    const [status, message] = errors[this.code]
+    const body: ErrorResponse = { error: { code: this.code, message, retryAfterSeconds: this.retryAfterSeconds } }
+    const headers = new Headers({ 'Cache-Control': 'no-store' })
+    if (this.retryAfterSeconds) headers.set('Retry-After', String(this.retryAfterSeconds))
+    return Response.json(body, { status, headers })
+  }
+}
+
+export function input<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value)
+  if (!result.success) throw new Failure('invalid_request')
+  return result.data
+}
+
+export async function limit(env: Env, scope: string, identity: string, max: number, seconds: number) {
+  if (!env.SESSION_SECRET) throw new Failure('internal')
+  const key = await hash(JSON.stringify([env.SESSION_SECRET, scope, identity]))
+  const now = Math.floor(Date.now() / 1000)
+  const start = now - now % seconds
+  const count = await env.DB.prepare(`INSERT INTO rate_limits(key,window_start,expires_at,count) VALUES(?,?,?,1)
+    ON CONFLICT(key,window_start) DO UPDATE SET count=count+1 RETURNING count`)
+    .bind(key, iso(start * 1000), iso((start + seconds) * 1000)).first<number>('count')
+  if (count === null) throw new Failure('internal')
+  if (count > max) throw new Failure('rate_limited', start + seconds - now)
+}
+
+const saved = z.object({ status: z.int(), headers: z.record(z.string(), z.string()), body: z.string().nullable() })
+
+// Reserve before doing any work, including across isolates. Only for JSON or empty responses.
+// On ambiguous failure keep the reservation: a call may already have started.
+export async function idempotent(db: D1Database, owner: string, route: string, key: string,
+  action: () => Promise<Response>): Promise<Response> {
+  input(z.string().trim().min(1).max(256), key)
+  const now = Date.now()
+  const scope = [owner, route, key]
+  const claimed = await db.prepare(`INSERT INTO idempotency_keys(owner,route,key,created_at)
+    VALUES(?,?,?,?) ON CONFLICT(owner,route,key) DO UPDATE SET created_at=excluded.created_at,
+    response_json=NULL WHERE created_at <= ? RETURNING key`)
+    .bind(...scope, iso(now), iso(now - 86400000)).first()
+  const where = 'WHERE owner=? AND route=? AND key=?'
+  const release = () => db.prepare('DELETE FROM idempotency_keys ' + where + ' AND created_at=?')
+    .bind(...scope, iso(now)).run()
+  if (claimed) {
+    let response: Response
+    try {
+      response = await action()
+    } catch (error) {
+      // A known refusal means nothing started. Other failures may follow a real call.
+      if (error instanceof Failure) await release()
+      throw error
+    }
+    if (response.status === 429 || response.status === 503) {
+      await release()
+      return response
+    }
+    const body = response.body ? await response.text() : null
+    const data = { status: response.status, headers: Object.fromEntries(response.headers), body }
+    await db.prepare('UPDATE idempotency_keys SET response_json=? ' + where + ' AND created_at=?')
+      .bind(JSON.stringify(data), ...scope, iso(now)).run()
+    return new Response(body, data)
+  }
+  for (const delay of [0, 20, 40, 80, 160, 320, 640, 1280]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+    const row = await db.prepare('SELECT response_json FROM idempotency_keys ' + where)
+      .bind(...scope).first<string>('response_json')
+    if (row) {
+      const data = saved.parse(JSON.parse(row))
+      return new Response(data.body, data)
+    }
+  }
+  throw new Failure('conflict')
+}
+
+export function logUnexpected(route: string, error: unknown) {
+  console.error(route, error instanceof Error ? error.constructor.name : 'Unknown')
+}

@@ -2,6 +2,7 @@
 //   /api/*              -> src/api   (Track D)
 //   /twilio/*, /dev/*   -> src/voice (Track V)
 //   anything else       -> the static app
+import { cleanupExpired } from './api/cleanup'
 import { handleApi } from './api/handler'
 import type { Env } from './env'
 import { handleVoice } from './voice/handler'
@@ -14,5 +15,10 @@ export default {
     if (pathname.startsWith('/api/')) return handleApi(request, env, ctx)
     if (pathname.startsWith('/twilio/') || pathname.startsWith('/dev/')) return handleVoice(request, env, ctx)
     return env.ASSETS.fetch(request)
+  },
+
+  // Runs once a day (see [triggers] in wrangler.toml).
+  async scheduled(_event, env) {
+    await cleanupExpired(env)
   },
 } satisfies ExportedHandler<Env>

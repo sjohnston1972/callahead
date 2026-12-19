@@ -1,0 +1,181 @@
+import {
+  API_BASE, LanguageSchema, LocalPathSchema, SessionResponseSchema, type MagicLinkRequest,
+  type SessionResponse
+} from '@callahead/contract'
+import { z } from 'zod'
+import type { Env } from '../env'
+import { encoder, Failure, hash, input, iso, limit, logUnexpected, randomToken } from './common'
+
+const cookieName = '__Host-callahead'
+const lifetime = 30 * 86400
+const cookie = (value: string) =>
+  `${cookieName}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${value ? lifetime : 0}`
+
+type Session = {
+  id_hash: string
+  csrf_token: string
+  user_id: string | null
+  email: string | null
+  is_demo: number | null
+}
+
+// Judges share an account, but each browser owns its own requests.
+export function idempotencyOwner(session: Session) {
+  if (!session.user_id) throw new Failure('not_allowed')
+  return session.is_demo === 1 ? 'demo:' + session.id_hash : session.user_id
+}
+
+export async function current(request: Request, env: Env) {
+  const raw = request.headers.get('Cookie')?.match(/(?:^|;\s*)__Host-callahead=([a-f0-9]{64})(?:;|$)/)?.[1]
+  if (!raw) return null
+  return env.DB.prepare(`SELECT id_hash,csrf_token,user_id,email,is_demo FROM sessions
+    LEFT JOIN users ON users.id=user_id WHERE id_hash=? AND expires_at>?`)
+    .bind(await hash(raw), iso()).first<Session>()
+}
+
+async function replace(env: Env, old: Session | null, user: string | null) {
+  const raw = randomToken()
+  const csrf = randomToken()
+  const id = await hash(raw)
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM sessions WHERE id_hash=?').bind(old?.id_hash ?? null),
+    env.DB.prepare('INSERT INTO sessions(id_hash,user_id,csrf_token,created_at,expires_at) VALUES(?,?,?,?,?)')
+      .bind(id, user, csrf, iso(), iso(Date.now() + lifetime * 1000)),
+  ])
+  return { csrf, headers: { 'Set-Cookie': cookie(raw), 'Cache-Control': 'no-store' } }
+}
+
+export async function session(env: Env, existing: Session | null, ip: string) {
+  if (!existing) await limit(env, 'guest', ip, 60, 3600)
+  const fresh = existing ? null : await replace(env, null, null)
+  const demo = existing?.is_demo === 1
+  const user = existing?.user_id ? { id: existing.user_id, email: existing.email, isDemo: demo } : null
+  let activeCallId = null
+  const calling: SessionResponse['calling'] = { allowed: false, quota: null }
+  if (env.REAL_CALLS_ENABLED !== 'true') calling.reason = 'calls_disabled'
+  else if (!user) calling.reason = 'sign_in_required'
+  if (user) {
+    const today = iso().slice(0, 10)
+    const month = today.slice(0, 7)
+    const counts = await env.DB.prepare(`SELECT count(*) AS total,
+      count(CASE WHEN created_at >= ? THEN 1 END) AS today
+      FROM calls WHERE user_id=? AND is_demo=? AND created_at>=? AND (?=0 OR session_id=?)`)
+      .bind(today, user.id, Number(demo), month, Number(demo), existing?.id_hash ?? null)
+      .first<{ total: number; today: number }>()
+    if (!counts) throw new Failure('internal')
+    const dailyLimit = Number(demo ? env.DEMO_CALLS_PER_DAY : env.USER_CALLS_PER_DAY)
+    const year = Number(month.slice(0, 4))
+    const monthNumber = Number(month.slice(5))
+    const daysInMonth = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate()
+    const monthlyLimit = demo ? dailyLimit * daysInMonth : Number(env.USER_CALLS_PER_MONTH)
+    calling.quota = { usedToday: counts.today, usedThisMonth: counts.total, dailyLimit, monthlyLimit }
+    const global = await env.DB.prepare('SELECT count(*) AS n FROM calls WHERE is_demo=? AND created_at>=?')
+      .bind(Number(demo), today).first<number>('n')
+    if ((global ?? 0) >= Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY))
+      calling.reason ??= 'daily_cap_reached'
+    if (!demo && (counts.today >= dailyLimit || counts.total >= monthlyLimit)) calling.reason ??= 'quota_reached'
+    activeCallId = await env.DB.prepare(`SELECT id FROM calls WHERE user_id=? AND is_demo=?
+      AND (?=0 OR session_id=?) AND state IN ('queued','ringing','connected','ending','summarising')
+      ORDER BY created_at DESC LIMIT 1`)
+      .bind(user.id, Number(demo), Number(demo), existing?.id_hash ?? null).first<string>('id')
+  }
+  calling.allowed = !calling.reason
+  const languages = z.array(LanguageSchema).parse(env.SUPPORTED_LANGUAGES.split(',').map(s => s.trim()))
+  return Response.json(SessionResponseSchema.parse({
+    csrfToken: existing?.csrf_token ?? fresh?.csrf, user, activeCallId, calling,
+    languages: { spoken: languages, reading: languages },
+  }), { headers: fresh?.headers ?? { 'Cache-Control': 'no-store' } })
+}
+
+export async function magic(env: Env, ip: string, data: MagicLinkRequest) {
+  const email = data.email.toLowerCase()
+  const path = input(LocalPathSchema.refine(s => ! /\p{Cc}/u.test(s)), data.returnTo ?? '/')
+  await limit(env, 'magic-ip', ip, 10, 900)
+  await limit(env, 'magic-email', email, 3, 900)
+  const token = randomToken()
+  await env.DB.prepare('INSERT INTO sign_in_tokens(token_hash,email,return_to,expires_at) VALUES(?,?,?,?)')
+    .bind(await hash(token), email, path, iso(Date.now() + 900000)).run()
+  const link = `https://${env.APP_HOST}${API_BASE}/auth/verify?token=${token}`
+  const note = 'This link expires in 15 minutes. Ignore this email if you did not request it.'
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST', redirect: 'manual',
+      headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: env.MAIL_FROM, to: [email], subject: 'Sign in to CallAhead',
+        text: `Sign in to CallAhead: ${link}\n\n${note}`,
+        html: `<p><a href="${link}">Sign in to CallAhead</a></p><p>${note}</p>`
+      }),
+    })
+    if (!response.ok) console.error('Resend', response.status)
+    await response.body?.cancel()
+  } catch (error) {
+    logUnexpected('/auth/magic-link', error)
+    // Keep the same acknowledgement even on provider failure.
+  }
+  return new Response(null, { status: 202 })
+}
+
+export const policies = {
+  'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  'Referrer-Policy': 'no-referrer',
+  'Cache-Control': 'no-store',
+}
+
+export function confirmation() {
+  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sign in to CallAhead</title><main><h1>Confirm sign-in</h1>
+    <form method="post"><button type="submit">Sign in to CallAhead</button></form></main></html>`,
+    { headers: { ...policies, 'Referrer-Policy': 'same-origin', 'Content-Type': 'text/html; charset=utf-8' } })
+}
+
+export async function verify(env: Env, old: Session | null, token: string, origin: string) {
+  const now = iso()
+  const row = await env.DB.prepare(`UPDATE sign_in_tokens SET used_at=?
+    WHERE token_hash=? AND used_at IS NULL AND expires_at>? RETURNING email,return_to`)
+    .bind(now, await hash(token), now).first<{ email: string; return_to: string }>()
+  if (!row) {
+    return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>Sign-in link unavailable</title><main><h1>Sign-in link unavailable</h1>
+      <p>This link has expired or was already used.</p>
+      <a href="/sign-in">Request a new sign-in link</a></main></html>`, {
+      status: 403, headers: { ...policies, 'Content-Type': 'text/html; charset=utf-8' },
+    })
+  }
+  const user = await env.DB.prepare(`INSERT INTO users(id,email,created_at) VALUES(?,?,?)
+    ON CONFLICT(email) DO UPDATE SET email=excluded.email RETURNING id`)
+    .bind(crypto.randomUUID(), row.email, now).first<string>('id')
+  if (!user) throw new Failure('internal')
+  const { headers } = await replace(env, old, user)
+  return new Response(null, {
+    status: 303, headers: {
+      ...headers, ...policies,
+      Location: new URL(LocalPathSchema.parse(row.return_to), origin).href
+    }
+  })
+}
+
+export async function demoLogin(env: Env, old: Session, ip: string, code: string) {
+  await limit(env, 'demo', ip, 5, 900)
+  const expected = env.DEMO_ACCESS_CODE?.trim()
+  if (!expected) throw new Failure('not_allowed')
+  // Compare fixed-size MACs with the native verifier, without a string comparison.
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  const key = await crypto.subtle.importKey(
+    'raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']
+  )
+  const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(expected))
+  if (!await crypto.subtle.verify('HMAC', key, mac, encoder.encode(code))) throw new Failure('not_allowed')
+  const user = await env.DB.prepare(`INSERT INTO users(id,is_demo,created_at) VALUES(?,1,?)
+    ON CONFLICT(is_demo) WHERE is_demo=1 DO UPDATE SET is_demo=1 RETURNING id`)
+    .bind(crypto.randomUUID(), iso()).first<string>('id')
+  if (!user) throw new Failure('internal')
+  return new Response(null, { status: 204, headers: (await replace(env, old, user)).headers })
+}
+
+export async function logout(env: Env, old: Session) {
+  await env.DB.prepare('DELETE FROM sessions WHERE id_hash=?').bind(old.id_hash).run()
+  return new Response(null, { status: 204, headers: { 'Set-Cookie': cookie(''), 'Cache-Control': 'no-store' } })
+}

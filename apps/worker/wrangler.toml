@@ -30,6 +30,10 @@ DEMO_CALLS_PER_DAY = "50"
 MAX_CALL_SECONDS = "300"
 CAPTION_RETENTION_DAYS = "30"
 
+# Daily clean-up at 03:17 UTC.
+[triggers]
+crons = ["17 3 * * *"]
+
 # One CallSession per phone call.
 [[durable_objects.bindings]]
 name = "CALL_SESSION"
