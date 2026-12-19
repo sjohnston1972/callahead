@@ -83,3 +83,9 @@ it('never rings anyone while calls are switched off', async () => {
   const call = { callId: 'c1', kind: 'real', to: '+447700900123', timeZone: 'Europe/Lisbon', plan: testPlan } as const
   expect(await startCall(env, call)).toEqual({ ok: false, reason: 'calls_disabled' })
 })
+
+it('answers 400, so that the API can explain it, when the question holds contact details', async () => {
+  const call = fakeCall()
+  const plan = { ...testPlan, customQuestion: 'Can you ring me on 07700 900123?' }
+  expect((await call.ask('start', { callId: 'c1', kind: 'real', to: '+351210000000', timeZone: 'Europe/Lisbon', plan })).status).toBe(400)
+})

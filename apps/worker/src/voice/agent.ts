@@ -15,7 +15,10 @@ export const CallPlanSchema = z
     introduceAs: z.enum(['cannot_phone', 'language_barrier']).optional(),
   })
   .refine((plan) => plan.questionIds.length > 0 || plan.customQuestion, 'Choose at least one question')
-  .refine((plan) => !hasPersonalDetails(plan.customQuestion ?? ''), 'Leave contact details out of your question')
+  .refine((plan) => !hasPersonalDetails(plan.customQuestion ?? ''), {
+    message: 'Leave contact details out of your question',
+    path: ['customQuestion'],
+  })
 export type CallPlan = z.infer<typeof CallPlanSchema>
 
 /** Always complete, because no model writes it. */

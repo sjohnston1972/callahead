@@ -265,7 +265,12 @@ export class CallSession implements DurableObject {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url)
-    if (url.pathname === '/start') return this.start(StartSchema.parse(await request.json()))
+    if (url.pathname === '/start') {
+      const asked = StartSchema.safeParse(await request.json())
+      if (asked.success) return this.start(asked.data)
+      // Nothing has been rung yet. 400 tells the API that the customer's question is the problem.
+      return new Response('Invalid call', { status: asked.error.issues.every(({ path }) => path.includes('customQuestion')) ? 400 : 500 })
+    }
     const call = this.call
     if (!call) return new Response('Unknown call', { status: 404 })
 
