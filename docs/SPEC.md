@@ -71,8 +71,14 @@ Restaurant phone
 | Handles real-time speech, interruptions, latency | Streaming tokens, interrupt handling, filler phrases, target under 1 s to first spoken word |
 | Natural call, graceful errors | IVR navigation, hold handling, "call back later", voicemail detection, honest AI disclosure, typed follow-ups |
 | Public repo with open-source licence shown at the top | MIT licence, public GitHub repo |
-| Judges can trigger a call | `/demo` route (section 12.1): judge enters their own number and plays the restaurant |
-| Demo video under 3 minutes, live call within 15 s | Section 19 |
+| Judges can trigger a call | `/demo` route (section 12.1): judge enters their own number and plays the restaurant. Or the judge rings our number (section 12.1a) |
+| The Twilio phone number is part of the entry | (656) 219-4594. It answers with the phone-in demo |
+| Free, unrestricted access for judges until judging ends, 17 Feb 2027, 01:00 GMT | Access code in the testing instructions, and higher demo limits during judging (section 15) |
+| Public YouTube video under 3 minutes that shows a live call working end to end | Section 19. Our own aim, not a rule: the live call within 15 s |
+| No third-party trademarks or music in the video without permission | Only the fictional Casa Lima. Check maps, logos and photos before publishing |
+| Repository has everything needed to install and run the project | README, finished in I2 |
+
+Checked against the official rules (as updated on 7 Dec 2026) on 19 Dec 2026. Five equally weighted criteria: technological implementation, design, potential impact, innovation, presentation. Design asks about natural calls and clear turn-taking. Judging runs from 4 to 16 Feb 2027 (Pacific Time), and judges may decide from the text, images and video alone.
 | Optional architecture write-up | README architecture section built from sections 2 and 11 |
 
 ConversationRelay is used rather than Agent Connect because Agent Connect's SDK is Python-first and Cloudflare Workers are TypeScript-first. ConversationRelay is an accepted option. Do not switch without asking Steven.
@@ -394,8 +400,18 @@ These items add to or change `Frontend.md`. The web agent implements them using 
 - The demo account sees only the demo branch calls started from the same browser session, so judges cannot see each other's captions.
 - Fields: phone number with country picker (E.164), "Language you will answer in" (English or Portuguese), a fixture branch "Casa Lima (demo)", the standard question selector, and a required checkbox "I agree to receive one automated call to this number".
 - "Start demo call" goes to the standard `/calls/:id/live` screen. The page states clearly that the agent will call the number entered and the judge plays the restaurant.
-- Limits: 5 demo calls per number per day, 50 demo calls per day in total. Demo findings attach only to the demo branch and can never be published.
+- Limits: see section 15. Demo findings attach only to the demo branch and can never be published.
 - Simulated (mock) calls are labelled "Simulated call"; demo calls are labelled "Demo call to your phone". Neither label appears on real calls.
+
+### 12.1a Phone-in demo
+Decided by Steven on 19 Dec 2026. Built in I1.
+- Our Twilio number answers. A short welcome says that this is an automated demo, that the call is turned into text, and that the caller plays the restaurant.
+- The agent then runs its normal call in English with five set questions (the same five as Scenario A). The caller can ask for another supported language.
+- At the end, the agent reads out a short summary of what the diner would see.
+- It never rings the caller back, and its findings attach only to the demo branch and are never published.
+- The caller's number is never shown, logged or stored. A keyed hash of it is kept for at most one day, only to count calls.
+- It shares the demo limits of section 15 with `/demo`. Over a limit, the caller hears a polite message with the website address.
+- Retention is the same as for every other call.
 
 ### 12.2 Topic list
 Replace the allergen selection list in `Frontend.md` screen 03 with section 10 of this file. Question wording for added topics follows the same pattern as the existing table.
@@ -451,6 +467,7 @@ The confirmation before "Start call" shows quota use, for example "Uses 1 of you
 
 - Real calls require sign-in. Quota: 3 calls per user per day, 10 per month.
 - Global cap: 30 real calls per day (config). When reached, "Start call" is disabled with an explanation.
+- Demo calls, web and phone-in together: 5 per number per day and 50 per day in total. From 24 Jan 2027 until judging ends on 17 Feb 2027, 01:00 GMT: 20 per number and 100 in total. Then back to 5 and 50. Measure the real cost of a call before raising them, and keep enough Twilio credit for judging.
 - A branch checked by phone in the last 14 days shows existing reports first; calling again needs explicit confirmation.
 - Respect `do_not_call`.
 - Validate `X-Twilio-Signature` on every Twilio webhook and on the ConversationRelay WebSocket upgrade where Twilio supplies it.
@@ -468,6 +485,7 @@ Browser-facing routes: `Frontend.md` "Proposed Worker contract" plus section 12.
 | POST | `/twilio/amd/:callId` | Answering machine detection result |
 | POST | `/twilio/connect-ended/:callId` | ConversationRelay session ended |
 | GET (WebSocket) | `/twilio/relay/:callId` | ConversationRelay |
+| POST | `/twilio/inbound` | Somebody rings our number: the phone-in demo (section 12.1a) |
 
 ## 17. Configuration and secrets
 
@@ -510,9 +528,9 @@ Cross-review: no agent reviews its own work. Codex reviews Track W; AGY reviews 
 | 23 Dec | **V1:** echo call. Done when Steven's mobile rings and the agent repeats what he says | **W1:** app shell, design system tokens, Explore and Website check on Lisbon fixtures | **D1:** D1 schema, auth, session, Places search, photos proxy |
 | 30 Dec | **V2:** English script, tools, findings, SSE events, follow-ups. Done when Steven plays staff and captions, findings and a follow-up appear live on the test page (below) | **W2:** Ask the restaurant, Live call (mock stream), Call summary | **D2:** website check, branch evidence, corrections |
 | 6 Jan | **V3:** Portuguese calls, translation, phone menus, hold, voicemail, call-back-later, hang-up. Done when the section 18.4 script passes | **W3:** Share, Saved, Calls, Preferences, Sign-in, `/demo`; Frontend.md acceptance tests 1 to 4 on mocks | **D3:** POST /calls quota and idempotency, snapshot, preview, publish, withdraw |
-| 13 Jan | **I1 integration (Claude Code):** mocks off in production build, `REAL_CALLS_ENABLED` on for demo and Steven's account, full Lisbon journey end to end with a real call | | |
+| 13 Jan | **I1 integration (Claude Code):** mocks off in production build, `REAL_CALLS_ENABLED` on for demo and Steven's account, full Lisbon journey end to end with a real call, and the phone-in demo. Done when Steven also rings our number, plays the restaurant and hears the summary | | |
 | 20 Jan | **I2:** Frontend.md acceptance tests 5 and 6, accessibility pass, a friend completes `/demo` cold, README with architecture section, stretch items only if everything passes | | |
-| 24 Jan | **I3:** demo video, Devpost submission, judge access code checked | | |
+| 24 Jan | **I3:** demo video, Devpost submission with the phone number and the access code, judge access code checked, demo limits raised for judging | | |
 
 **V2 test page:** the real frontend stays on mocks until I1, so Track V builds a plain page at `/dev/call-test` showing live captions, findings and a follow-up box. It is served only when `DEV_TOOLS_ENABLED=true` and is deleted in I1.
 
