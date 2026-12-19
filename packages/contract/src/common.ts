@@ -23,7 +23,8 @@ export const LanguageTagSchema = z.string().regex(/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2
 /** Phone number in international format, for example +351211234567. */
 export const PhoneNumberSchema = z.string().regex(/^\+[1-9]\d{7,14}$/)
 
-export const CursorSchema = z.string().min(1).max(1024)
+/** Google's page tokens are about 850 characters and may grow, and we encrypt them, which adds a third. */
+export const CursorSchema = z.string().min(1).max(8192)
 
 export const ErrorCodeSchema = z.enum([
   'invalid_request', // 400

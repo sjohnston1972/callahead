@@ -10,3 +10,4 @@ Each change to `packages/contract` is listed here with date, milestone, what cha
 | 2026-12-19 | C0 | `value` must be `unknown` unless `status` is `answered` | Enforces "never convert unknown into no" |
 | 2026-12-19 | C0 | Optional `introduceAs` on start call | The agent's opening line in SPEC 11.4 depends on it |
 | 2026-12-19 | C0 | Demo calls send `answerLang` instead of `spokenLang` | They are the same thing; one field avoids a mismatch |
+| 2026-12-19 | D1 | Longest `cursor` raised from 1024 to 8192 characters | A real Google token was 848 characters, too long once encrypted |
