@@ -58,6 +58,7 @@
     font-size: 100%;
     line-height: 1.5;
     -webkit-text-size-adjust: 100%;
+    scroll-padding-top: 6rem;
   }
 
   body {
@@ -102,9 +103,18 @@
     border-radius: 6px;
   }
 
-  /* Prevent long URLs or words from causing horizontal scroll at 320px */
-  p, li, dd, dt, a, span, h1, h2, h3 {
-    overflow-wrap: break-word;
+  /* Prevent long URLs, words, fieldsets, or selects from causing horizontal scroll at 320px / 200% text */
+  p, li, dd, dt, a, span, h1, h2, h3, legend, label, button {
+    overflow-wrap: anywhere;
+  }
+
+  fieldset {
+    min-width: 0;
+  }
+
+  select, input, textarea {
+    min-width: 0;
+    max-width: 100%;
   }
 }
 
@@ -148,6 +158,45 @@
 @media (min-width: 1100px) {
   .ca-explore-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.ca-live-shell {
+  width: 100%;
+  max-width: 680px;
+  margin-inline: auto;
+}
+
+.ca-live-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.ca-live-captions-box {
+  height: 51dvh;
+  min-height: 240px;
+}
+
+@media (min-width: 1100px) {
+  .ca-live-shell {
+    max-width: 1200px;
+  }
+
+  .ca-live-columns {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 1.25rem;
+  }
+
+  .ca-live-captions-box {
+    height: calc(100dvh - 350px);
+    min-height: 300px;
+  }
+
+  .ca-live-answers-column {
+    max-height: calc(100dvh - 296px);
+    overflow-y: auto;
   }
 }
 

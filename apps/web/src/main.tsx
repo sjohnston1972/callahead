@@ -4,7 +4,12 @@ import './index.css'
 import { App } from './app/App'
 
 async function enableMocksIfConfigured(): Promise<void> {
-  if (import.meta.env.DEV && import.meta.env.VITE_USE_MOCKS === 'true') {
+  const g = globalThis as { __CALLAHEAD_DISABLE_MSW__?: boolean }
+  if (
+    import.meta.env.DEV &&
+    import.meta.env.VITE_USE_MOCKS === 'true' &&
+    g.__CALLAHEAD_DISABLE_MSW__ !== true
+  ) {
     const { worker } = await import('./mocks/browser')
     await worker.start({
       quiet: true,

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { BrowserRouter, MemoryRouter } from 'react-router'
 import { queryKeys, subscribeSessionUpdates } from '../api'
 import '../i18n'
+import { CallSessionMemoryProvider } from './CallSessionMemoryContext'
 import { ExploreStateProvider } from './ExploreStateContext'
 import { AppRoutes } from './router'
 import { SavedBranchesProvider } from './SavedBranchesContext'
@@ -13,6 +14,11 @@ export function createAppQueryClient(): QueryClient {
       queries: {
         retry: false,
         refetchOnWindowFocus: false,
+      },
+      mutations: {
+        // Never queue call starts, follow-ups, or hang-ups for silent offline replay.
+        networkMode: 'always',
+        retry: false,
       },
     },
   })
@@ -38,7 +44,9 @@ export function App({ queryClient: externalQueryClient, initialEntries }: AppPro
     <QueryClientProvider client={client}>
       <SavedBranchesProvider>
         <ExploreStateProvider>
-          <AppRoutes />
+          <CallSessionMemoryProvider>
+            <AppRoutes />
+          </CallSessionMemoryProvider>
         </ExploreStateProvider>
       </SavedBranchesProvider>
     </QueryClientProvider>

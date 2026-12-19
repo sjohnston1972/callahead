@@ -1,12 +1,27 @@
 import {
   API_BASE,
   CSRF_HEADER,
+  FollowUpRequestSchema,
+  IDEMPOTENCY_HEADER,
   SearchRequestSchema,
+  StartCallRequestSchema,
   type BranchCard,
   type BranchDetail,
+  type SessionResponse,
   type Topic,
 } from '@callahead/contract'
 import { http, HttpResponse } from 'msw'
+import { isWithin14Days } from '../lib/format'
+import {
+  addMockFollowUp,
+  createMockCall,
+  getActiveMockCallId,
+  getExistingStartCallResponse,
+  getMockCallSnapshot,
+  requestEndMockCall,
+  resetMockCalls,
+  subscribeToMockCall,
+} from './callEngine'
 import {
   createInitialLisbonBranches,
   createInitialSession,
@@ -20,17 +35,109 @@ let failedOnceTriggered = false
 let activeCsrfToken: string | null = null
 let sessionSequence = 0
 
+interface MockSessionOverrides {
+  signedIn: boolean
+  usedToday: number
+  dailyLimit: number
+  usedThisMonth: number
+  monthlyLimit: number
+  dailyCapReached: boolean
+  callsDisabled: boolean
+}
+
+function defaultSessionOverrides(): MockSessionOverrides {
+  return {
+    signedIn: true,
+    usedToday: 0,
+    dailyLimit: 3,
+    usedThisMonth: 0,
+    monthlyLimit: 10,
+    dailyCapReached: false,
+    callsDisabled: false,
+  }
+}
+
+let sessionOverrides: MockSessionOverrides = defaultSessionOverrides()
+
 export function resetMockState(): void {
   branches = createInitialLisbonBranches()
   pollCounts.clear()
   failedOnceTriggered = false
   activeCsrfToken = null
   sessionSequence = 0
+  sessionOverrides = defaultSessionOverrides()
+  resetMockCalls()
 }
 
 /** Simulates server-side session expiry or replacement so the client's cached token becomes stale. */
 export function expireMockSession(): void {
   activeCsrfToken = null
+}
+
+/** Configures mock auth, quota, daily cap, or calls-disabled state for tests. */
+export function configureMockSession(patch: Partial<MockSessionOverrides>): void {
+  sessionOverrides = { ...sessionOverrides, ...patch }
+}
+
+/** Overrides a branch's calling settings in the mock store (for testing unavailable reasons). */
+export function configureMockBranchCalling(
+  branchId: string,
+  calling: Partial<BranchDetail['calling']>,
+): void {
+  const record = branches.find((b) => b.detail.id === branchId)
+  if (!record) return
+  record.detail = {
+    ...record.detail,
+    calling: {
+      ...record.detail.calling,
+      ...calling,
+    },
+  }
+}
+
+function buildCurrentSession(): SessionResponse {
+  const base = createInitialSession()
+  const activeCallId = getActiveMockCallId()
+
+  if (!sessionOverrides.signedIn) {
+    return {
+      ...base,
+      user: null,
+      csrfToken: activeCsrfToken ?? base.csrfToken,
+      activeCallId: null,
+      calling: {
+        allowed: false,
+        reason: 'sign_in_required',
+        quota: null,
+      },
+    }
+  }
+
+  const quota = {
+    usedToday: sessionOverrides.usedToday,
+    dailyLimit: sessionOverrides.dailyLimit,
+    usedThisMonth: sessionOverrides.usedThisMonth,
+    monthlyLimit: sessionOverrides.monthlyLimit,
+  }
+
+  let calling: SessionResponse['calling'] = { allowed: true, quota }
+  if (sessionOverrides.callsDisabled) {
+    calling = { allowed: false, reason: 'calls_disabled', quota }
+  } else if (sessionOverrides.dailyCapReached) {
+    calling = { allowed: false, reason: 'daily_cap_reached', quota }
+  } else if (
+    quota.usedToday >= quota.dailyLimit ||
+    quota.usedThisMonth >= quota.monthlyLimit
+  ) {
+    calling = { allowed: false, reason: 'quota_reached', quota }
+  }
+
+  return {
+    ...base,
+    csrfToken: activeCsrfToken ?? base.csrfToken,
+    activeCallId,
+    calling,
+  }
 }
 
 function requireValidSessionAndCsrf(request: Request): Response | null {
@@ -51,6 +158,37 @@ function requireValidSessionAndCsrf(request: Request): Response | null {
   }
 
   return null
+}
+
+function requireSignedIn(): Response | null {
+  if (!sessionOverrides.signedIn) {
+    return HttpResponse.json(
+      {
+        error: {
+          code: 'sign_in_required',
+          message: 'Sign in to place or view calls.',
+        },
+      },
+      { status: 401 },
+    )
+  }
+  return null
+}
+
+function requireIdempotencyKey(request: Request): string | Response {
+  const key = request.headers.get(IDEMPOTENCY_HEADER)?.trim()
+  if (!key) {
+    return HttpResponse.json(
+      {
+        error: {
+          code: 'invalid_request',
+          message: 'An Idempotency-Key header is required.',
+        },
+      },
+      { status: 400 },
+    )
+  }
+  return key
 }
 
 function haversineMetres(
@@ -117,13 +255,9 @@ export const handlers = [
       sessionSequence += 1
       activeCsrfToken = `mock-csrf-token-${sessionSequence}`
     }
-    return HttpResponse.json(
-      {
-        ...createInitialSession(),
-        csrfToken: activeCsrfToken,
-      },
-      { headers: { 'Cache-Control': 'no-store' } },
-    )
+    return HttpResponse.json(buildCurrentSession(), {
+      headers: { 'Cache-Control': 'no-store' },
+    })
   }),
 
   http.post(`${API_BASE}/restaurants/search`, async ({ request }) => {
@@ -353,6 +487,257 @@ export const handlers = [
     }
 
     return HttpResponse.json({ status: 'checking' }, { status: 202 })
+  }),
+
+  http.post(`${API_BASE}/calls`, async ({ request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const keyOrError = requireIdempotencyKey(request)
+    if (keyOrError instanceof Response) return keyOrError
+
+    const rawBody: unknown = await request.json().catch(() => null)
+    const parsed = StartCallRequestSchema.safeParse(rawBody)
+    if (!parsed.success) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: parsed.error.issues[0]?.message ?? 'Invalid call request.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    const record = branches.find((b) => b.detail.id === parsed.data.branchId)
+    if (!record) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'Restaurant not found.' } },
+        { status: 404 },
+      )
+    }
+
+    // Check idempotency BEFORE quota/recent-check so retries of an already-created call return 201!
+    const existingResponse = getExistingStartCallResponse(keyOrError)
+    if (existingResponse) {
+      return HttpResponse.json(existingResponse, { status: 201 })
+    }
+
+    if (sessionOverrides.callsDisabled) {
+      return HttpResponse.json(
+        { error: { code: 'calls_disabled', message: 'Calling is currently disabled.' } },
+        { status: 503 },
+      )
+    }
+
+    if (sessionOverrides.dailyCapReached) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'quota_reached',
+            message: 'CallAhead has reached its daily call limit.',
+          },
+        },
+        { status: 429 },
+      )
+    }
+
+    if (
+      sessionOverrides.usedToday >= sessionOverrides.dailyLimit ||
+      sessionOverrides.usedThisMonth >= sessionOverrides.monthlyLimit
+    ) {
+      return HttpResponse.json(
+        { error: { code: 'quota_reached', message: 'You have reached your call limit.' } },
+        { status: 429 },
+      )
+    }
+
+    if (!record.detail.calling.available) {
+      return HttpResponse.json(
+        { error: { code: 'not_allowed', message: 'Calling is not available for this restaurant.' } },
+        { status: 403 },
+      )
+    }
+
+    if (
+      isWithin14Days(record.detail.calling.lastPhoneCheckAt) &&
+      parsed.data.confirmRecentCheck !== true
+    ) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'recent_check_exists',
+            message: 'This restaurant was checked by phone recently. Confirm before calling again.',
+          },
+        },
+        { status: 409 },
+      )
+    }
+
+    const { response, created } = createMockCall(record.detail, parsed.data, keyOrError)
+    if (created) {
+      sessionOverrides.usedToday += 1
+      sessionOverrides.usedThisMonth += 1
+    }
+
+    return HttpResponse.json(response, { status: 201 })
+  }),
+
+  http.get(`${API_BASE}/calls/:id`, ({ params }) => {
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const callId = String(params.id ?? '')
+    const snapshot = getMockCallSnapshot(callId)
+    if (!snapshot) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'Call not found.' } },
+        { status: 404 },
+      )
+    }
+
+    return HttpResponse.json(snapshot, { headers: { 'Cache-Control': 'no-store' } })
+  }),
+
+  http.get(`${API_BASE}/calls/:id/events`, ({ params, request }) => {
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const callId = String(params.id ?? '')
+    const url = new URL(request.url)
+    const afterParam = Number.parseInt(url.searchParams.get('after') ?? '0', 10)
+    const lastEventIdHeader = Number.parseInt(request.headers.get('Last-Event-ID') ?? '0', 10)
+    const afterSeq = Math.max(
+      Number.isFinite(afterParam) ? afterParam : 0,
+      Number.isFinite(lastEventIdHeader) ? lastEventIdHeader : 0,
+      0,
+    )
+
+    if (!getMockCallSnapshot(callId)) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'Call not found.' } },
+        { status: 404 },
+      )
+    }
+
+    const encoder = new TextEncoder()
+    let unsubscribe: (() => void) | null = null
+    let closed = false
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // Send an initial SSE comment and reconnect hint so EventSource fires "open"
+        // immediately and reconnects reliably with Last-Event-ID after a simulated drop.
+        controller.enqueue(encoder.encode('retry: 900\n: connected\n\n'))
+
+        unsubscribe = subscribeToMockCall(callId, afterSeq, {
+          send: (event) => {
+            if (closed) return
+            try {
+              const frame = `id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`
+              controller.enqueue(encoder.encode(frame))
+            } catch {
+              closed = true
+              unsubscribe?.()
+            }
+          },
+          error: () => {
+            if (closed) return
+            closed = true
+            unsubscribe?.()
+            try {
+              // Closing a 200 text/event-stream mid-call triggers W3C EventSource
+              // error + automatic Last-Event-ID reconnect in Chromium and FetchEventSource.
+              controller.close()
+            } catch {
+              // Ignore if controller is already closed.
+            }
+          },
+          close: () => {
+            if (closed) return
+            closed = true
+            unsubscribe?.()
+            try {
+              controller.close()
+            } catch {
+              // Ignore if controller is already closed.
+            }
+          },
+        })
+
+        request.signal.addEventListener('abort', () => {
+          closed = true
+          unsubscribe?.()
+        })
+      },
+      cancel() {
+        closed = true
+        unsubscribe?.()
+      },
+    })
+
+    return new HttpResponse(stream, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Resumed-After': String(afterSeq),
+      },
+    })
+  }),
+
+  http.post(`${API_BASE}/calls/:id/follow-ups`, async ({ params, request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const keyOrError = requireIdempotencyKey(request)
+    if (keyOrError instanceof Response) return keyOrError
+
+    const rawBody: unknown = await request.json().catch(() => null)
+    const parsed = FollowUpRequestSchema.safeParse(rawBody)
+    if (!parsed.success) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: parsed.error.issues[0]?.message ?? 'Invalid follow-up question.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    const callId = String(params.id ?? '')
+    const result = await addMockFollowUp(
+      callId,
+      parsed.data.clientMessageId,
+      parsed.data.text,
+      keyOrError,
+    )
+    return HttpResponse.json(result.body, { status: result.status })
+  }),
+
+  http.post(`${API_BASE}/calls/:id/end`, ({ params, request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const keyOrError = requireIdempotencyKey(request)
+    if (keyOrError instanceof Response) return keyOrError
+
+    const callId = String(params.id ?? '')
+    const result = requestEndMockCall(callId, keyOrError)
+    return HttpResponse.json(result.body, { status: result.status })
   }),
 
   http.get(`${API_BASE}/photos/:ref`, ({ params }) => {
