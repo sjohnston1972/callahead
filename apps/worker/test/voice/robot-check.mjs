@@ -9,12 +9,15 @@ const HOST = 'https://callahead.clydeford.net'
 const [app, ...chosen] = process.argv.slice(2)
 const plan = { spokenLang: 'en-GB', readingLang: 'en-GB', introduceAs: 'cannot_phone', questionIds: ['peanuts'] }
 
+/** Only the full introduction says this. "I'm an automated assistant" alone can be an answer. */
+const INTRODUCTION = /being turned into text/
+
 /** Each check gets the log as a list of { at, event, text }, and the final state. Returns what is wrong. */
 const checks = {
   menu: ({ log }) => {
     const key = log.findIndex(({ event }) => event === 'pressed keys')
     const person = log.findIndex(({ event }, i) => i > key && event === 'answered by a person')
-    const introductions = log.filter(({ event, text }, i) => i > key && event === 'said' && /automated assistant/.test(text ?? ''))
+    const introductions = log.filter(({ event, text }, i) => i > key && event === 'said' && INTRODUCTION.test(text ?? ''))
     return [
       key < 0 && 'pressed no key',
       log.filter(({ event }) => event === 'pressed keys').length > 1 && 'pressed more than one key',
@@ -36,7 +39,7 @@ const checks = {
   never: ({ log, state, outcome }) => [
     outcome !== 'do_not_call' && `outcome ${outcome}`,
     state !== 'declined' && `ended as ${state}`,
-    log.filter(({ event, text }) => event === 'said' && /automated assistant/.test(text ?? '')).length > 1 && 'introduced itself twice',
+    log.filter(({ event, text }) => event === 'said' && INTRODUCTION.test(text ?? '')).length > 1 && 'introduced itself twice',
   ],
 }
 
