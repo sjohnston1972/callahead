@@ -470,8 +470,9 @@ Cross-review: no agent reviews its own work. Codex reviews Track W; AGY reviews 
 3. Each task is sent as one self-contained prompt naming: the milestone, the spec sections to read, the files the agent may touch, the "Done when" test, and the report file to write.
 4. Every agent writes a report to `.agent-reports/<milestone>.md`: what changed, commands run, test results, open questions. Claude Code reads the report and the git diff, not the agent's console output.
 5. Invocation (confirm flags with `--help` on the build machine first):
-   - Codex: `codex exec "<task prompt>"` from inside the track worktree, using `-o` to save the final message.
-   - AGY: `agy -p "<task prompt>"` from inside the track worktree. `agy -p` can print nothing when its output is not a terminal, so run it under a pseudo-terminal (`winpty` on this Windows machine, which has no `script` command) or rely on the report file and git diff.
+   - Both were tested on the build machine on 19 Dec 2026. Run each from inside its track worktree.
+   - Codex: `codex exec --color never --sandbox workspace-write -o <final.txt> - < <prompt.txt>`. The sandbox limits writes to the worktree.
+   - AGY: `agy -p "<task prompt>" --mode accept-edits --output-format stream-json`. With `stream-json` the output is captured normally, so no pseudo-terminal is needed.
 6. Before the first real task, Claude Code runs a smoke test with each agent ("create `.agent-reports/smoke.md` containing OK") and stops if either fails.
 7. Agents do not get auto-approve-everything permission flags, deploy credentials or production secrets.
 8. Merge gate for every milestone: typecheck, lint, unit tests and the relevant Playwright tests pass; reviewer agent's comments resolved; Steven confirms any "Done when" that needs a phone.
