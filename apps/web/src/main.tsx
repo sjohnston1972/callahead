@@ -1,15 +1,32 @@
-// Placeholder page. Track W replaces this in milestone W1.
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import './index.css'
+import { App } from './app/App'
 
-const root = document.getElementById('root')
-if (!root) throw new Error('Missing #root element')
+async function enableMocksIfConfigured(): Promise<void> {
+  if (import.meta.env.DEV && import.meta.env.VITE_USE_MOCKS === 'true') {
+    const { worker } = await import('./mocks/browser')
+    await worker.start({
+      quiet: true,
+      onUnhandledFrame: 'bypass',
+      serviceWorker: {
+        url: '/mockServiceWorker.js',
+      },
+    })
+  }
+}
 
-createRoot(root).render(
-  <StrictMode>
-    <main>
-      <h1>CallAhead</h1>
-      <p>In development.</p>
-    </main>
-  </StrictMode>,
-)
+async function bootstrap(): Promise<void> {
+  await enableMocksIfConfigured()
+
+  const root = document.getElementById('root')
+  if (!root) throw new Error('Missing #root element')
+
+  createRoot(root).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  )
+}
+
+void bootstrap()

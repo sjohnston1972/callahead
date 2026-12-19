@@ -1,0 +1,18 @@
+{
+  "name": "CallAhead",
+  "short_name": "CallAhead",
+  "description": "Check restaurant allergy and access information and ask staff questions in another language.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFF9F1",
+  "theme_color": "#005E53",
+  "lang": "en-GB",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

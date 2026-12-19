@@ -1,0 +1,156 @@
+import { Suspense } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Link, NavLink, Outlet, useLocation } from 'react-router'
+import {
+  ArrowLeftIcon,
+  BookmarkIcon,
+  HandsetMark,
+  InfoIcon,
+  PhoneIcon,
+  SearchIcon,
+  SlidersIcon,
+} from '../ui'
+import { ActiveCallBanner } from './ActiveCallBanner'
+import { isMocksEnabled } from './env'
+import { ErrorBoundary } from './ErrorBoundary'
+import { RouteFocusManager } from './RouteFocusManager'
+
+const TOP_LEVEL_PATHS = new Set(['/', '/saved', '/calls'])
+
+export function AppShell() {
+  const { t } = useTranslation()
+  const { pathname } = useLocation()
+  const isTopLevel = TOP_LEVEL_PATHS.has(pathname)
+  const showMobileBottomNav = isTopLevel
+
+  const navLinkClass = ({ isActive }: { isActive: boolean }) =>
+    `inline-flex min-h-12 items-center gap-2 rounded-full px-4 py-2 text-base font-semibold no-underline transition-colors ${
+      isActive
+        ? 'ca-selected bg-selected text-selected-text'
+        : 'text-ink hover:bg-surface-subtle'
+    }`
+
+  const mobileTabClass = ({ isActive }: { isActive: boolean }) =>
+    `flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1.5 text-center text-xs font-bold leading-tight no-underline transition-colors ${
+      isActive
+        ? 'ca-selected bg-selected text-selected-text'
+        : 'text-ink hover:bg-surface-subtle'
+    }`
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-canvas text-ink">
+      <a href="#main-content" className="skip-link">
+        {t('nav.skipToMain')}
+      </a>
+
+      <RouteFocusManager />
+
+      <header className="sticky top-0 z-30 border-b border-border-subtle bg-canvas/95 backdrop-blur-xs">
+        {isMocksEnabled ? (
+          <div className="border-b border-unknown-text/20 bg-unknown px-4 py-1 text-center text-xs font-bold text-unknown-text">
+            <span className="inline-flex items-center gap-1.5">
+              <InfoIcon size={14} />
+              <span>{t('brand.demoData')}</span>
+            </span>
+          </div>
+        ) : null}
+
+        <div className="mx-auto flex min-h-16 max-w-[1200px] flex-wrap items-center justify-between gap-x-2 gap-y-1 px-4 py-2 sm:px-5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
+            {!isTopLevel ? (
+              <Link
+                to="/"
+                aria-label={t('nav.backToExplore')}
+                className="inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-full text-ink hover:bg-surface-subtle md:hidden"
+              >
+                <ArrowLeftIcon size={22} />
+              </Link>
+            ) : null}
+
+            <Link
+              to="/"
+              className="inline-flex min-h-12 min-w-0 max-w-full items-center gap-2 rounded-xl px-1 text-xl font-bold leading-tight tracking-tight text-ink no-underline"
+            >
+              <HandsetMark size={24} className="shrink-0 text-action" />
+              <span className="min-w-0">{t('brand.name')}</span>
+            </Link>
+          </div>
+
+          {/* Desktop navigation replaces bottom nav from 768px */}
+          <nav
+            aria-label={t('nav.primaryLabel')}
+            className="hidden flex-wrap items-center gap-1 md:flex"
+          >
+            <NavLink to="/" end className={navLinkClass}>
+              <SearchIcon size={18} />
+              <span>{t('nav.explore')}</span>
+            </NavLink>
+            <NavLink to="/saved" className={navLinkClass}>
+              <BookmarkIcon size={18} />
+              <span>{t('nav.saved')}</span>
+            </NavLink>
+            <NavLink to="/calls" className={navLinkClass}>
+              <PhoneIcon size={18} />
+              <span>{t('nav.calls')}</span>
+            </NavLink>
+            <NavLink to="/preferences" className={navLinkClass}>
+              <SlidersIcon size={18} />
+              <span>{t('nav.preferences')}</span>
+            </NavLink>
+          </nav>
+
+          {/* Mobile preferences link in header */}
+          <Link
+            to="/preferences"
+            aria-label={t('nav.preferences')}
+            className="ml-auto inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-full text-ink hover:bg-surface-subtle md:hidden"
+          >
+            <SlidersIcon size={21} />
+          </Link>
+        </div>
+      </header>
+
+      <ActiveCallBanner />
+
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="flex-1 pb-8 focus:outline-none md:pb-12"
+      >
+        <ErrorBoundary>
+          <Suspense
+            fallback={
+              <div className="mx-auto max-w-[680px] px-5 py-10" role="status" aria-live="polite">
+                <p className="text-base text-ink-secondary">{t('common.loading')}</p>
+              </div>
+            }
+          >
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
+      </main>
+
+      {showMobileBottomNav ? (
+        <nav
+          aria-label={t('nav.mobileLabel')}
+          className="sticky bottom-0 z-30 border-t border-border-subtle bg-canvas px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-[0_-4px_12px_rgba(16,42,37,0.08)] md:hidden"
+        >
+          <div className="mx-auto flex max-w-md items-center gap-2">
+            <NavLink to="/" end className={mobileTabClass}>
+              <SearchIcon size={20} />
+              <span>{t('nav.explore')}</span>
+            </NavLink>
+            <NavLink to="/saved" className={mobileTabClass}>
+              <BookmarkIcon size={20} />
+              <span>{t('nav.saved')}</span>
+            </NavLink>
+            <NavLink to="/calls" className={mobileTabClass}>
+              <PhoneIcon size={20} />
+              <span>{t('nav.calls')}</span>
+            </NavLink>
+          </div>
+        </nav>
+      ) : null}
+    </div>
+  )
+}

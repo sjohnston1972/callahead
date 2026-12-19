@@ -1,12 +1,13 @@
 import {
   API_BASE, CSRF_HEADER, DemoCodeRequestSchema, MagicLinkRequestSchema,
-  SearchRequestSchema
+  SearchRequestSchema, CorrectionRequestSchema, IdSchema
 } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
 import { confirmation, current, demoLogin, logout, magic, session, verify } from './auth'
 import { Failure, input, limit, logUnexpected } from './common'
 import { photo, search } from './places'
+import { branch, check, correct } from './branch'
 
 async function readBody(request: Request, path: string) {
   const invalid = new Failure('invalid_request')
@@ -28,7 +29,7 @@ async function readBody(request: Request, path: string) {
   }
   text += decoder.decode()
   // The confirmation form has one unnamed submit button and no form fields.
-  if (!bytes && (path === '/auth/logout' || path === '/auth/verify')) return {}
+  if (!bytes && (path === '/auth/logout' || path === '/auth/verify' || path.endsWith('/checks'))) return {}
   const type = request.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase()
   if (type !== 'application/json') throw invalid
   try {
@@ -51,7 +52,7 @@ function visitor(request: Request) {
   return [...start, ...zeros, ...end].slice(0, 4).join(':') + '::/64'
 }
 
-export async function handleApi(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+export async function handleApi(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   let route = '/unknown'
   try {
     const url = new URL(request.url)
@@ -59,7 +60,12 @@ export async function handleApi(request: Request, env: Env, _ctx: ExecutionConte
     const path = url.pathname.slice(API_BASE.length)
     const ip = visitor(request)
     const origin = request.headers.get('Origin')
+    const restaurant = /^\/restaurants\/([^/]+)(?:\/(checks|corrections))?$/.exec(path)
     if (request.method === 'GET') {
+      if (restaurant && !restaurant[2]) {
+        route = '/restaurants/:id'
+        return await branch(env, ctx, input(IdSchema, restaurant[1]), ip)
+      }
       if (path === '/session') {
         route = '/session'
         return await session(env, await current(request, env), ip)
@@ -80,13 +86,21 @@ export async function handleApi(request: Request, env: Env, _ctx: ExecutionConte
       return await verify(env, await current(request, env), token, url.origin)
     }
     const writes = ['/auth/magic-link', '/auth/demo-code', '/auth/logout', '/restaurants/search']
-    if (request.method !== 'POST' || !writes.includes(path))
+    if (request.method !== 'POST' || (!writes.includes(path) && !restaurant?.[2]))
       throw new Failure('not_found')
-    route = path
+    route = restaurant?.[2] ? '/restaurants/:id/' + restaurant[2] : path
     const old = await current(request, env)
     if (!old || request.headers.get(CSRF_HEADER) !== old.csrf_token || (origin !== null && origin !== url.origin))
       throw new Failure('not_allowed')
     const body = await readBody(request, path)
+    if (restaurant?.[2]) {
+      const id = input(IdSchema, restaurant[1])
+      if (restaurant[2] === 'checks') {
+        input(z.strictObject({}), body)
+        return await check(env, ctx, id, ip)
+      }
+      return await correct(env, id, ip, old.user_id, input(CorrectionRequestSchema, body))
+    }
     switch (path) {
       case '/auth/magic-link': return await magic(env, ip, input(MagicLinkRequestSchema, body))
       case '/auth/demo-code': return await demoLogin(env, old, ip, input(DemoCodeRequestSchema, body).code)
