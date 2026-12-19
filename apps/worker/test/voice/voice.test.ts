@@ -114,6 +114,18 @@ describe('routes', () => {
     expect(sentToSession.at(-1)).not.toContain('+15550000000')
   })
 
+  it('refuses a question that contains contact details', async () => {
+    const plan = { spokenLang: 'en-GB', readingLang: 'en-GB', questionIds: [], customQuestion: 'Can you ring me on 07700 900123?' }
+    const before = sentToSession.length
+    const response = await handleVoice(
+      new Request('http://localhost/dev/calls', { method: 'POST', headers: { Authorization: 'Bearer k' }, body: JSON.stringify(plan) }),
+      { ...env, DEV_TOOLS_ENABLED: 'true', DEV_TOOLS_KEY: 'k' },
+      ctx,
+    )
+    expect(response.status).toBe(400)
+    expect(sentToSession).toHaveLength(before)
+  })
+
   it('serves the test page only when developer tools are on, with scripts locked to our own', async () => {
     const page = (overrides: Partial<Env>) =>
       handleVoice(new Request('http://localhost/dev/call-test'), { ...env, ...overrides }, ctx)

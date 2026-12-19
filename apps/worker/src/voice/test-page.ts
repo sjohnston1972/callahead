@@ -86,6 +86,9 @@ function row(list, id, className, title, text) {
   return item
 }
 
+let pending = {}
+const messageStatus = {}
+
 function show(event) {
   lastSeq = event.seq
   if (event.type === 'state') {
@@ -102,6 +105,7 @@ function show(event) {
     row($('findings'), 'f-' + f.id, '', (labels[f.topic] ?? 'Your question') + ': ' + f.status.replace('_', ' ') + ', need met: ' + f.value,
       [f.text, ...f.caveats.map((c) => 'Note: ' + c)].join(' '))
   } else if (event.type === 'message') {
+    messageStatus[event.messageId] = event.status // it can arrive before the reply to our request
     const item = document.getElementById('m-' + event.messageId)
     if (item) item.querySelector('.who').textContent = event.status
   }
@@ -157,10 +161,16 @@ $('ask').addEventListener('submit', async (submit) => {
   submit.preventDefault()
   const text = $('question').value.trim()
   if (!text || $('send').disabled) return
-  const reply = await api('calls/' + callId + '/messages', { method: 'POST', body: JSON.stringify({ clientMessageId: crypto.randomUUID(), text }) })
+  if (text !== pending.text) pending = { text, id: crypto.randomUUID() } // a retry keeps its ID
+  $('send').disabled = true
+  let reply
+  try {
+    reply = await api('calls/' + callId + '/messages', { method: 'POST', body: JSON.stringify({ clientMessageId: pending.id, text }) })
+  } catch { $('status').textContent = 'Not sent. Try again.'; return } finally { $('send').disabled = finished }
   if (!reply.ok) { $('status').textContent = await reply.text(); return }
+  pending = {}
   const { messageId, status } = await reply.json()
-  row($('messages'), 'm-' + messageId, '', status, text)
+  row($('messages'), 'm-' + messageId, '', messageStatus[messageId] ?? status, text)
   $('question').value = ''
 })
 $('end').addEventListener('click', () => api('calls/' + callId + '/end', { method: 'POST' }))

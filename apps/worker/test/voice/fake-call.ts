@@ -65,7 +65,9 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
     status: (status: string, sequence: number) => ask('status', { status, sequence }),
     staffSay: (voicePrompt: string, last = true) => relay({ type: 'prompt', voicePrompt, lang: 'en', last }),
     followUp: (text: string, clientMessageId = 'm1') => ask('messages', { text, clientMessageId }),
-    hangUp: () => session.webSocketClose(socket as unknown as WebSocket, 1000),
+    hangUp: (code = 1000) => session.webSocketClose(socket as unknown as WebSocket, code),
+    /** Twilio tells us when our own voice starts and stops. */
+    voice: (value: 'on' | 'off') => relay({ type: 'info', name: 'agentSpeaking', value }),
     alarm: () => session.alarm(),
     /** Loses everything in memory, as when Cloudflare moves or restarts the session. */
     restart: async () => {
@@ -78,7 +80,7 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
         twilioStatus: string
         outcome?: string
         summaryText?: string
-        findings: { topic: string; status: string; value: string; text: string; caveats: string[]; eligibleForSharing: boolean }[]
+        findings: { id: string; topic: string; status: string; value: string; text: string; caveats: string[]; eligibleForSharing: boolean }[]
         followUps: { label: string; status: string }[]
         timeline: { at: number; event: string; text?: string }[]
       },

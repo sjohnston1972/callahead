@@ -62,6 +62,9 @@ export function relayTwiml(host: string, callId: string, spokenLang: Language): 
   )
 }
 
+/** Twilio answered, and said no. With any other error, the request may still have worked. */
+export class TwilioRefusal extends Error {}
+
 async function twilioPost(env: Env, path: string, fields: [string, string][]): Promise<unknown> {
   const response = await fetch(
     `https://api.twilio.com/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}${path}`,
@@ -73,7 +76,9 @@ async function twilioPost(env: Env, path: string, fields: [string, string][]): P
   )
   const body = (await response.json().catch(() => ({}))) as { code?: number }
   // Report only Twilio's error number. Its message can contain the phone number.
-  if (!response.ok) throw new Error(`Twilio error ${response.status}/${body.code ?? 'unknown'}`)
+  const problem = `Twilio error ${response.status}/${body.code ?? 'unknown'}`
+  if (response.status >= 400 && response.status < 500) throw new TwilioRefusal(problem)
+  if (!response.ok) throw new Error(problem)
   return body
 }
 

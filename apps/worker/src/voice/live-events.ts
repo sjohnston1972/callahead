@@ -3,9 +3,11 @@ import type { CallEvent } from '@callahead/contract'
 
 const encoder = new TextEncoder()
 const HEARTBEAT_MS = 15_000
+/** A browser this many events behind is dropped. It reconnects and catches up from the saved events. */
+const MAX_BEHIND = 500
 
-const asText = (event: CallEvent) =>
-  encoder.encode(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+const asLine = (event: CallEvent) => `id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+const asText = (event: CallEvent) => encoder.encode(asLine(event))
 
 export class LiveEvents {
   private watchers = new Set<{ send: (event: CallEvent) => void; close: () => void }>()
@@ -18,11 +20,16 @@ export class LiveEvents {
     for (const watcher of this.watchers) watcher.send(event)
   }
 
-  /** Replays saved events after the given number, then continues live. */
-  async watch(after: number): Promise<Response> {
+  /** Replays saved events after the given number, then continues live, unless the call is over. */
+  async watch(after: number, over: boolean): Promise<Response> {
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>()
     const writer = writable.getWriter()
-    const write = (bytes: Uint8Array) => void writer.write(bytes).catch(stop)
+    const write = (bytes: Uint8Array) => {
+      if ((writer.desiredSize ?? 0) < -MAX_BEHIND) {
+        stop()
+        void writer.abort(new Error('Too far behind')).catch(() => undefined)
+      } else void writer.write(bytes).catch(stop)
+    }
     const heartbeat = setInterval(() => write(encoder.encode(': still here\n\n')), HEARTBEAT_MS)
 
     // Events that happen while the old ones are being read wait here, to keep the order right.
@@ -33,6 +40,7 @@ export class LiveEvents {
         else write(asText(event))
       },
       close: () => {
+        if (waiting) return void (over = true) // close after the replay below
         clearInterval(heartbeat)
         void writer.close().catch(() => undefined)
       },
@@ -46,12 +54,18 @@ export class LiveEvents {
 
     const saved = await this.storage.list<CallEvent>({ prefix: 'event:' })
     let last = after
+    const missed: CallEvent[] = []
     for (const event of [...saved.values(), ...waiting]) {
       if (event.seq <= last) continue
       last = event.seq
-      write(asText(event))
+      missed.push(event)
     }
+    if (missed.length) write(encoder.encode(missed.map(asLine).join('')))
     waiting = undefined
+    if (over) {
+      watcher.close()
+      this.watchers.delete(watcher)
+    }
     return new Response(readable, {
       headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' },
     })

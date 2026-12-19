@@ -118,14 +118,39 @@ describe('placing a call', () => {
     expect(call.disk.get('call')).toMatchObject({ twilioCallSid: 'CA1', state: 'ringing' })
   })
 
-  it('does not report failure if the call started but the reply was lost', async () => {
+  it('lets the user follow and end a call when Twilio never answered our request', async () => {
     const call = fakeCall()
     twilio = async () => {
       await call.status('ringing', 1)
       throw new Error('connection lost')
     }
-    expect((await call.start()).status).toBe(502)
+    expect((await call.start()).status).toBe(201)
     expect((await call.state()).state).toBe('ringing')
+    // The connection brings the ID that the lost reply would have had.
+    await call.relay({ type: 'setup', callSid: 'CA9' })
+    twilio = () => Response.json({ sid: 'CA9' })
+    await call.ask('end', {})
+    expect(twilioCalls.at(-1)?.url).toContain('/Calls/CA9.json')
+  })
+
+  it('marks a call as failed if Twilio never mentions it', async () => {
+    const call = fakeCall()
+    twilio = () => Promise.reject(new Error('connection lost'))
+    await call.start()
+    await call.alarm()
+    expect(await call.state()).toMatchObject({ state: 'failed', findings: [] })
+  })
+
+  it('cleans up a call whose end was never reported, but leaves a live one alone', async () => {
+    const call = await connected()
+    await call.status('in-progress', 2)
+    await call.alarm()
+    expect((await call.state()).state).toBe('connected')
+    vi.useFakeTimers({ now: Date.now() + 9 * 60_000 })
+    await call.alarm()
+    expect((await call.state()).state).toBe('summarising')
+    await call.alarm()
+    expect((await call.state()).state).toBe('failed')
   })
 
   it('reports failure when Twilio refuses, and places a call only once', async () => {
@@ -188,6 +213,21 @@ describe('the conversation', () => {
     expect(lastRequest()).toContain('Ask it in this turn: [F1]')
     expect(call.spoken()).toContain('Thank you. Do you use a separate fryer?')
     expect(call.spoken()).not.toContain('F1')
+    // Claude has written it, but nobody has heard it yet.
+    expect((await call.state()).followUps[0]?.status).toBe('accepted')
+    await call.voice('on')
+    await call.voice('off')
+    expect((await call.state()).followUps[0]?.status).toBe('spoken')
+  })
+
+  it('asks a typed question again if staff cut it off', async () => {
+    const call = await connected('Thank you. [F1] Do you use a separate fryer?', '[F1] Do you use a separate fryer?')
+    await call.followUp('Do you use a separate fryer?')
+    await call.staffSay('Only the satay.')
+    await call.relay({ type: 'interrupt', utteranceUntilInterrupt: 'Thank you. Do' })
+    await call.staffSay('Sorry, what?')
+    expect(lastRequest()).toContain('Ask it in this turn: [F1]')
+    await call.staffSay('No.')
     expect((await call.state()).followUps[0]?.status).toBe('spoken')
   })
 
@@ -221,6 +261,69 @@ describe('the conversation', () => {
     expect(lastRequest()).not.toContain('accessible toilet')
     const caption = call.events().filter((e) => e.type === 'caption' && e.speaker === 'assistant')[2]
     expect(caption).toMatchObject({ original: 'Is there a...' })
+  })
+
+  it('keeps only words that were really sent when staff speak while Claude is writing', async () => {
+    const call = await connected({ pieces: ['Is there ', 'a step-free ', 'route?'], never: true }, 'Pardon?')
+    const first = call.staffSay('Yes.')
+    await vi.waitFor(() => expect(call.spoken()).toContain('a step-free '))
+    await call.staffSay('Wait a moment.')
+    await first
+    expect(call.spoken()).not.toContain('route?')
+    expect(lastRequest()).toContain('a step-free ')
+    expect(lastRequest()).not.toContain('route?')
+    expect(JSON.stringify(call.events())).not.toContain('route?')
+  })
+
+  it('records nothing if staff speak before any of the reply was sent', async () => {
+    const call = await connected({ pieces: ['Unsent words.'], never: true }, 'Pardon?')
+    const first = call.staffSay('Yes.')
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    await call.staffSay('Wait a moment.')
+    await first
+    expect(lastRequest()).not.toContain('Unsent')
+    expect(JSON.stringify(call.events())).not.toContain('Unsent')
+  })
+
+  it('still replies if the interruption is reported after what staff said', async () => {
+    const call = await connected('Do any dishes contain peanuts?', { pieces: ['Thank ', 'you.'] })
+    await call.staffSay('Go on.')
+    const reply = call.staffSay('The satay does.')
+    await call.relay({ type: 'interrupt', utteranceUntilInterrupt: 'Do any dishes' })
+    await reply
+    expect(call.spoken()).toMatch(/Thank you\.$/)
+  })
+
+  it('asks if anyone is there when it stays quiet, then says goodbye', async () => {
+    vi.useFakeTimers()
+    const call = await connected('Do any dishes contain peanuts?')
+    await call.staffSay('Let me ask the kitchen.')
+    await vi.advanceTimersByTimeAsync(29_000)
+    expect(call.spoken()).not.toContain('still there')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(call.spoken()).toContain('still there')
+    await vi.advanceTimersByTimeAsync(80_000)
+    expect(call.sent.at(-1)?.type).toBe('text')
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(call.sent.at(-1)?.type).toBe('end')
+    expect((await call.state()).outcome).toBe('staff_ended')
+  })
+
+  it('introduces itself even if a noise was mistaken for speech', async () => {
+    vi.useFakeTimers()
+    const call = fakeCall()
+    await call.start()
+    await call.relay({ type: 'setup', callSid: 'CA1' })
+    await call.relay({ type: 'info', name: 'clientSpeaking', value: 'on' })
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(call.spoken()).toContain('automated assistant')
+  })
+
+  it('apologises and ends when Twilio reports a fault', async () => {
+    const call = await connected()
+    await call.relay({ type: 'error', description: 'x' })
+    expect(call.spoken()).toContain('technical problem')
+    expect((await call.state()).outcome).toBe('failed')
   })
 
   it('says one moment when Claude is slow, then apologises and hangs up', async () => {
@@ -269,6 +372,15 @@ describe('the conversation', () => {
     expect(new Set(numbers).size).toBe(numbers.length)
   })
 
+  it('hangs up after a restart in the middle of its goodbye', async () => {
+    vi.useFakeTimers()
+    const call = await connected({ pieces: ['Goodbye.'], endCall: 'completed' })
+    await call.staffSay('That is right.')
+    await call.restart()
+    await vi.advanceTimersByTimeAsync(7_000)
+    expect(call.sent.at(-1)?.type).toBe('end')
+  })
+
   it('lets the user hang up', async () => {
     const call = await connected()
     expect((await call.ask('end', {})).status).toBe(202)
@@ -280,11 +392,11 @@ describe('the conversation', () => {
 
 describe('answers', () => {
   const answer = (changes: object) => ({
-    key: 'peanuts', status: 'answered', value: 'partial', text: 'Staff said the satay has peanuts.', caveats: [], staff_quote: 'the satay has peanuts', ...changes,
+    key: 'peanuts', status: 'answered', value: 'partial', text: 'Staff said the satay has peanuts.', caveats: [], staff_quote: 'Only the satay has peanuts.', personal: false, ...changes,
   })
-  async function afterCall(reviewed: object | 'fail', said = 'Only the satay has peanuts.') {
+  async function afterCall(reviewed: object | 'fail', said = 'Only the satay has peanuts.', noted: object[] = [answer({})]) {
     const call = await connected('Thank you.')
-    notes = [{ answers: [answer({})] }]
+    notes = [{ answers: noted }]
     review = reviewed
     await call.staffSay(said)
     await call.hangUp()
@@ -292,10 +404,15 @@ describe('answers', () => {
   }
 
   it('shows notes during the call, then the checked answers and the summary', async () => {
-    const call = await afterCall({ answers: [answer({})], summary: 'The satay has peanuts.' })
-    expect((await call.state()).state).toBe('summarising')
+    const notAsked = answer({ key: 'step_free_route', status: 'not_asked', value: 'unknown', staff_quote: '' })
+    const call = await afterCall({ answers: [answer({}), notAsked], summary: 'The satay has peanuts.' })
+    const draft = await call.state()
+    expect(draft.state).toBe('summarising')
+    expect(draft.findings).toMatchObject([{ topic: 'peanuts', value: 'partial', eligibleForSharing: false }])
+    expect(call.events().filter(({ type }) => type === 'finding')).toHaveLength(1)
     await call.alarm()
     const end = await call.state()
+    expect(end.findings[0]?.id).toBe(draft.findings[0]?.id) // replaced on the page, not shown twice
     expect(end).toMatchObject({ state: 'complete', summaryText: 'The satay has peanuts.' })
     expect(end.findings).toMatchObject([
       { topic: 'peanuts', status: 'answered', value: 'partial', eligibleForSharing: true },
@@ -308,11 +425,72 @@ describe('answers', () => {
     ['a quote staff never said', { staff_quote: 'nothing here has peanuts', value: 'yes' }],
     ['an empty quote', { staff_quote: '', value: 'yes' }],
     ['words only we said', { staff_quote: 'May I ask you a few quick questions', value: 'yes' }],
-    ['half a word', { staff_quote: 'sata', value: 'yes' }],
+    ['part of a sentence', { staff_quote: 'the satay has peanuts', value: 'yes' }],
   ])('does not believe %s', async (_, change) => {
     const call = await afterCall({ answers: [answer(change)], summary: 'x' })
     await call.alarm()
-    expect((await call.state()).findings[0]).toMatchObject({ status: 'unsure', value: 'unknown', eligibleForSharing: false })
+    const end = await call.state()
+    expect(end.findings[0]).toMatchObject({ status: 'unsure', value: 'unknown', eligibleForSharing: false })
+    expect(end.summaryText).not.toBe('x') // it was written from the answer we did not believe
+  })
+
+  it('does not let a quote leave out the word "not"', async () => {
+    const quote = { staff_quote: 'have a separate fryer', value: 'yes', text: 'Staff use a separate fryer.' }
+    const call = await afterCall({ answers: [answer(quote)], summary: 'x' }, 'We do not have a separate fryer.')
+    await call.alarm()
+    expect((await call.state()).findings[0]).toMatchObject({ status: 'unsure', value: 'unknown' })
+  })
+
+  it.each([
+    ['yes', [], 'unsure', 'unknown'], // no second opinion
+    ['yes', [{ value: 'no' }], 'unsure', 'unknown'], // the opposite
+    ['yes', [{ value: 'partial' }], 'answered', 'partial'], // the less favourable one wins
+    ['yes', [{ value: 'yes' }], 'answered', 'yes'],
+    ['no', [], 'answered', 'no'], // bad news needs no second opinion
+    ['no', [{ value: 'yes' }], 'answered', 'no'],
+  ])('when the check says %s and the notes say %j, the answer is %s, %s', async (value, noted, status, final) => {
+    const call = await afterCall({ answers: [answer({ value })], summary: 'x' }, undefined, noted.map(answer))
+    await call.alarm()
+    expect((await call.state()).findings[0]).toMatchObject({ status, value: final })
+  })
+
+  it('does not choose between two checked answers to the same question', async () => {
+    const call = await afterCall({ answers: [answer({ value: 'no' }), answer({})], summary: 'x' })
+    await call.alarm()
+    expect((await call.state()).findings[0]).toMatchObject({ status: 'unsure', value: 'unknown' })
+  })
+
+  it('never shows an answer to a typed question that was not asked', async () => {
+    const call = await connected('Thank you.')
+    await call.followUp('Is the satay made with peanuts?')
+    notes = [{ answers: [answer({ key: 'F1' })] }]
+    await call.staffSay('Only the satay has peanuts.')
+    await call.hangUp()
+    await call.alarm()
+    expect((await call.state()).findings.map(({ topic }) => topic)).toEqual(['peanuts', 'step_free_route'])
+  })
+
+  it('hears last words that arrive after the end of the call, but none after the check', async () => {
+    const call = await connected()
+    await call.status('completed', 5)
+    await call.staffSay('Sorry, the satay is off the menu.')
+    expect(requests).toHaveLength(0) // we do not answer
+    await call.alarm()
+    const count = call.events().length
+    expect(JSON.stringify(call.events())).toContain('off the menu')
+    await call.staffSay('Too late.')
+    expect(call.events()).toHaveLength(count)
+    expect((await call.state()).state).toBe('complete')
+  })
+
+  it('keeps the answers, and says the call failed, when the connection breaks', async () => {
+    const call = await connected('Thank you.')
+    notes = [{ answers: [answer({})] }]
+    review = { answers: [answer({})], summary: 'x' }
+    await call.staffSay('Only the satay has peanuts.')
+    await call.hangUp(1006)
+    await call.alarm()
+    expect(await call.state()).toMatchObject({ state: 'failed', findings: [{ status: 'answered', value: 'partial' }, {}] })
   })
 
   it('never keeps a yes or no that staff were unsure about', async () => {
@@ -321,8 +499,11 @@ describe('answers', () => {
     expect((await call.state()).findings[0]).toMatchObject({ status: 'unsure', value: 'unknown' })
   })
 
-  it('does not share an answer that contains contact details', async () => {
-    const call = await afterCall({ answers: [answer({ caveats: ['Ask Sam on 020 7946 0000'] })], summary: 'x' })
+  it.each([
+    ['a phone number', { caveats: ['Ring 020 7946 0000'] }],
+    ['a name, found by the check', { caveats: ['Ask for Sam'], personal: true }],
+  ])('does not share an answer that contains %s', async (_, change) => {
+    const call = await afterCall({ answers: [answer(change)], summary: 'x' })
     await call.alarm()
     expect((await call.state()).findings[0]).toMatchObject({ eligibleForSharing: false })
   })
@@ -354,9 +535,30 @@ describe('live events', () => {
     expect(first).toEqual([...first].sort((a, b) => a - b))
     const resumed = await call.ask(`events?after=${first[1]}`)
     await call.staffSay('Yes.')
-    const rest = await read(resumed, 4)
-    expect(rest[0]).toBeGreaterThan(first[1] ?? 0)
+    const saved = call.events().map(({ seq }) => seq)
+    const missed = saved.filter((seq) => seq > (first[1] ?? 0))
+    // Live, the browser also gets interim captions. Nothing that was saved may be missing.
+    const rest = await read(resumed, missed.length)
     expect(rest).toEqual([...new Set(rest)].sort((a, b) => a - b))
+    const again = await read(await call.ask(`events?after=${first[1]}`), missed.length)
+    expect(again).toEqual(missed)
+  })
+
+  it('closes the stream after the last event', async () => {
+    const call = fakeCall()
+    await call.start()
+    const live = (await call.ask('events')).text()
+    await call.status('busy', 2)
+    expect(await live).toMatch(/"state":"busy"[^\n]*\n\n$/)
+    expect(await (await call.ask('events')).text()).toContain('"state":"busy"')
+  })
+
+  it('drops a browser that stops reading, instead of filling the memory', async () => {
+    const call = await connected()
+    const stuck = await call.ask('events')
+    for (let i = 0; i < 600; i++) await call.staffSay(`word ${i}`, false)
+    await expect(stuck.text()).rejects.toBeDefined()
+    expect((await call.state()).state).toBe('connected')
   })
 })
 

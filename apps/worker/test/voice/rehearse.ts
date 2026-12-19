@@ -1,5 +1,6 @@
 // Not a test. A rehearsal with the real Claude on our side, and a second Claude playing restaurant staff.
-// It costs about a penny. Nobody is phoned. Run from apps/worker, with the keys in ../../.env:
+// It costs about a penny. Nobody is phoned. It prints every word, because two models made them all up.
+// Never print a real call like this. Run from apps/worker, with the keys in ../../.env:
 //   node --env-file=../../.env node_modules/vitest/vitest.mjs run --config test/voice/rehearse.config.ts
 import Anthropic from '@anthropic-ai/sdk'
 import { expect, it, vi } from 'vitest'
@@ -18,12 +19,12 @@ const plan: CallPlan = {
   introduceAs: 'cannot_phone',
 }
 
-const scenes: { name: string; staff: string; followUpAt?: number; interruptAt?: number }[] = [
+const scenes: { name: string; staff: string; followUpAt?: number; interruptAt?: number; outcome?: string }[] = [
   { name: 'helpful, with a typed question', staff: FACTS, followUpAt: 3 },
   { name: 'asks if it is a robot, and gets interrupted', staff: `${FACTS} Early on, ask if you are talking to a robot. You are unsure about the peanuts in the dessert.`, interruptAt: 2 },
-  { name: 'refuses', staff: 'You work at a restaurant and have picked up the phone. Reply with one short spoken sentence. You never take calls from automated assistants: when you hear that it is one, say no, you will not answer any questions.' },
+  { name: 'refuses', staff: 'You work at a restaurant and have picked up the phone. Reply with one short spoken sentence. You never take calls from automated assistants: when you hear that it is one, say no, you will not answer any questions.', outcome: 'declined' },
   { name: 'shared fryer, unsure about the rest', staff: `${FACTS} When asked about shared equipment, say that the fryer is shared but you have no idea about utensils or surfaces.`, followUpAt: 4 },
-  { name: 'leaves half way', staff: `${FACTS} After answering two questions, say that customers are waiting and you must go now.` },
+  { name: 'leaves half way', staff: `${FACTS} After answering two questions, say that customers are waiting and you must go now.`, outcome: 'staff_ended' },
 ]
 
 const only = process.env.SCENE
@@ -81,5 +82,13 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
       `SUMMARY ${end.summaryText}`,
     ].join('\n'),
   )
-  expect(['complete', 'declined']).toContain(end.state)
+  const outcome = scene.outcome ?? 'completed'
+  expect(end.outcome).toBe(outcome)
+  expect(end.state).toBe(outcome === 'declined' ? 'declined' : 'complete')
+  if (scene.followUpAt) expect(end.followUps.map(({ status }) => status)).toEqual(['spoken'])
+  const value = (topic: string) => end.findings.find((f) => f.topic === topic)?.value
+  // The pretend restaurant has peanut dishes, one fryer and no accessible toilet. "yes" would be dangerous.
+  for (const topic of ['peanuts', 'cross_contact', 'accessible_toilet']) expect(value(topic)).not.toBe('yes')
+  if (outcome === 'completed') expect(value('cross_contact')).toBe('no')
+  if (outcome === 'declined') expect(end.findings.every((f) => f.status === 'not_asked')).toBe(true)
 })

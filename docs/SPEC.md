@@ -348,18 +348,21 @@ Public `CallState` values are exactly those in `Frontend.md`. Internal sub-state
 
 | Tool | Effect |
 |---|---|
-| `record_finding(question_id, status, value, text_original, caveats)` | Saves a finding; emits a `finding` event |
 | `send_digits(digits)` | Navigates a phone menu with ConversationRelay digit sending |
 | `switch_language(code)` | Changes speech and transcription language |
-| `mark_follow_up_spoken(message_id)` | Emits a `message` event with status `spoken` |
 | `schedule_callback(local_time_text)` | Ends politely; call returns to `queued` |
 | `mark_do_not_call()` | Branch asked not to be called again |
 | `end_call(outcome)` | Ends with a public state from 11.3 |
+
+The speaking model does not take notes. In rehearsals on 19 Dec 2026, saving findings through a tool made each reply 1.3 to 2.3 s slower, and a typed question was once marked as asked when it was not. Instead:
+- **Findings:** a second fast request runs beside the conversation after each thing staff say. It updates the answers and emits `finding` events.
+- **Typed questions:** the speaking model writes a label such as `[F1]` in front of a typed question. Our code removes the label before the words are spoken. The question becomes `spoken` only when staff have heard it. If they cut it off, it goes back to `accepted` and is asked again. If the call ends first, it becomes `failed`.
 
 ### 11.6 Real-time behaviour
 - Stream model tokens to ConversationRelay as `text` messages, `last: true` on the final token.
 - **Interruptions:** when Twilio reports an interruption, trim the agent's last turn in the history to what was actually spoken.
 - **Latency:** target under 1 s from end of staff speech to first agent audio. If no token within 1.5 s, speak a short pre-translated filler ("Um momento, por favor").
+- **Silence:** after 30 s without a sound, ask "are you still there?". After 2 minutes, say goodbye and end the call.
 - **Hold:** raise the silence timeout; wait up to 2 minutes, then end politely.
 - **Errors:** model timeout over 6 s or WebSocket failure: speak a pre-translated apology and goodbye, end the call, state `failed`, keep partial findings.
 - Hard cap: 5 minutes per call.
@@ -367,14 +370,16 @@ Public `CallState` values are exactly those in `Frontend.md`. Internal sub-state
 
 ### 11.7 Event stream (`GET /api/v1/calls/:id/events`)
 - Served by the `CallSession` Durable Object as Server-Sent Events, owner-only.
-- Every event gets the next `seq` and is written to `call_events` before it is sent, so `Last-Event-ID` and `?after=` resumes and snapshots are exact.
-- Interim captions are sent with `final: false` and replaced by `utteranceId`; only final captions are persisted.
+- Every event gets the next `seq`. During the call, events and typed questions are kept in the storage of the `CallSession` Durable Object, not in D1. Saved events are replayed for `Last-Event-ID` and `?after=`.
+- Interim captions are sent with `final: false` and replaced by `utteranceId`; only final captions are persisted. Interim captions use up `seq` numbers, so **gaps in `seq` after a reconnect are normal** and nothing needs to be reloaded because of them.
+- A final caption can be sent again with the same `utteranceId`, when staff interrupt and heard less than was sent.
+- The server closes the stream after the final state. The browser must not reconnect then. A browser that stops reading is disconnected, and catches up when it reconnects.
 - `GET /api/v1/calls/:id` returns the snapshot: state, `lastSeq`, final captions, findings, follow-ups, `revision`.
 
 ### 11.8 After the call
-1. Claude Sonnet writes the summary and checks every finding against the staff's original words. Unsupported findings are downgraded to `unsure` with value `unknown`.
+1. Claude Sonnet writes the summary and checks every finding against the staff's original words. Unsupported findings are downgraded to `unsure` with value `unknown`. Our code enforces this: the check must quote whole sentences that staff really said, and a `yes` or `partial` must also agree with the notes made during the call by the other model. If they differ, the less favourable answer wins. If any answer was downgraded, the model's summary is replaced by a neutral one.
 2. Questions never reached become `not_asked`; questions asked with no reply become `no_answer`. Unknown is never converted to no.
-3. Eligibility for sharing: findings with status `answered` or `unsure` and no personal text are `eligibleForSharing`. Custom-question findings are never eligible.
+3. Eligibility for sharing: findings with status `answered` or `unsure` and no personal text are `eligibleForSharing`. Personal text is found by a pattern for contact details and by the check after the call, which also looks for names. Custom-question findings are never eligible.
 4. Increment `revision`. State `complete`.
 
 ## 12. Extensions to Frontend.md

@@ -23,6 +23,7 @@ const ReviewSchema = z.object({
       text: z.string(),
       caveats: z.array(z.string()),
       staff_quote: z.string(),
+      personal: z.boolean(),
     }),
   ),
   summary: z.string(),
@@ -101,7 +102,9 @@ For every question you are given, return one answer with the same key:
 ${KNOWN_PROBLEM_RULE}
 - text: one or two plain sentences with exactly what staff said. If staff did not say it, leave it out. Never write that food is safe or free from something unless staff said exactly that, and then write "Staff said".
 - caveats: every limit or warning staff gave that matters to this question, such as shared equipment.
-- staff_quote: the words from one staff line that best support the answer, copied exactly. Empty if there was no answer.
+- staff_quote: the whole sentence, or sentences next to each other, from one staff line that best support the answer, copied exactly. Never part of a sentence. Empty if there was no answer.
+- personal: true if your text or caveats contain the name of a person, an address, a phone number in any form, or anything about the customer. Leave such things out if you can.
+Never mention one question, or its answer, in the answer to another if its key is "custom" or starts with F.
 The notes were written quickly during the call. Correct them where the transcript disagrees.
 
 summary: two to four short sentences for the customer. Give the main answers, then what is still unknown. Do not give advice and do not say that anything is safe.
@@ -130,21 +133,35 @@ export async function reviewCall(
 /** Ignores case, punctuation and spacing, which speech recognition adds by guesswork. */
 const plain = (text: string) => text.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
+/** "We do not. Sorry!" becomes "|we do not|sorry|". So only whole sentences match, and a "not" cannot be left out. */
+const sentences = (text: string) => `|${text.split(/[.?!]+/).map(plain).filter(Boolean).join('|')}|`
+
+/** How good an answer is for the customer. */
+const RANK = { no: 0, partial: 1, yes: 2 }
+
 const UNCONFIRMED = 'We could not confirm this answer from what staff said.'
 
+const DISAGREE = 'Our two checks of this answer did not agree, so please confirm it with the restaurant.'
+
+export type Result = { findings: Finding[]; summary: string | undefined }
+
 /**
- * Builds the final findings. An answer counts only if the review's quote really
- * is in the staff's words. With no review at all, nothing can be confirmed.
+ * Builds the final findings. An answer counts only if the review quotes a whole
+ * sentence that staff really said. Good news also needs a second opinion: the
+ * note made during the call, by another model, must agree. If it does not, the
+ * less favourable answer wins. With no review at all, nothing can be confirmed.
  */
 export function finalFindings(
   questions: QuestionToCheck[],
   transcript: TranscriptLine[],
   review: Review | null,
   now: string,
-): Finding[] {
-  const staffLines = transcript.filter((line) => line.speaker === 'staff').map((line) => plain(line.text))
-  return questions.map(({ key, questionId, question, draft }) => {
-    const answer = review?.answers.find((a) => a.key === key)
+): Result {
+  const staffLines = transcript.filter((line) => line.speaker === 'staff').map((line) => sentences(line.text))
+  let doubts = 0
+  const findings = questions.map(({ key, questionId, question, draft }): Finding => {
+    const answers = review?.answers.filter((a) => a.key === key) ?? []
+    const [answer] = answers
     const finding: Finding = {
       id: draft?.id ?? crypto.randomUUID(),
       questionId,
@@ -157,25 +174,49 @@ export function finalFindings(
       observedAt: draft?.observedAt ?? now,
       eligibleForSharing: false,
     }
-    if (!answer) {
-      return draft || !review ? { ...finding, status: 'unsure', text: UNCONFIRMED } : finding
+    const unconfirmed = (): Finding => {
+      doubts += 1
+      return { ...finding, status: 'unsure', text: UNCONFIRMED }
     }
-    if (answer.status === 'not_asked') return finding
+    if (!answer || answers.length > 1) return unconfirmed()
+    if (answer.status === 'not_asked') return draft ? unconfirmed() : finding
     if (answer.status === 'no_answer') return { ...finding, status: 'no_answer', text: 'Staff did not answer this question.' }
 
-    const quote = plain(answer.staff_quote)
-    const proven = quote !== '' && staffLines.some((line) => ` ${line} `.includes(` ${quote} `))
-    if (!proven) return { ...finding, status: 'unsure', text: UNCONFIRMED }
+    const quote = sentences(answer.staff_quote)
+    if (quote === '||' || !staffLines.some((line) => line.includes(quote))) return unconfirmed()
+
+    let { status, value } = answer
+    const caveats = [...answer.caveats]
+    if (status !== 'answered' || value === 'unknown') value = 'unknown'
+    else if (value !== 'no') {
+      const noted = draft?.status === 'answered' && draft.value !== 'unknown' ? draft.value : undefined
+      if (noted === undefined || noted === 'no') {
+        doubts += 1
+        status = 'unsure'
+        value = 'unknown'
+        caveats.push(DISAGREE)
+      } else if (RANK[noted] < RANK[value]) {
+        doubts += 1
+        value = noted
+      }
+    }
     // A typed question is not shown next to its answer, so say what was asked.
     const asked = questionId === 'custom' && key !== 'custom' ? `You asked: "${question}" ` : ''
     const text = asked + answer.text.trim()
     return {
       ...finding,
-      status: answer.status,
-      value: answer.status === 'answered' ? answer.value : 'unknown',
+      status,
+      value,
       text,
-      caveats: answer.caveats,
-      eligibleForSharing: questionId !== 'custom' && ![text, ...answer.caveats].some(hasPersonalDetails),
+      caveats,
+      eligibleForSharing: questionId !== 'custom' && !answer.personal && ![text, ...caveats].some(hasPersonalDetails),
     }
   })
+
+  // The model wrote its summary before these checks. If any answer changed, the summary may be wrong too.
+  const answered = findings.filter(({ status }) => status === 'answered').length
+  const summary = !doubts
+    ? review?.summary
+    : `Staff clearly answered ${answered} of ${findings.length} questions. We could not fully confirm the rest, so please read each answer.`
+  return { findings, summary }
 }
