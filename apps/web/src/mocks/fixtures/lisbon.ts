@@ -42,6 +42,7 @@ export function createInitialSession(): SessionResponse {
     },
     calling: {
       allowed: true,
+      bookings: true,
       quota: {
         usedToday: 0,
         dailyLimit: 3,

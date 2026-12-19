@@ -6,6 +6,7 @@ import {
   type Topic,
 } from '@callahead/contract'
 import { useQuery } from '@tanstack/react-query'
+import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import {
@@ -16,6 +17,7 @@ import {
   queryKeys,
   useSessionQuery,
 } from '../../api'
+import { BookingResult } from '../booking/BookingResult'
 import { useCallSessionMemory } from '../../app/CallSessionMemoryContext'
 import {
   formatLanguageName,
@@ -65,12 +67,31 @@ export function CallSummaryScreen() {
   // Keep session warm so navigation/banner and session-scoped query keys stay consistent.
   const sessionQuery = useSessionQuery()
   const sessionScope = getSessionScope(sessionQuery.data)
+  const emailPollStartedAtRef = useRef<number | null>(null)
 
   const snapshotQuery = useQuery({
     queryKey: queryKeys.callSnapshot(sessionScope, callId),
     queryFn: ({ signal }) => getCallSnapshot(callId, signal),
     enabled: Boolean(callId) && !sessionQuery.isPending,
     refetchOnMount: 'always',
+    // Poll while confirmation email is still sending (or booking check still running), for at most 30 seconds.
+    refetchInterval: (query) => {
+      const booking = query.state.data?.booking
+      const shouldPoll =
+        booking?.emailStatus === 'sending' || booking?.status === 'checking'
+      if (!shouldPoll) {
+        emailPollStartedAtRef.current = null
+        return false
+      }
+      const now = Date.now()
+      if (emailPollStartedAtRef.current === null) {
+        emailPollStartedAtRef.current = now
+      }
+      if (now - emailPollStartedAtRef.current >= 30_000) {
+        return false
+      }
+      return 3_000
+    },
   })
 
   if (sessionQuery.isPending || snapshotQuery.isPending) {
@@ -172,6 +193,23 @@ export function CallSummaryScreen() {
       (snapshot.captionsExpireAt === undefined &&
         Boolean(snapshot.startedAt) &&
         snapshot.state === 'complete'))
+
+  const bookingCaptionsDeleted = Boolean(
+    isTerminal &&
+      snapshot.booking &&
+      (snapshot.booking.status === 'confirmed' ||
+        snapshot.booking.status === 'unconfirmed' ||
+        (snapshot.booking.status === 'not_booked' &&
+          snapshot.booking.reason !== undefined &&
+          [
+            'full',
+            'deposit',
+            'not_by_phone',
+            'answer_taken_back',
+            'too_many_changes',
+            'call_ended',
+          ].includes(snapshot.booking.reason))),
+  )
 
   const findingGroups: Array<{ id: string; title: string; items: Finding[] }> = [
     { id: 'food', title: t('summary.groupFood'), items: foodFindings },
@@ -311,6 +349,11 @@ export function CallSummaryScreen() {
           {severeAllergyAsked ? <p className="m-0">{t('warnings.emergencyMedication')}</p> : null}
         </div>
       </aside>
+
+      {/* Table booking result at the top of the summary (late warning opens first when set) */}
+      {isTerminal && snapshot.booking ? (
+        <BookingResult booking={snapshot.booking} timeZone={snapshot.branch.timeZone} />
+      ) : null}
 
       {/* Gate summary overview, findings, and sharing strictly on a terminal snapshot (Finding 2). */}
       {isTerminal ? (
@@ -474,6 +517,15 @@ export function CallSummaryScreen() {
                     )
                   })}
                 </div>
+              ) : null}
+
+              {bookingCaptionsDeleted ? (
+                <p
+                  data-testid="booking-captions-deleted"
+                  className="m-0 rounded-xl border border-dashed border-border-control bg-surface-subtle px-3.5 py-2.5 text-sm font-semibold text-ink-secondary"
+                >
+                  {t('booking.result.captionsDeletedNotice')}
+                </p>
               ) : null}
             </div>
           </section>

@@ -1,8 +1,13 @@
 import {
+  BookingSchema,
   CallEventSchema,
   CallListItemSchema,
   CallSnapshotSchema,
   isTerminalState,
+  type Booking,
+  type BookingAnswerResponse,
+  type BookingDetails,
+  type BookingOffer,
   type BranchDetail,
   type CallEvent,
   type CallKind,
@@ -19,6 +24,7 @@ import {
   type StartCallResponse,
   type StartDemoCallRequest,
 } from '@callahead/contract'
+import { DEMO_BOOKING_FIXED_NAME } from '../features/booking/bookingForm'
 import { generateClientId } from '../lib/format'
 import {
   buildCallScript,
@@ -39,6 +45,30 @@ export interface MockCallOwner {
 }
 
 export type MockCallSpeed = 'normal' | 'fast'
+
+export type MockBookingScenario =
+  | 'auto'
+  | 'all_met_booked'
+  | 'not_all_met_booked'
+  | 'declined'
+  | 'time_ran_out'
+  | 'change_offered'
+  | 'full'
+  | 'unconfirmed'
+  | 'late_warning'
+
+interface MockBookingRuntime {
+  scenario: MockBookingScenario
+  note?: string
+  isDemo: boolean
+  offerExpiresAtMs: number
+  offerTimer: ReturnType<typeof setTimeout> | null
+  emailTimer: ReturnType<typeof setTimeout> | null
+  offerAnswers: Map<string, 'book' | 'decline'>
+  changeCount: number
+  bookingCaptionStartIndex: number | null
+  pausedForBooking: boolean
+}
 
 export interface MockFollowUpBehavior {
   /** Override HTTP acceptance delay in ms (default: 2400ms normal, 120ms fast). */
@@ -95,12 +125,16 @@ interface MockCallRecord {
   /** Maps idempotency key -> messageId so replays always return the live follow-up status. */
   followUpIdempotency: Map<string, string>
   endIdempotency: Map<string, { state: CallState }>
+  booking?: BookingDetails
+  bookingRuntime?: MockBookingRuntime
 }
 
 const calls = new Map<string, MockCallRecord>()
 const startCallIdempotency = new Map<string, StartCallResponse>()
 let forcedSpeed: MockCallSpeed | null = null
 let forcedScenarioOverride: MockCallScenario | null = null
+let forcedBookingScenarioOverride: MockBookingScenario | null = null
+let forcedBookingOfferTtlMs: number | null = null
 let followUpBehaviorOverride: MockFollowUpBehavior = {}
 let defaultCallsPageSize = 20
 
@@ -145,6 +179,14 @@ export function setMockScenarioOverride(scenario: MockCallScenario | null): void
   forcedScenarioOverride = scenario
 }
 
+export function setMockBookingScenario(scenario: MockBookingScenario | null): void {
+  forcedBookingScenarioOverride = scenario
+}
+
+export function setMockBookingOfferTtlMs(ms: number | null): void {
+  forcedBookingOfferTtlMs = ms
+}
+
 export function configureMockFollowUpBehavior(behavior: MockFollowUpBehavior): void {
   followUpBehaviorOverride = { ...followUpBehaviorOverride, ...behavior }
 }
@@ -165,6 +207,8 @@ export function resetMockCalls(): void {
   startCallIdempotency.clear()
   forcedSpeed = null
   forcedScenarioOverride = null
+  forcedBookingScenarioOverride = null
+  forcedBookingOfferTtlMs = null
   followUpBehaviorOverride = {}
   defaultCallsPageSize = 20
   seedDefaultCalls()
@@ -179,6 +223,14 @@ function clearCallTimers(call: MockCallRecord): void {
     clearTimeout(t)
   }
   call.pendingFollowUpTimers.clear()
+  if (call.bookingRuntime?.offerTimer) {
+    clearTimeout(call.bookingRuntime.offerTimer)
+    call.bookingRuntime.offerTimer = null
+  }
+  if (call.bookingRuntime?.emailTimer) {
+    clearTimeout(call.bookingRuntime.emailTimer)
+    call.bookingRuntime.emailTimer = null
+  }
 }
 
 export function getActiveMockCallId(owner?: MockCallOwner): string | null {
@@ -220,6 +272,7 @@ export function getMockCallSnapshot(
     findings: [...call.findings],
     followUps: [...call.followUps],
     ...(call.summaryText !== undefined ? { summaryText: call.summaryText } : {}),
+    ...(call.booking !== undefined ? { booking: call.booking } : {}),
   }
   return CallSnapshotSchema.parse(snapshot)
 }
@@ -326,6 +379,7 @@ export function seedMockCall(
     followUpInFlightCount: 0,
     followUpIdempotency: new Map(),
     endIdempotency: new Map(),
+    ...(validated.booking !== undefined ? { booking: validated.booking } : {}),
   }
   calls.set(validated.id, record)
 }
@@ -398,6 +452,18 @@ function emitEvent(call: MockCallRecord, payload: CallEventPayload): CallEvent {
       if (existing) {
         existing.status = event.status
       }
+    } else if (event.type === 'booking') {
+      const prev = call.booking
+      call.booking = {
+        ...(prev?.name !== undefined ? { name: prev.name } : {}),
+        ...(prev?.restaurantPhone !== undefined ? { restaurantPhone: prev.restaurantPhone } : {}),
+        ...(prev?.emailStatus !== undefined ? { emailStatus: prev.emailStatus } : {}),
+        ...event.booking,
+      }
+      if (event.booking.status === 'not_booked') {
+        delete call.booking.name
+        delete call.booking.emailStatus
+      }
     }
   }
 
@@ -420,8 +486,428 @@ function emitEvent(call: MockCallRecord, payload: CallEventPayload): CallEvent {
   return event
 }
 
+function detectBookingScenario(note?: string): MockBookingScenario {
+  if (forcedBookingScenarioOverride) return forcedBookingScenarioOverride
+  const g = globalThis as { __CALLAHEAD_MOCK_BOOKING_SCENARIO__?: MockBookingScenario }
+  if (g.__CALLAHEAD_MOCK_BOOKING_SCENARIO__) return g.__CALLAHEAD_MOCK_BOOKING_SCENARIO__
+  const lower = (note ?? '').toLowerCase()
+  if (lower.includes('[change]')) return 'change_offered'
+  if (lower.includes('[full]')) return 'full'
+  if (lower.includes('[unconfirmed]')) return 'unconfirmed'
+  if (lower.includes('[late]')) return 'late_warning'
+  if (lower.includes('[timeout]')) return 'time_ran_out'
+  if (lower.includes('[all-met]')) return 'all_met_booked'
+  if (lower.includes('[not-all-met]')) return 'not_all_met_booked'
+  return 'auto'
+}
+
+function addMinutesToHhMm(time: string, minutesToAdd: number): string {
+  const match = /^(\d{2}):(\d{2})$/.exec(time)
+  if (!match) return time
+  const total = (Number(match[1]) * 60 + Number(match[2]) + minutesToAdd) % (24 * 60)
+  const h = String(Math.floor(total / 60)).padStart(2, '0')
+  const m = String(total % 60).padStart(2, '0')
+  return `${h}:${m}`
+}
+
+function buildConcernsFromFindings(findings: readonly Finding[]): BookingOffer['concerns'] {
+  const concerns: BookingOffer['concerns'] = []
+  for (const finding of findings) {
+    if (finding.status !== 'answered' || finding.value !== 'yes' || finding.caveats.length > 0) {
+      const detail =
+        finding.caveats.length > 0
+          ? `${finding.text} (${finding.caveats.join(' ')})`
+          : finding.text
+      concerns.push({ questionId: finding.questionId, text: detail })
+    }
+  }
+  return concerns
+}
+
+function toWireBooking(booking: BookingDetails): Booking {
+  return BookingSchema.parse({
+    status: booking.status,
+    ...(booking.reason !== undefined ? { reason: booking.reason } : {}),
+    date: booking.date,
+    time: booking.time,
+    partySize: booking.partySize,
+    ...(booking.condition !== undefined ? { condition: booking.condition } : {}),
+    ...(booking.offer !== undefined ? { offer: booking.offer } : {}),
+    ...(booking.noteConfirmed !== undefined ? { noteConfirmed: booking.noteConfirmed } : {}),
+    ...(booking.lateWarning !== undefined ? { lateWarning: booking.lateWarning } : {}),
+  })
+}
+
+function emitBookingOffer(
+  call: MockCallRecord,
+  options: {
+    kind: 'all_met' | 'not_all_met'
+    change: boolean
+    concerns: BookingOffer['concerns']
+    date: string
+    time: string
+    partySize: number
+    condition?: string
+  },
+): void {
+  const runtime = call.bookingRuntime
+  if (!runtime || !call.booking) return
+
+  const ttlMs =
+    forcedBookingOfferTtlMs ??
+    (runtime.scenario === 'time_ran_out'
+      ? getEffectiveMockCallSpeed() === 'fast'
+        ? 250
+        : 4000
+      : 30_000)
+  const offerId = generateClientId('offer')
+  const expiresAtMs = Date.now() + ttlMs
+  const expiresAt = new Date(expiresAtMs).toISOString().replace(/\.\d{3}Z$/, 'Z')
+
+  runtime.offerExpiresAtMs = expiresAtMs
+  runtime.pausedForBooking = true
+
+  const bookingPayload: Booking = BookingSchema.parse({
+    status: 'offered',
+    date: options.date,
+    time: options.time,
+    partySize: options.partySize,
+    ...(options.condition !== undefined ? { condition: options.condition } : {}),
+    offer: {
+      id: offerId,
+      kind: options.kind,
+      expiresAt,
+      change: options.change,
+      concerns: options.concerns,
+    },
+  })
+
+  emitEvent(call, { type: 'booking', booking: bookingPayload })
+
+  if (runtime.offerTimer) {
+    clearTimeout(runtime.offerTimer)
+  }
+  runtime.offerTimer = setTimeout(() => {
+    runtime.offerTimer = null
+    if (isTerminalState(call.state) || !call.booking) return
+    if (call.booking.status !== 'offered' || call.booking.offer?.id !== offerId) return
+
+    runtime.pausedForBooking = false
+    emitEvent(call, {
+      type: 'booking',
+      booking: BookingSchema.parse({
+        status: 'not_booked',
+        reason: 'no_answer',
+        date: call.booking.date,
+        time: call.booking.time,
+        partySize: call.booking.partySize,
+        ...(call.booking.condition !== undefined ? { condition: call.booking.condition } : {}),
+      }),
+    })
+    scheduleNextStep(call)
+  }, ttlMs)
+}
+
+function runBookingConversation(call: MockCallRecord): void {
+  const runtime = call.bookingRuntime
+  if (!runtime || !call.booking) return
+
+  const isFast = getEffectiveMockCallSpeed() === 'fast'
+  const stepDelay = isFast ? 60 : 900
+  const sameLang = call.spokenLang === call.readingLang
+
+  const tAsk = setTimeout(() => {
+    call.pendingFollowUpTimers.delete(tAsk)
+    if (isTerminalState(call.state) || !call.booking) return
+
+    // Captions during booking NEVER include the real name or phone number; always [your name].
+    emitEvent(call, {
+      type: 'caption',
+      utteranceId: `utt-book-ask-${runtime.changeCount}-${call.lastSeq}`,
+      final: true,
+      speaker: 'assistant',
+      original: sameLang
+        ? `Could we book a table for ${call.booking.partySize} on ${call.booking.date} at ${call.booking.time} under [your name]?`
+        : `Podemos reservar uma mesa para ${call.booking.partySize} no dia ${call.booking.date} às ${call.booking.time} em nome de [your name]?`,
+      originalLang: call.spokenLang,
+      ...(sameLang
+        ? {}
+        : {
+            translated: `Could we book a table for ${call.booking.partySize} on ${call.booking.date} at ${call.booking.time} under [your name]?`,
+          }),
+      translationStatus: sameLang ? 'not_needed' : 'ok',
+    })
+
+    const tReply = setTimeout(() => {
+      call.pendingFollowUpTimers.delete(tReply)
+      if (isTerminalState(call.state) || !call.booking) return
+
+      if (runtime.scenario === 'change_offered' && runtime.changeCount === 0) {
+        runtime.changeCount = 1
+        const newTime = addMinutesToHhMm(call.booking.time, 30)
+        const condition = 'Only high tables'
+        emitEvent(call, {
+          type: 'caption',
+          utteranceId: `utt-book-change-${call.lastSeq}`,
+          final: true,
+          speaker: 'staff',
+          original: sameLang
+            ? `We only have high tables free at ${newTime}. Is that alright?`
+            : `Só temos mesas altas disponíveis às ${newTime}. Pode ser?`,
+          originalLang: call.spokenLang,
+          ...(sameLang
+            ? {}
+            : { translated: `We only have high tables free at ${newTime}. Is that alright?` }),
+          translationStatus: sameLang ? 'not_needed' : 'ok',
+        })
+        emitBookingOffer(call, {
+          kind: 'all_met',
+          change: true,
+          concerns: [],
+          date: call.booking.date,
+          time: newTime,
+          partySize: call.booking.partySize,
+          condition,
+        })
+        return
+      }
+
+      if (runtime.scenario === 'full') {
+        emitEvent(call, {
+          type: 'caption',
+          utteranceId: `utt-book-full-${call.lastSeq}`,
+          final: true,
+          speaker: 'staff',
+          original: sameLang
+            ? 'Sorry, we are completely full at that time.'
+            : 'Desculpe, estamos completamente cheios a essa hora.',
+          originalLang: call.spokenLang,
+          ...(sameLang ? {} : { translated: 'Sorry, we are completely full at that time.' }),
+          translationStatus: sameLang ? 'not_needed' : 'ok',
+        })
+      } else {
+        emitEvent(call, {
+          type: 'caption',
+          utteranceId: `utt-book-confirm-${call.lastSeq}`,
+          final: true,
+          speaker: 'staff',
+          original: sameLang
+            ? `Yes, that is noted for ${call.booking.partySize} at ${call.booking.time}.`
+            : `Sim, fica anotado para ${call.booking.partySize} às ${call.booking.time}.`,
+          originalLang: call.spokenLang,
+          ...(sameLang
+            ? {}
+            : {
+                translated: `Yes, that is noted for ${call.booking.partySize} at ${call.booking.time}.`,
+              }),
+          translationStatus: sameLang ? 'not_needed' : 'ok',
+        })
+      }
+
+      emitEvent(call, { type: 'state', state: 'summarising' })
+      emitEvent(call, {
+        type: 'booking',
+        booking: BookingSchema.parse({
+          status: 'checking',
+          date: call.booking.date,
+          time: call.booking.time,
+          partySize: call.booking.partySize,
+          ...(call.booking.condition !== undefined ? { condition: call.booking.condition } : {}),
+        }),
+      })
+
+      const tFinish = setTimeout(() => {
+        call.pendingFollowUpTimers.delete(tFinish)
+        if (isTerminalState(call.state) || !call.booking) return
+
+        // Delete booking-part captions after the check (matching Task 5).
+        if (runtime.bookingCaptionStartIndex !== null) {
+          call.captions = call.captions.slice(0, runtime.bookingCaptionStartIndex)
+        }
+
+        if (runtime.scenario === 'full') {
+          emitEvent(call, {
+            type: 'booking',
+            booking: BookingSchema.parse({
+              status: 'not_booked',
+              reason: 'full',
+              date: call.booking.date,
+              time: call.booking.time,
+              partySize: call.booking.partySize,
+              ...(call.booking.condition !== undefined ? { condition: call.booking.condition } : {}),
+            }),
+          })
+        } else if (runtime.scenario === 'unconfirmed') {
+          emitEvent(call, {
+            type: 'booking',
+            booking: BookingSchema.parse({
+              status: 'unconfirmed',
+              date: call.booking.date,
+              time: call.booking.time,
+              partySize: call.booking.partySize,
+              ...(call.booking.condition !== undefined ? { condition: call.booking.condition } : {}),
+            }),
+          })
+        } else if (runtime.scenario === 'late_warning') {
+          const firstFinding = call.findings[0]
+          if (firstFinding) {
+            emitEvent(call, {
+              type: 'finding',
+              finding: {
+                ...firstFinding,
+                status: 'unsure',
+                value: 'unknown',
+                text: 'After checking the call, staff were not sure about this detail.',
+                caveats: ['Confirm with staff before ordering.'],
+                observedAt: nowIsoUtc(),
+              },
+            })
+          }
+          call.booking.emailStatus = runtime.isDemo ? 'no_address' : 'sent'
+          emitEvent(call, {
+            type: 'booking',
+            booking: BookingSchema.parse({
+              status: 'confirmed',
+              date: call.booking.date,
+              time: call.booking.time,
+              partySize: call.booking.partySize,
+              ...(call.booking.condition !== undefined ? { condition: call.booking.condition } : {}),
+              ...(runtime.note ? { noteConfirmed: false } : {}),
+              lateWarning: true,
+            }),
+          })
+        } else {
+          call.booking.emailStatus = runtime.isDemo ? 'no_address' : 'sending'
+          emitEvent(call, {
+            type: 'booking',
+            booking: BookingSchema.parse({
+              status: 'confirmed',
+              date: call.booking.date,
+              time: call.booking.time,
+              partySize: call.booking.partySize,
+              ...(call.booking.condition !== undefined ? { condition: call.booking.condition } : {}),
+              ...(runtime.note ? { noteConfirmed: true } : {}),
+            }),
+          })
+          if (!runtime.isDemo) {
+            runtime.emailTimer = setTimeout(() => {
+              runtime.emailTimer = null
+              if (call.booking && call.booking.emailStatus === 'sending') {
+                call.booking.emailStatus = 'sent'
+              }
+            }, isFast ? 120 : 2500)
+          }
+        }
+
+        for (const verified of call.script.summarisingFindings ?? []) {
+          if (
+            runtime.scenario !== 'late_warning' &&
+            call.findings.some((f) => f.id === verified.id)
+          ) {
+            emitEvent(call, {
+              type: 'finding',
+              finding: { ...verified, observedAt: nowIsoUtc() },
+            })
+          }
+        }
+
+        runtime.pausedForBooking = false
+        emitEvent(call, { type: 'state', state: 'complete' })
+      }, stepDelay)
+
+      call.pendingFollowUpTimers.add(tFinish)
+    }, stepDelay)
+
+    call.pendingFollowUpTimers.add(tReply)
+  }, stepDelay)
+
+  call.pendingFollowUpTimers.add(tAsk)
+}
+
+export function answerMockBookingOffer(
+  callId: string,
+  offerId: string,
+  decision: 'book' | 'decline',
+  owner?: MockCallOwner,
+): {
+  status: number
+  body: BookingAnswerResponse | { error: { code: string; message: string } }
+} {
+  const call = calls.get(callId)
+  if (!call || !isOwnedBy(call, owner)) {
+    return { status: 404, body: { error: { code: 'not_found', message: 'Call not found.' } } }
+  }
+
+  const runtime = call.bookingRuntime
+  if (!call.booking || !runtime) {
+    return {
+      status: 409,
+      body: { error: { code: 'conflict', message: 'This offer has ended.' } },
+    }
+  }
+
+  // Review focus #1: same answer again is 200 idempotently, different answer is 409.
+  const previousDecision = runtime.offerAnswers.get(offerId)
+  if (previousDecision !== undefined) {
+    if (previousDecision === decision) {
+      return { status: 200, body: { booking: toWireBooking(call.booking) } }
+    }
+    return {
+      status: 409,
+      body: { error: { code: 'conflict', message: 'This offer has ended.' } },
+    }
+  }
+
+  if (
+    call.booking.status !== 'offered' ||
+    call.booking.offer?.id !== offerId ||
+    Date.now() >= runtime.offerExpiresAtMs
+  ) {
+    return {
+      status: 409,
+      body: { error: { code: 'conflict', message: 'This offer has ended.' } },
+    }
+  }
+
+  runtime.offerAnswers.set(offerId, decision)
+  if (runtime.offerTimer) {
+    clearTimeout(runtime.offerTimer)
+    runtime.offerTimer = null
+  }
+
+  if (decision === 'decline') {
+    const declinedBooking = BookingSchema.parse({
+      status: 'not_booked',
+      reason: 'declined',
+      date: call.booking.date,
+      time: call.booking.time,
+      partySize: call.booking.partySize,
+      ...(call.booking.condition !== undefined ? { condition: call.booking.condition } : {}),
+    })
+    emitEvent(call, { type: 'booking', booking: declinedBooking })
+    runtime.pausedForBooking = false
+    scheduleNextStep(call)
+    return { status: 200, body: { booking: declinedBooking } }
+  }
+
+  if (runtime.bookingCaptionStartIndex === null) {
+    runtime.bookingCaptionStartIndex = call.captions.length
+  }
+  const bookingInProgress = BookingSchema.parse({
+    status: 'booking',
+    date: call.booking.date,
+    time: call.booking.time,
+    partySize: call.booking.partySize,
+    ...(call.booking.condition !== undefined ? { condition: call.booking.condition } : {}),
+  })
+  emitEvent(call, { type: 'booking', booking: bookingInProgress })
+  runBookingConversation(call)
+  return { status: 200, body: { booking: bookingInProgress } }
+}
+
 function scheduleNextStep(call: MockCallRecord): void {
   if (isTerminalState(call.state) || call.state === 'ending') return
+  if (call.bookingRuntime?.pausedForBooking) return
   const step = call.script.steps[call.stepIndex]
   if (!step) return
 
@@ -435,6 +921,47 @@ function scheduleNextStep(call: MockCallRecord): void {
       call.timer = null
       scheduleNextStep(call)
     }, 100)
+    return
+  }
+
+  // Right before summarising on a call with a pending table booking request, emit the 30s booking offer!
+  if (
+    call.booking &&
+    call.bookingRuntime &&
+    call.booking.status === 'requested' &&
+    step.event.type === 'state' &&
+    step.event.state === 'summarising'
+  ) {
+    const runtime = call.bookingRuntime
+    const computedConcerns = buildConcernsFromFindings(call.findings)
+    const forceAllMet =
+      runtime.scenario === 'all_met_booked' ||
+      runtime.scenario === 'change_offered' ||
+      runtime.scenario === 'full' ||
+      runtime.scenario === 'unconfirmed' ||
+      runtime.scenario === 'late_warning'
+    const forceNotAllMet = runtime.scenario === 'not_all_met_booked'
+
+    const concerns: BookingOffer['concerns'] = forceAllMet
+      ? []
+      : forceNotAllMet && computedConcerns.length === 0
+        ? [
+            {
+              questionId: call.questionIds[0] ?? 'peanuts',
+              text: 'Staff were unsure about shared preparation equipment.',
+            },
+          ]
+        : computedConcerns
+
+    const kind: 'all_met' | 'not_all_met' = concerns.length === 0 ? 'all_met' : 'not_all_met'
+    emitBookingOffer(call, {
+      kind,
+      change: false,
+      concerns,
+      date: call.booking.date,
+      time: call.booking.time,
+      partySize: call.booking.partySize,
+    })
     return
   }
 
@@ -540,6 +1067,30 @@ export function createMockCall(
     followUpInFlightCount: 0,
     followUpIdempotency: new Map(),
     endIdempotency: new Map(),
+    ...(request.booking
+      ? {
+          booking: {
+            status: 'requested' as const,
+            date: request.booking.date,
+            time: request.booking.time,
+            partySize: request.booking.partySize,
+            name: `${request.booking.firstName} ${request.booking.lastName}`,
+            restaurantPhone: '+351218874321',
+          },
+          bookingRuntime: {
+            scenario: detectBookingScenario(request.booking.note),
+            note: request.booking.note,
+            isDemo: false,
+            offerExpiresAtMs: 0,
+            offerTimer: null,
+            emailTimer: null,
+            offerAnswers: new Map(),
+            changeCount: 0,
+            bookingCaptionStartIndex: null,
+            pausedForBooking: false,
+          },
+        }
+      : {}),
   }
 
   calls.set(callId, record)
@@ -612,6 +1163,30 @@ export function createMockDemoCall(
     followUpInFlightCount: 0,
     followUpIdempotency: new Map(),
     endIdempotency: new Map(),
+    ...(request.booking
+      ? {
+          booking: {
+            status: 'requested' as const,
+            date: request.booking.date,
+            time: request.booking.time,
+            partySize: request.booking.partySize,
+            name: DEMO_BOOKING_FIXED_NAME,
+            restaurantPhone: '+351218874321',
+          },
+          bookingRuntime: {
+            scenario: detectBookingScenario(request.booking.note),
+            note: request.booking.note,
+            isDemo: true,
+            offerExpiresAtMs: 0,
+            offerTimer: null,
+            emailTimer: null,
+            offerAnswers: new Map(),
+            changeCount: 0,
+            bookingCaptionStartIndex: null,
+            pausedForBooking: false,
+          },
+        }
+      : {}),
   }
 
   calls.set(callId, record)
@@ -961,6 +1536,25 @@ export function requestEndMockCall(
         call.findings.some((f) => f.status === 'answered' || f.status === 'unsure')
           ? 'You ended the call early. Checked answers gathered before ending have been saved below.'
           : 'You ended the call before any questions were answered.'
+
+      if (
+        call.booking &&
+        call.booking.status !== 'confirmed' &&
+        call.booking.status !== 'unconfirmed' &&
+        call.booking.status !== 'not_booked'
+      ) {
+        emitEvent(call, {
+          type: 'booking',
+          booking: BookingSchema.parse({
+            status: 'not_booked',
+            reason: call.booking.status === 'booking' ? 'call_ended' : 'not_offered',
+            date: call.booking.date,
+            time: call.booking.time,
+            partySize: call.booking.partySize,
+            ...(call.booking.condition !== undefined ? { condition: call.booking.condition } : {}),
+          }),
+        })
+      }
 
       emitEvent(call, {
         type: 'state',

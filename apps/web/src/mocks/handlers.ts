@@ -1,5 +1,6 @@
 import {
   API_BASE,
+  BookingAnswerRequestSchema,
   CSRF_HEADER,
   DemoCodeRequestSchema,
   FollowUpRequestSchema,
@@ -27,10 +28,12 @@ import {
 } from '@callahead/contract'
 import { http, HttpResponse } from 'msw'
 import { DEFAULT_PREFERENCES } from '../api/account'
+import { checkBookingDateTime } from '../features/booking/bookingForm'
 import { isValidDemoPhoneNumber } from '../lib/demoPhone'
 import { generateClientId, isWithin14Days } from '../lib/format'
 import {
   addMockFollowUp,
+  answerMockBookingOffer,
   createMockCall,
   createMockDemoCall,
   getActiveMockCallId,
@@ -163,10 +166,14 @@ interface MockSessionOverrides {
   monthlyLimit: number
   dailyCapReached: boolean
   callsDisabled: boolean
+  bookings: boolean
 }
 
 function defaultSessionOverrides(): MockSessionOverrides {
-  const g = globalThis as { __CALLAHEAD_MOCK_GUEST__?: boolean }
+  const g = globalThis as {
+    __CALLAHEAD_MOCK_GUEST__?: boolean
+    __CALLAHEAD_MOCK_BOOKINGS_ENABLED__?: boolean
+  }
   return {
     signedIn: g.__CALLAHEAD_MOCK_GUEST__ !== true,
     userId: DEFAULT_MOCK_USER_ID,
@@ -178,6 +185,7 @@ function defaultSessionOverrides(): MockSessionOverrides {
     monthlyLimit: 10,
     dailyCapReached: false,
     callsDisabled: false,
+    bookings: g.__CALLAHEAD_MOCK_BOOKINGS_ENABLED__ !== false,
   }
 }
 
@@ -320,6 +328,7 @@ function buildCurrentSession(): SessionResponse {
         allowed: false,
         reason: 'sign_in_required',
         quota: null,
+        bookings: sessionOverrides.bookings,
       },
     }
   }
@@ -331,16 +340,35 @@ function buildCurrentSession(): SessionResponse {
     monthlyLimit: sessionOverrides.monthlyLimit,
   }
 
-  let calling: SessionResponse['calling'] = { allowed: true, quota }
+  let calling: SessionResponse['calling'] = {
+    allowed: true,
+    quota,
+    bookings: sessionOverrides.bookings,
+  }
   if (sessionOverrides.callsDisabled) {
-    calling = { allowed: false, reason: 'calls_disabled', quota }
+    calling = {
+      allowed: false,
+      reason: 'calls_disabled',
+      quota,
+      bookings: sessionOverrides.bookings,
+    }
   } else if (sessionOverrides.dailyCapReached) {
-    calling = { allowed: false, reason: 'daily_cap_reached', quota }
+    calling = {
+      allowed: false,
+      reason: 'daily_cap_reached',
+      quota,
+      bookings: sessionOverrides.bookings,
+    }
   } else if (
     quota.usedToday >= quota.dailyLimit ||
     quota.usedThisMonth >= quota.monthlyLimit
   ) {
-    calling = { allowed: false, reason: 'quota_reached', quota }
+    calling = {
+      allowed: false,
+      reason: 'quota_reached',
+      quota,
+      bookings: sessionOverrides.bookings,
+    }
   }
 
   return {
@@ -1083,6 +1111,61 @@ export const handlers = [
       )
     }
 
+    if (parsed.data.booking) {
+      if (!sessionOverrides.bookings) {
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'calls_disabled',
+              message: 'Table booking is currently switched off.',
+            },
+          },
+          { status: 503 },
+        )
+      }
+      const dateCheck = checkBookingDateTime(
+        parsed.data.booking.date,
+        parsed.data.booking.time,
+        record.detail.timeZone,
+      )
+      if (dateCheck !== 'ok') {
+        const message =
+          dateCheck === 'too_far'
+            ? 'Choose a booking date within the next 90 days.'
+            : dateCheck === 'non_existent_time'
+              ? 'That booking time does not exist in the restaurant time zone.'
+              : 'Choose a booking date and time in the future.'
+        return HttpResponse.json(
+          { error: { code: 'invalid_request', message } },
+          { status: 400 },
+        )
+      }
+      if (parsed.data.booking.note) {
+        if (containsContactInfo(parsed.data.booking.note)) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'invalid_request',
+                message: 'Your note must not contain names or contact details.',
+              },
+            },
+            { status: 400 },
+          )
+        }
+        if (/ignore previous|system prompt|pretend you are/i.test(parsed.data.booking.note)) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'invalid_request',
+                message: 'Change your note for the restaurant and try again.',
+              },
+            },
+            { status: 400 },
+          )
+        }
+      }
+    }
+
     // Check idempotency BEFORE active-call/quota/recent-check so retries of an already-created call return 201!
     const existingResponse = getExistingStartCallResponse(keyOrError, owner.userId)
     if (existingResponse) {
@@ -1232,6 +1315,61 @@ export const handlers = [
         },
         { status: 400 },
       )
+    }
+
+    if (parsed.data.booking) {
+      if (!sessionOverrides.bookings) {
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'calls_disabled',
+              message: 'Table booking is currently switched off.',
+            },
+          },
+          { status: 503 },
+        )
+      }
+      const dateCheck = checkBookingDateTime(
+        parsed.data.booking.date,
+        parsed.data.booking.time,
+        demoBranch.detail.timeZone,
+      )
+      if (dateCheck !== 'ok') {
+        const message =
+          dateCheck === 'too_far'
+            ? 'Choose a booking date within the next 90 days.'
+            : dateCheck === 'non_existent_time'
+              ? 'That booking time does not exist in the restaurant time zone.'
+              : 'Choose a booking date and time in the future.'
+        return HttpResponse.json(
+          { error: { code: 'invalid_request', message } },
+          { status: 400 },
+        )
+      }
+      if (parsed.data.booking.note) {
+        if (containsContactInfo(parsed.data.booking.note)) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'invalid_request',
+                message: 'Your note must not contain names or contact details.',
+              },
+            },
+            { status: 400 },
+          )
+        }
+        if (/ignore previous|system prompt|pretend you are/i.test(parsed.data.booking.note)) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'invalid_request',
+                message: 'Change your note for the restaurant and try again.',
+              },
+            },
+            { status: 400 },
+          )
+        }
+      }
     }
 
     const existing = getExistingStartCallResponse(
@@ -1442,6 +1580,38 @@ export const handlers = [
     const owner = currentOwner()
     const callId = String(params.id ?? '')
     const result = requestEndMockCall(callId, keyOrError, owner ?? undefined)
+    return HttpResponse.json(result.body, { status: result.status })
+  }),
+
+  http.post(`${API_BASE}/calls/:id/booking`, async ({ params, request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const rawBody: unknown = await request.json().catch(() => null)
+    const parsed = BookingAnswerRequestSchema.safeParse(rawBody)
+    if (!parsed.success) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: parsed.error.issues[0]?.message ?? 'Invalid booking decision.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    const owner = currentOwner()
+    const callId = String(params.id ?? '')
+    const result = answerMockBookingOffer(
+      callId,
+      parsed.data.offerId,
+      parsed.data.decision,
+      owner ?? undefined,
+    )
     return HttpResponse.json(result.body, { status: result.status })
   }),
 

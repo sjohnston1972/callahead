@@ -1,5 +1,7 @@
 import {
   isTerminalState,
+  type Booking,
+  type BookingDetails,
   type CallEvent,
   type CallKind,
   type CallSnapshot,
@@ -9,6 +11,13 @@ import {
   type FollowUpStatus,
   type Language,
 } from '@callahead/contract'
+
+export interface BookingTermsSnapshot {
+  date: string
+  time: string
+  partySize: number
+  condition?: string
+}
 
 export type LiveFollowUpStatus = 'sending' | 'uncertain' | 'not_sent' | FollowUpStatus
 
@@ -47,11 +56,19 @@ export interface LiveCallState {
   followUps: LiveFollowUpItem[]
   /** Buffers SSE message events whose messageId arrived before the HTTP follow-up reply. */
   pendingMessageEvents: Record<string, PendingMessageEvent>
+  /** Live table booking state, if requested for this call. */
+  booking?: BookingDetails
+  /**
+   * Terms shown before a staff-proposed change offer arrived, keyed by the new offer's ID
+   * so the UI can display old and new terms side by side.
+   */
+  previousBookingTerms?: { offerId: string; terms: BookingTermsSnapshot }
 }
 
 export type LiveCallAction =
   | { type: 'hydrate_snapshot'; snapshot: CallSnapshot }
   | { type: 'apply_event'; event: CallEvent }
+  | { type: 'booking_answer_applied'; booking: Booking }
   | { type: 'follow_up_sending'; clientMessageId: string; text: string }
   | {
       type: 'follow_up_response'
@@ -206,6 +223,53 @@ export function resolveFollowUpResponseStatus(
   return httpStatus
 }
 
+function mergeBookingUpdate(
+  previous: BookingDetails | undefined,
+  previousTermsRecord: LiveCallState['previousBookingTerms'],
+  incoming: Booking | BookingDetails,
+): {
+  booking: BookingDetails
+  previousBookingTerms: LiveCallState['previousBookingTerms']
+} {
+  // Preserve owner-only API fields (name, restaurantPhone, emailStatus) when an SSE Booking arrives.
+  const merged: BookingDetails = {
+    ...(previous?.name !== undefined ? { name: previous.name } : {}),
+    ...(previous?.restaurantPhone !== undefined
+      ? { restaurantPhone: previous.restaurantPhone }
+      : {}),
+    ...(previous?.emailStatus !== undefined ? { emailStatus: previous.emailStatus } : {}),
+    ...incoming,
+  }
+
+  let nextPreviousTerms = previousTermsRecord
+  if (merged.status === 'offered' && merged.offer?.change) {
+    if (previousTermsRecord?.offerId === merged.offer.id) {
+      nextPreviousTerms = previousTermsRecord
+    } else if (
+      previous &&
+      (previous.offer?.id !== merged.offer.id ||
+        previous.date !== merged.date ||
+        previous.time !== merged.time ||
+        previous.partySize !== merged.partySize ||
+        previous.condition !== merged.condition)
+    ) {
+      nextPreviousTerms = {
+        offerId: merged.offer.id,
+        terms: {
+          date: previous.date,
+          time: previous.time,
+          partySize: previous.partySize,
+          ...(previous.condition !== undefined ? { condition: previous.condition } : {}),
+        },
+      }
+    }
+  } else if (merged.status !== 'offered') {
+    nextPreviousTerms = undefined
+  }
+
+  return { booking: merged, previousBookingTerms: nextPreviousTerms }
+}
+
 export function createLiveCallStateFromSnapshot(snapshot: CallSnapshot): LiveCallState {
   return {
     callId: snapshot.id,
@@ -231,6 +295,7 @@ export function createLiveCallStateFromSnapshot(snapshot: CallSnapshot): LiveCal
       status: f.status,
     })),
     pendingMessageEvents: {},
+    ...(snapshot.booking !== undefined ? { booking: snapshot.booking } : {}),
   }
 }
 
@@ -265,6 +330,11 @@ export function liveCallReducer(
       state.pendingMessageEvents,
     )
 
+    const bookingPatch =
+      snapshot.booking !== undefined
+        ? mergeBookingUpdate(state.booking, state.previousBookingTerms, snapshot.booking)
+        : { booking: state.booking, previousBookingTerms: state.previousBookingTerms }
+
     if (incomingIsTerminal) {
       // Authoritative terminal snapshot: REPLACE findings and captions completely (Finding 2).
       return {
@@ -285,6 +355,8 @@ export function liveCallReducer(
         findings: [...snapshot.findings],
         followUps: reconciledFollowUps.followUps,
         pendingMessageEvents: reconciledFollowUps.pendingMessageEvents,
+        ...(bookingPatch.booking !== undefined ? { booking: bookingPatch.booking } : {}),
+        previousBookingTerms: bookingPatch.previousBookingTerms,
       }
     }
 
@@ -306,6 +378,8 @@ export function liveCallReducer(
       findings: [...snapshot.findings],
       followUps: reconciledFollowUps.followUps,
       pendingMessageEvents: reconciledFollowUps.pendingMessageEvents,
+      ...(bookingPatch.booking !== undefined ? { booking: bookingPatch.booking } : {}),
+      previousBookingTerms: bookingPatch.previousBookingTerms,
     }
   }
 
@@ -359,6 +433,19 @@ export function liveCallReducer(
             findings: upsertFinding(state.findings, event.finding),
           }
 
+        case 'booking': {
+          const bookingPatch = mergeBookingUpdate(
+            state.booking,
+            state.previousBookingTerms,
+            event.booking,
+          )
+          return {
+            ...nextBase,
+            booking: bookingPatch.booking,
+            previousBookingTerms: bookingPatch.previousBookingTerms,
+          }
+        }
+
         case 'message': {
           const exists = state.followUps.some((f) => f.messageId === event.messageId)
           if (!exists) {
@@ -387,6 +474,19 @@ export function liveCallReducer(
         }
       }
       return nextBase
+    }
+
+    case 'booking_answer_applied': {
+      const bookingPatch = mergeBookingUpdate(
+        state.booking,
+        state.previousBookingTerms,
+        action.booking,
+      )
+      return {
+        ...state,
+        booking: bookingPatch.booking,
+        previousBookingTerms: bookingPatch.previousBookingTerms,
+      }
     }
 
     case 'follow_up_sending': {
