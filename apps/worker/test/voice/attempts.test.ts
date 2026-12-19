@@ -385,6 +385,63 @@ describe('machines', () => {
     expect((await call.state()).outcome).toBe('voicemail')
   })
 
+  // Steven's test on 19 Dec 2026: the menu paused after its welcome, and got our introduction.
+  it('stays silent after only a welcome, and then presses the key', async () => {
+    answered = { who: 'recording', digits: '' }
+    const call = await answerPhone()
+    await call.staffSay('Welcome to Casa Lima.')
+    expect(call.sent).toEqual([])
+    answered = { who: 'menu', digits: '1' }
+    await call.staffSay('For reservations, press 1.')
+    expect(call.sent).toEqual([{ type: 'sendDigits', digits: '1' }])
+  })
+
+  it('stops its introduction when it turns out to be talking to a menu, and starts again for the person', async () => {
+    const call = await answerPhone()
+    await call.staffSay('Casa Lima.')
+    await call.voice('on')
+    const before = call.sent.length
+    expect(call.sent[0]).toMatchObject({ preemptible: true })
+    answered = { who: 'menu', digits: '1' }
+    await call.staffSay('For reservations, press 1.')
+    // The empty text cuts off our own voice.
+    expect(call.sent.slice(before)).toEqual([expect.objectContaining({ type: 'text', token: ' ', last: true }), { type: 'sendDigits', digits: '1' }])
+    await call.voice('off')
+    expect(systems).toHaveLength(0)
+    answered = { who: 'person', digits: '' }
+    await call.staffSay('Hello, reservations.')
+    expect(call.spoken().match(/automated assistant/g)).toHaveLength(2)
+  })
+
+  it('recognises a menu that goes on after the introduction', async () => {
+    const call = await connected()
+    answered = { who: 'menu', digits: '1' }
+    await call.staffSay('For reservations, press 1.')
+    expect(call.sent.at(-1)).toEqual({ type: 'sendDigits', digits: '1' })
+    expect(systems).toHaveLength(0)
+  })
+
+  it('never takes a person for a menu once they have answered', async () => {
+    const call = await connected(testPlan, {}, { text: 'Are there peanuts?' }, { text: 'Thank you.' })
+    await call.staffSay('Yes, go on.')
+    answered = { who: 'menu', digits: '1' }
+    await call.staffSay('You can press the bell for the side door, that is an option.')
+    expect(JSON.stringify(call.sent)).not.toContain('sendDigits')
+  })
+
+  it('remembers which key it pressed when the same menu goes on', async () => {
+    const heard: string[] = []
+    whoIsIt = async (text) => {
+      heard.push(text)
+      return { who: 'menu', digits: heard.length === 1 ? '1' : '2' } // the second one is a mistake by the model
+    }
+    const call = await answerPhone()
+    await call.staffSay(menu)
+    await call.staffSay('For opening hours, press two.')
+    expect(heard[1]).toBe(`${menu} (We pressed 1.) For opening hours, press two.`)
+    expect(call.sent).toHaveLength(1)
+  })
+
   it('presses nothing for a recording that is not a menu', async () => {
     answered = { who: 'recording', digits: '1' }
     const call = await answerPhone()

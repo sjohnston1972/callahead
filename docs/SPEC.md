@@ -533,7 +533,7 @@ Cross-review: no agent reviews its own work. Codex reviews Track W; AGY reviews 
 | 20 Jan | **I2:** Frontend.md acceptance tests 5 and 6, accessibility pass, a friend completes `/demo` cold, README with architecture section, stretch items only if everything passes | | |
 | 24 Jan | **I3:** demo video, Devpost submission with the phone number and the access code, judge access code checked, demo limits raised for judging | | |
 
-**V2 test page:** the real frontend stays on mocks until I1, so Track V builds a plain page at `/dev/call-test` showing live captions, findings and a follow-up box. It is served only when `DEV_TOOLS_ENABLED=true` and is deleted in I1.
+**V2 test page:** the real frontend stays on mocks until I1, so Track V builds a plain page at `/dev/call-test` showing live captions, findings and a follow-up box. Its "Call log" tab lists the newest 40 calls of the last 30 days, from phones and from the test robot, and shows each call's own log. It is served only when `DEV_TOOLS_ENABLED=true` and is deleted in I1.
 
 ### 18.4 Call edge-case script (Steven or a friend plays staff)
 Answers in English when Portuguese expected; says "one moment" and goes silent for 60 s; says "call back after 4"; asks "are you a robot?"; interrupts mid-question; says "I don't know"; says "don't call here again"; hangs up mid-call; plays a recorded phone menu "press 1 for reservations"; user types a follow-up during a staff answer; user presses End while ringing.

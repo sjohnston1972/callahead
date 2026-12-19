@@ -254,9 +254,20 @@ describe('the conversation', () => {
     ])('answers by itself if staff %s', async (_, told) => {
       const call = await introducing('May I ask you some questions?')
       if (told) await call.voice('off')
-      await vi.advanceTimersByTimeAsync(told ? 1_600 : 18_000)
+      await vi.advanceTimersByTimeAsync(told ? 3_900 : 15_000)
+      expect(requests).toHaveLength(0) // "Hello?" is not an answer to our question
+      await vi.advanceTimersByTimeAsync(told ? 200 : 5_000)
       expect(requests).toHaveLength(1)
+      expect(lastRequest()).toContain('repeat none of it')
       expect(call.spoken()).toContain('May I ask you some questions?')
+    })
+
+    it('answers sooner when they said more than hello', async () => {
+      const call = await introducing('It is about peanuts.')
+      await call.staffSay('What is this about?')
+      await call.voice('off')
+      await vi.advanceTimersByTimeAsync(1_600)
+      expect(requests).toHaveLength(1)
     })
 
     it('waits while they are still speaking', async () => {

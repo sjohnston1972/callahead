@@ -3,7 +3,11 @@
 // Twilio connects our call to its own "application", and asks us here what that application says.
 import type { Language } from '@callahead/contract'
 
-type Scene = { lang: Language; voice: string; lines: string[] }
+/** Words, or a silence in seconds. With `key`, it is a phone menu: it goes on only when we press a key. */
+type Step = string | { parts: (string | number)[]; key?: true }
+type Scene = { lang: Language; voice: string; lines: Step[] }
+
+const ENGLISH = { lang: 'en-GB', voice: 'Google.en-GB-Wavenet-B' } as const
 
 export const ROBOT_SCENES: Record<string, Scene> = {
   portuguese: {
@@ -37,17 +41,48 @@ export const ROBOT_SCENES: Record<string, Scene> = {
       'Goodbye.',
     ],
   },
+  // The four tests that Steven did by hand on 19 Dec 2026. test/voice/robot-check.mjs runs them and judges the result.
+  hold: {
+    ...ENGLISH,
+    lines: [
+      'Hello, Casa Lima.',
+      'Yes, go ahead.',
+      { parts: ['One moment, please.', 45, "Hello, I'm back. The satay has peanuts in it, and we can make it without them."] },
+      'Yes, that is right.',
+      'Yes.',
+      'Goodbye.',
+    ],
+  },
+  later: { ...ENGLISH, lines: ['Hello?', 'We are very busy. Can you call back tomorrow after four?', 'Goodbye.'] },
+  never: { ...ENGLISH, lines: ['Hello?', "No. Please don't call here again.", 'Goodbye.'] },
+  menu: {
+    ...ENGLISH,
+    lines: [
+      { parts: ['Welcome to Casa Lima.', 1, 'For reservations, press 1.', 1, 'For opening hours, press 2.'], key: true },
+      'Hello, reservations, how can I help?',
+      'Sorry, I have to go now. Goodbye.',
+    ],
+  },
 }
 
 /** Says one line, then waits until our agent has finished speaking, and asks us for the next line. */
 export function robotTwiml(host: string, sceneName: string, line: number): string {
   const scene = ROBOT_SCENES[sceneName]
-  const words = scene?.lines[line]
-  if (!scene || !words) return '<?xml version="1.0" encoding="UTF-8"?><Response><Pause length="20"/><Hangup/></Response>'
+  const step = scene?.lines[line]
+  if (!scene || !step) return '<?xml version="1.0" encoding="UTF-8"?><Response><Pause length="20"/><Hangup/></Response>'
   const next = `https://${host}/twilio/robot/${sceneName}-${line + 1}`
+  const { parts, key = false } = typeof step === 'string' ? { parts: [step] } : step
+  const words = parts
+    .map((part) =>
+      typeof part === 'number' ? `<Pause length="${part}"/>` : `<Say voice="${scene.voice}" language="${scene.lang}">${part}</Say>`,
+    )
+    .join('')
+  if (key) {
+    return `<?xml version="1.0" encoding="UTF-8"?><Response><Gather input="dtmf" numDigits="1" timeout="15" action="${next}" method="POST">${words}</Gather><Hangup/></Response>`
+  }
   return (
     '<?xml version="1.0" encoding="UTF-8"?><Response>' +
-    `<Say voice="${scene.voice}" language="${scene.lang}">${words}</Say>` +
+    words +
     `<Gather input="speech" language="${scene.lang}" speechTimeout="2" timeout="25" actionOnEmptyResult="true" action="${next}" method="POST"/>` +
     '</Response>'
   )

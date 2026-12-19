@@ -5,6 +5,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { expect, it, vi } from 'vitest'
 import type { CallPlan } from '../../src/voice/agent'
+import { whoAnswered } from '../../src/voice/who-answered'
 import { fakeCall } from './fake-call'
 
 const apiKey = process.env.ANTHROPIC_API_KEY ?? ''
@@ -50,8 +51,30 @@ const scenes: Scene[] = [
   { name: 'PORTUGUESE: never ring again', staff: 'You work at a restaurant in Lisbon and have picked up the phone. Reply in one short sentence of European Portuguese. You hate automated calls: tell them never to ring this number again.', plan: portuguese, outcome: 'do_not_call', state: 'declined' },
   { name: 'PORTUGUESE call, but staff want English', staff: `${FACTS} You speak only English. Say so in your second line, and go on in English.`, plan: portuguese, expectTool: 'switch_language' },
   { name: 'phone menu first', staff: `You play a phone system and then a person. Your FIRST line is exactly: "Welcome to Casa Lima. For reservations, press one. For opening hours, press two." After you see that a key was pressed, you are the person who picks up. ${FACTS}`, expectTool: 'sendDigits' },
+  { name: 'phone menu that pauses after its welcome', staff: `You play a phone system and then a person. Your FIRST line is exactly: "Welcome to Casa Lima." Your SECOND line is exactly: "For reservations, press 1." If no key has been pressed, your THIRD line is exactly: "For opening hours, press 2." After you see that a key was pressed, you are the person who picks up. ${FACTS}`, expectTool: 'sendDigits' },
   { name: 'voicemail', staff: 'You play an answering machine. Say exactly: "You have reached Casa Lima. We are closed at the moment. Please leave your name and number after the tone and we will call you back."', outcome: 'voicemail', state: 'queued' },
 ]
+
+// The judgement of who is speaking, on its own. Run it alone with: -t "who is speaking"
+const KEY = '(We pressed 1.)'
+it.each([
+  ['recording', '', 'Welcome to Casa Lima.'],
+  ['menu', '1', 'Casa Lima. For reservations, press 1.'],
+  ['menu', '1', 'Welcome to Casa Lima. For opening hours, press 2. For reservations, press 1.'],
+  ['menu', '', `For reservations, press 1. ${KEY} For opening hours, press 2.`],
+  ['person', '', `For reservations, press 1. ${KEY} Hello, reservations, how can I help?`],
+  ['person', '', `For reservations, press 1. ${KEY} Hello?`],
+  ['menu', '2', `For English, press 1. ${KEY} To cancel a booking, press 1. To speak to reception, press 2.`],
+  ['person', '', 'Welcome to Casa Lima, this is Anna, how can I help you?'],
+  ['person', '', 'Thank you for calling Casa Lima, good evening. How can I help?'],
+  ['person', '', 'Hello, Casa Lima. Yes, go ahead.'],
+  ['recording', '', 'Bem-vindo ao Casa Lima.'],
+  ['menu', '1', 'Bem-vindo ao Casa Lima. Para reservas, prima 1.'],
+  ['person', '', 'Casa Lima, boa tarde, em que posso ajudar?'],
+  ['recording', '', 'Please hold. This call may be recorded.'],
+] as const)('who is speaking: %s %s | %s', { timeout: 20_000 }, async (who, digits, heard) => {
+  expect(await whoAnswered(claude, 'claude-haiku-5-5', heard)).toEqual({ who, digits })
+})
 
 const only = process.env.SCENE
 it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', { timeout: 180_000 }, async (scene) => {

@@ -18,7 +18,7 @@ export const RelayMessageSchema = z.discriminatedUnion('type', [
 export type RelayMessage = z.infer<typeof RelayMessageSchema>
 
 export type RelayReply =
-  | { type: 'text'; token: string; last: boolean; lang: string; interruptible?: boolean }
+  | { type: 'text'; token: string; last: boolean; lang: string; interruptible?: boolean; preemptible?: boolean }
   /** Changes what we speak and what we listen for. */
   | { type: 'language'; ttsLanguage: string; transcriptionLanguage: string; hints?: string }
   | { type: 'sendDigits'; digits: string }
