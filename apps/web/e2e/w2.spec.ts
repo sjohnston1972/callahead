@@ -1159,6 +1159,29 @@ test.describe('Issues #1 and #5: Live call sticky bottom bar, laptop side-by-sid
     })
   }
 
+  test('on a phone with the keyboard open, a three-line question stays in view with Send and End call', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/restaurants/branch-casa-lima/ask')
+    await page.getByRole('button', { name: 'Select all suggested' }).click()
+    await page.getByRole('button', { name: 'Review call details' }).click()
+    await page.getByRole('button', { name: 'Start call' }).click()
+
+    const input = page.getByLabel('Ask a follow-up question')
+    await expect(input).toBeEnabled({ timeout: 20_000 })
+    await input.click()
+    // What is left of the screen above a phone's keyboard.
+    await page.setViewportSize({ width: 390, height: 350 })
+    await input.pressSequentially(
+      'Is the oil in the fryer used for anything with nuts in it, and could you please ask the chef about the sauce too?',
+    )
+    await expect(input).toBeFocused()
+    await expectElementInViewportAndUncovered(page, input, 'keyboard open: question')
+    await expectElementInViewportAndUncovered(page, page.getByRole('button', { name: 'Send' }), 'keyboard open: Send')
+    await expectElementInViewportAndUncovered(page, page.getByRole('button', { name: 'End call' }), 'keyboard open: End call')
+  })
+
   test('at 320px wide and 200% text, stops sticking full composer when > 40% height and keeps End call and Type a question in view', async ({
     page,
   }) => {

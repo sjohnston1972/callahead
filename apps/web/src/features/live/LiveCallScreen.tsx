@@ -505,12 +505,16 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
     const maxThreeLines = Math.ceil(
       lineHeight * 3 + paddingTop + paddingBottom + borderTop + borderBottom,
     )
-    const nextHeight = Math.min(el.scrollHeight, maxThreeLines)
+    // With a keyboard open and large text, three lines could fill the rest of the screen.
+    const oneLine = lineHeight + paddingTop + paddingBottom + borderTop + borderBottom
+    const visibleHeight = window.visualViewport?.height ?? window.innerHeight
+    const maxHeight = Math.min(maxThreeLines, Math.max(oneLine, visibleHeight * 0.3))
+    const nextHeight = Math.min(el.scrollHeight, maxHeight)
     if (nextHeight > 0) {
       el.style.height = `${nextHeight}px`
     }
-    el.style.overflowY = el.scrollHeight > maxThreeLines ? 'auto' : 'hidden'
-  }, [followUpText, compactActionBarMode, callLoaded])
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden'
+  }, [followUpText, compactActionBarMode, callLoaded, keyboardOffset])
 
   // Keep the sticky bottom bar above a phone's on-screen keyboard via visualViewport.
   useEffect(() => {
@@ -553,8 +557,10 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
       const vh = window.visualViewport?.height ?? window.innerHeight
       if (!vh) return
 
+      // Never move the box while somebody is typing in it: an open keyboard leaves little height.
+      const isTyping = document.activeElement === followUpTextareaRef.current
       const composerEl = composerSectionRef.current
-      if (composerEl) {
+      if (composerEl && !isTyping) {
         const composerHeight = composerEl.getBoundingClientRect().height
         if (composerHeight > 0) {
           const rootFontPx =
