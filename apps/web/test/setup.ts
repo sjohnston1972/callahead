@@ -1,9 +1,12 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, vi } from 'vitest'
 import { setCsrfToken } from '../src/api'
 import { resetMockState } from '../src/mocks/handlers'
 import { server } from '../src/mocks/server'
+
+// The default of 1 second is too short when every package is tested at the same time.
+configure({ asyncUtilTimeout: 5_000 })
 
 const openEventSources = new Set<FetchEventSource>()
 
