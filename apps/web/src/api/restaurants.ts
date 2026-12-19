@@ -21,6 +21,7 @@ export async function searchRestaurants(
     body: validated,
     schema: SearchResponseSchema,
     signal,
+    retryOnceOnStaleSession: true,
   })
 }
 

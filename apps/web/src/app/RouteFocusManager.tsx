@@ -3,8 +3,9 @@ import { useLocation } from 'react-router'
 
 /**
  * Moves keyboard focus to the new page's <h1> on client-side route transitions.
- * Keeps observing briefly so lazy-loaded routes and loading-to-loaded transitions
- * cannot drop focus back to document.body if the heading element is replaced.
+ * Scrolls new task routes to the top so the focused heading is always visible,
+ * preserves Explore's scroll restoration, and coordinates with route loading
+ * completion via `data-route-loading="true"` rather than a fixed timeout.
  */
 export function RouteFocusManager() {
   const { pathname } = useLocation()
@@ -17,50 +18,90 @@ export function RouteFocusManager() {
     }
     hasNavigatedRef.current = true
 
+    const isExploreRoute = pathname === '/'
+    if (!isExploreRoute) {
+      window.scrollTo(0, 0)
+    }
+
     const main = document.getElementById('main-content')
     if (!main) return
 
     let focusedHeading: HTMLHeadingElement | null = null
+    let userMovedFocus = false
+    let observer: MutationObserver | null = null
+
+    const stopObserving = (): void => {
+      observer?.disconnect()
+      observer = null
+      document.removeEventListener('pointerdown', handleUserInteraction, true)
+      document.removeEventListener('focusin', handleFocusIn, true)
+    }
+
+    const handleUserInteraction = (): void => {
+      userMovedFocus = true
+      stopObserving()
+    }
+
+    const handleFocusIn = (event: FocusEvent): void => {
+      const target = event.target
+      if (
+        focusedHeading !== null &&
+        target instanceof HTMLElement &&
+        target !== focusedHeading &&
+        target !== document.body &&
+        target !== document.documentElement
+      ) {
+        userMovedFocus = true
+        stopObserving()
+      }
+    }
 
     const focusHeading = (): void => {
+      if (userMovedFocus) return
       const heading = main.querySelector<HTMLHeadingElement>('h1')
       if (!heading) return
-      if (heading === focusedHeading && document.activeElement === heading) return
 
-      // Only reclaim focus if no user-focused element inside the page currently has it.
-      const active = document.activeElement
-      const userMovedFocus =
-        focusedHeading !== null &&
-        active instanceof HTMLElement &&
-        active !== document.body &&
-        active !== document.documentElement &&
-        active !== focusedHeading
-
-      if (userMovedFocus) return
+      const isLoadingHeading = heading.getAttribute('data-route-loading') === 'true'
+      if (heading === focusedHeading && document.activeElement === heading) {
+        if (!isLoadingHeading) {
+          stopObserving()
+        }
+        return
+      }
 
       if (!heading.hasAttribute('tabindex')) {
         heading.setAttribute('tabindex', '-1')
       }
+
+      if (!isExploreRoute) {
+        window.scrollTo(0, 0)
+      }
       heading.focus({ preventScroll: true })
       focusedHeading = heading
+
+      if (!isLoadingHeading) {
+        stopObserving()
+      }
     }
 
-    focusHeading()
+    document.addEventListener('pointerdown', handleUserInteraction, true)
+    document.addEventListener('focusin', handleFocusIn, true)
 
-    const observer = new MutationObserver(() => {
+    observer = new MutationObserver(() => {
       focusHeading()
     })
 
-    observer.observe(main, { childList: true, subtree: true })
+    observer.observe(main, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-route-loading'],
+    })
 
-    // Stop observing once initial async loading for the route has settled.
-    const stopTimer = window.setTimeout(() => {
-      observer.disconnect()
-    }, 3000)
+    focusHeading()
 
     return () => {
-      window.clearTimeout(stopTimer)
-      observer.disconnect()
+      stopObserving()
     }
   }, [pathname])
 

@@ -173,6 +173,19 @@
     border: 2px solid Highlight !important;
   }
 
+  .ca-checkbox-box {
+    border: 2px solid ButtonText !important;
+    background-color: Canvas !important;
+    color: CanvasText !important;
+  }
+
+  .ca-checkbox-box-checked {
+    border-color: Highlight !important;
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    forced-color-adjust: none;
+  }
+
   :focus-visible,
   h1[tabindex="-1"]:focus {
     outline: 3px solid Highlight !important;

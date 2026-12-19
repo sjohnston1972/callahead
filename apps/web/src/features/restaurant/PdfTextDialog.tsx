@@ -28,7 +28,12 @@ export function PdfTextDialog({ open, pdfTexts, onClose }: PdfTextDialogProps) {
                 <h3 className="m-0 text-base font-bold text-ink">
                   {t('restaurant.pdfPageHeading', { page: page.page })}
                 </h3>
-                <p className="mt-2 mb-0 whitespace-pre-line text-base text-ink">{page.text}</p>
+                <p
+                  lang={pdf.lang}
+                  className="mt-2 mb-0 whitespace-pre-line text-base text-ink"
+                >
+                  {page.text}
+                </p>
               </div>
             ))}
           </section>

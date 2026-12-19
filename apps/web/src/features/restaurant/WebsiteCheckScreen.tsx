@@ -1,9 +1,27 @@
-import { TOPICS, type BranchDetail } from '@callahead/contract'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import {
+  TOPICS,
+  type BranchDetail,
+  type SearchResponse,
+  type WebsiteStatus,
+} from '@callahead/contract'
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+} from '@tanstack/react-query'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
-import { ApiError, getRestaurant, queryKeys, startWebsiteCheck } from '../../api'
+import {
+  ApiError,
+  getRestaurant,
+  queryKeys,
+  startWebsiteCheck,
+  useSessionQuery,
+} from '../../api'
+import { useExploreState } from '../../app/ExploreStateContext'
 import { useSavedBranches } from '../../app/SavedBranchesContext'
 import { formatLocalDate, formatLocalDateTime, isOlderThan90Days } from '../../lib/format'
 import {
@@ -24,20 +42,61 @@ import {
 import {
   getStillUnansweredTopics,
   groupStaffEvidence,
+  needsAutomaticWebsiteCheck,
   nextCheckPollDelayMs,
+  WEBSITE_CHECK_POLL_TIMEOUT_MS,
 } from './evidenceHelpers'
 import { PdfTextDialog } from './PdfTextDialog'
+
+function syncSearchCacheWebsiteStatus(
+  queryClient: QueryClient,
+  branchId: string,
+  status: WebsiteStatus,
+): void {
+  queryClient.setQueriesData<InfiniteData<SearchResponse>>(
+    { queryKey: ['restaurants', 'search'] },
+    (existing) => {
+      if (!existing) return existing
+      let changed = false
+      const pages = existing.pages.map((page) => {
+        let pageChanged = false
+        const nextResults = page.results.map((card) => {
+          if (card.id !== branchId || card.websiteStatus === status) return card
+          pageChanged = true
+          changed = true
+          return { ...card, websiteStatus: status }
+        })
+        return pageChanged ? { ...page, results: nextResults } : page
+      })
+      return changed ? { ...existing, pages } : existing
+    },
+  )
+}
+
+interface ActionErrorState {
+  message: string
+  requiresSignIn: boolean
+}
 
 export function WebsiteCheckScreen() {
   const { id = '' } = useParams()
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const { isSaved, toggleSaved } = useSavedBranches()
+  const { state: exploreState } = useExploreState()
 
   const [pdfDialogOpen, setPdfDialogOpen] = useState(false)
   const [reportErrorNoticeOpen, setReportErrorNoticeOpen] = useState(false)
-  const [checkStartError, setCheckStartError] = useState<string | null>(null)
+  const [checkStartError, setCheckStartError] = useState<ActionErrorState | null>(null)
+  const [pollTimedOut, setPollTimedOut] = useState(false)
+  const [completedAnnouncement, setCompletedAnnouncement] = useState<string | null>(null)
+
   const pollAttemptRef = useRef(0)
+  const pollStartedAtRef = useRef<number | null>(null)
+  const autoCheckedBranchIdRef = useRef<string | null>(null)
+  const previousStatusRef = useRef<{ branchId: string; status: WebsiteStatus } | null>(null)
+
+  const sessionQuery = useSessionQuery()
 
   const branchQueryKey = queryKeys.restaurantDetail(i18n.language, id)
   const branchQuery = useQuery({
@@ -50,9 +109,13 @@ export function WebsiteCheckScreen() {
     mutationFn: () => startWebsiteCheck(id),
     onMutate: () => {
       setCheckStartError(null)
+      setPollTimedOut(false)
+      setCompletedAnnouncement(null)
     },
     onSuccess: (result) => {
       pollAttemptRef.current = 0
+      pollStartedAtRef.current = result.status === 'checking' ? Date.now() : null
+      setPollTimedOut(false)
       queryClient.setQueryData<BranchDetail>(branchQueryKey, (current) => {
         if (!current) return current
         return {
@@ -63,50 +126,223 @@ export function WebsiteCheckScreen() {
           },
         }
       })
+      syncSearchCacheWebsiteStatus(queryClient, id, result.status)
     },
-    onError: () => {
-      setCheckStartError(t('restaurant.checkFailedStart'))
+    onError: (error) => {
+      if (error instanceof ApiError) {
+        if (error.status === 401 || error.code === 'sign_in_required') {
+          setCheckStartError({ message: t('errors.signInRequired'), requiresSignIn: true })
+          return
+        }
+        if (error.status === 403 || error.code === 'not_allowed') {
+          setCheckStartError({
+            message: error.sessionRefreshed
+              ? t('errors.sessionRefreshedRetry')
+              : t('errors.forbidden'),
+            requiresSignIn: false,
+          })
+          return
+        }
+        if (error.code === 'rate_limited' && error.retryAfterSeconds) {
+          setCheckStartError({
+            message: t('restaurant.checkRateLimited', { seconds: error.retryAfterSeconds }),
+            requiresSignIn: false,
+          })
+          return
+        }
+      }
+      setCheckStartError({ message: t('restaurant.checkFailedStart'), requiresSignIn: false })
     },
   })
 
   const branch = branchQuery.data
   const websiteStatus = branch?.website.status
   const refetchBranch = branchQuery.refetch
+  const mutateStartCheck = startCheckMutation.mutate
+  const isStartingCheck = startCheckMutation.isPending
 
-  // Poll with increasing backoff while the website check is running.
+  // Sync Explore cached cards whenever this branch's website status is loaded or changes.
+  useEffect(() => {
+    if (!branch) return
+    syncSearchCacheWebsiteStatus(queryClient, branch.id, branch.website.status)
+  }, [branch, queryClient])
+
+  // Track completion transition so the persistent live region reliably announces outcomes.
+  useEffect(() => {
+    if (!branch) return
+    const prev = previousStatusRef.current
+    if (
+      prev &&
+      prev.branchId === branch.id &&
+      prev.status === 'checking' &&
+      branch.website.status !== 'checking'
+    ) {
+      setCompletedAnnouncement(
+        t('restaurant.checkCompletedAnnouncement', {
+          status: t(`websiteStatus.${branch.website.status}`),
+        }),
+      )
+    } else if (branch.website.status === 'checking') {
+      setCompletedAnnouncement(null)
+    }
+    previousStatusRef.current = { branchId: branch.id, status: branch.website.status }
+  }, [branch, t])
+
+  // SPEC section 8: automatically start a website check once per visit when no check
+  // occurred in the last 30 days, only after the session is ready, and never for no_website.
+  useEffect(() => {
+    if (
+      !sessionQuery.isSuccess ||
+      !branch ||
+      branch.id !== id ||
+      autoCheckedBranchIdRef.current === branch.id ||
+      isStartingCheck
+    ) {
+      return
+    }
+    if (needsAutomaticWebsiteCheck(branch.website, branch.websiteUrl)) {
+      autoCheckedBranchIdRef.current = branch.id
+      mutateStartCheck()
+    }
+  }, [branch, id, isStartingCheck, mutateStartCheck, sessionQuery.isSuccess])
+
+  // Poll with increasing backoff while checking, stopping cleanly after 45 seconds.
   useEffect(() => {
     if (websiteStatus !== 'checking') {
       pollAttemptRef.current = 0
+      pollStartedAtRef.current = null
+      setPollTimedOut(false)
       return
     }
 
-    const delayMs = nextCheckPollDelayMs(pollAttemptRef.current)
-    const timer = window.setTimeout(() => {
-      pollAttemptRef.current += 1
-      void refetchBranch()
-    }, delayMs)
+    if (pollTimedOut || branchQuery.isError) {
+      return
+    }
 
-    return () => window.clearTimeout(timer)
-  }, [websiteStatus, branchQuery.dataUpdatedAt, refetchBranch])
+    if (pollStartedAtRef.current === null) {
+      pollStartedAtRef.current = Date.now()
+    }
+
+    const elapsed = Date.now() - pollStartedAtRef.current
+    const remaining = WEBSITE_CHECK_POLL_TIMEOUT_MS - elapsed
+    if (remaining <= 0) {
+      setPollTimedOut(true)
+      return
+    }
+
+    const deadlineTimer = window.setTimeout(() => {
+      setPollTimedOut(true)
+    }, remaining)
+
+    let pollTimer: number | undefined
+    if (!branchQuery.isFetching) {
+      const delayMs = nextCheckPollDelayMs(pollAttemptRef.current)
+      if (delayMs < remaining) {
+        pollTimer = window.setTimeout(() => {
+          pollAttemptRef.current += 1
+          void refetchBranch()
+        }, delayMs)
+      }
+    }
+
+    return () => {
+      window.clearTimeout(deadlineTimer)
+      if (pollTimer !== undefined) {
+        window.clearTimeout(pollTimer)
+      }
+    }
+  }, [
+    websiteStatus,
+    pollTimedOut,
+    branchQuery.isError,
+    branchQuery.isFetching,
+    branchQuery.dataUpdatedAt,
+    refetchBranch,
+  ])
+
+  const handleClosePdfDialog = useCallback(() => setPdfDialogOpen(false), [])
+
+  function getBranchErrorDetails(error: unknown): ActionErrorState {
+    if (error instanceof ApiError) {
+      if (error.status === 401 || error.code === 'sign_in_required') {
+        return { message: t('errors.signInRequired'), requiresSignIn: true }
+      }
+      if (error.status === 403 || error.code === 'not_allowed') {
+        return { message: t('errors.forbidden'), requiresSignIn: false }
+      }
+      if (error.message) {
+        return { message: error.message, requiresSignIn: false }
+      }
+    }
+    return { message: t('restaurant.errorTitle'), requiresSignIn: false }
+  }
+
+  const isCheckingActive =
+    isStartingCheck || (websiteStatus === 'checking' && !pollTimedOut && !branchQuery.isError)
+
+  function handleCheckButtonClick() {
+    if (isCheckingActive) return
+    if (!sessionQuery.isSuccess) {
+      void sessionQuery.refetch().then((refreshed) => {
+        if (refreshed.isSuccess) {
+          mutateStartCheck()
+        } else {
+          setCheckStartError({ message: t('errors.sessionInitFailed'), requiresSignIn: false })
+        }
+      })
+      return
+    }
+    mutateStartCheck()
+  }
+
+  // Persistent polite status message kept mounted across loading, checking, completion and errors.
+  let liveStatusMessage = ''
+  if (branchQuery.isPending) {
+    liveStatusMessage = t('restaurant.loading')
+  } else if (branchQuery.isError && branch) {
+    liveStatusMessage = t('restaurant.refreshFailedBody')
+  } else if (pollTimedOut && websiteStatus === 'checking') {
+    liveStatusMessage = t('restaurant.checkTimedOut')
+  } else if (isStartingCheck) {
+    liveStatusMessage = t('restaurant.startingCheck')
+  } else if (websiteStatus === 'checking') {
+    liveStatusMessage = t('restaurant.checkingHint')
+  } else if (completedAnnouncement) {
+    liveStatusMessage = completedAnnouncement
+  }
+
+  const persistentLiveRegion = (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      data-testid="website-check-live-status"
+      className="sr-only"
+    >
+      {liveStatusMessage}
+    </div>
+  )
 
   if (branchQuery.isPending) {
     return (
       <div className="mx-auto max-w-[680px] px-5 pt-5">
-        <h1 tabIndex={-1} className="m-0">
+        {persistentLiveRegion}
+        <h1 tabIndex={-1} data-route-loading="true" className="m-0">
           {t('restaurant.heading')}
         </h1>
-        <p role="status" aria-live="polite" className="mt-4 text-base text-ink-secondary">
-          {t('restaurant.loading')}
-        </p>
+        <p className="mt-4 text-base text-ink-secondary">{t('restaurant.loading')}</p>
       </div>
     )
   }
 
-  if (branchQuery.isError) {
+  // Full-page error ONLY when there is no cached branch data available.
+  if (branchQuery.isError && !branch) {
     const isNotFound = branchQuery.error instanceof ApiError && branchQuery.error.status === 404
+    const errorDetails = getBranchErrorDetails(branchQuery.error)
 
     return (
       <div className="mx-auto max-w-[680px] px-5 pt-5">
+        {persistentLiveRegion}
         <h1 tabIndex={-1} className="m-0">
           {isNotFound ? t('restaurant.notFoundTitle') : t('restaurant.heading')}
         </h1>
@@ -124,7 +360,14 @@ export function WebsiteCheckScreen() {
           ) : (
             <ErrorNotice
               title={t('restaurant.errorTitle')}
-              message={branchQuery.error.message}
+              message={errorDetails.message}
+              action={
+                errorDetails.requiresSignIn ? (
+                  <LinkButton to="/sign-in" variant="primary">
+                    {t('common.signIn')}
+                  </LinkButton>
+                ) : undefined
+              }
               onRetry={() => {
                 void branchQuery.refetch()
               }}
@@ -139,8 +382,12 @@ export function WebsiteCheckScreen() {
 
   const saved = isSaved(branch.id)
   const { conflicts, regularReports } = groupStaffEvidence(branch.reports)
-  const unansweredTopics = getStillUnansweredTopics(branch)
+  const unansweredTopics = getStillUnansweredTopics(branch, exploreState.topics)
   const hasPdfText = branch.website.pdfTexts.length > 0
+  const hasBackgroundRefreshError = branchQuery.isError
+  const backgroundErrorDetails = hasBackgroundRefreshError
+    ? getBranchErrorDetails(branchQuery.error)
+    : null
 
   function renderGoogleValue(value: boolean | null): string {
     if (value === true) return t('restaurant.googleYes')
@@ -154,7 +401,9 @@ export function WebsiteCheckScreen() {
       case 'not_checked':
         return t('restaurant.evidenceWebsiteNotChecked')
       case 'checking':
-        return t('restaurant.evidenceWebsiteChecking')
+        return pollTimedOut
+          ? t('restaurant.checkTimedOut')
+          : t('restaurant.evidenceWebsiteChecking')
       case 'no_website':
         return t('restaurant.evidenceWebsiteNoSite')
       case 'could_not_check':
@@ -165,8 +414,20 @@ export function WebsiteCheckScreen() {
     }
   }
 
+  function getCheckButtonLabel(): string {
+    if (isStartingCheck) return t('restaurant.startingCheck')
+    if (branch?.website.status === 'checking' && !pollTimedOut && !hasBackgroundRefreshError) {
+      return t('restaurant.checkingButton')
+    }
+    if (pollTimedOut) return t('restaurant.checkAgainShort')
+    if (branch?.website.status === 'not_checked') return t('restaurant.checkWebsite')
+    return t('restaurant.checkAgain')
+  }
+
   return (
     <div className="mx-auto max-w-[680px] px-5 pt-5 pb-6 md:pb-12">
+      {persistentLiveRegion}
+
       {/* Hero image with reserved 16:9 space */}
       <div className="mb-5">
         <RestaurantPhoto name={branch.name} photo={branch.photo} eager roundedTop={false} />
@@ -205,7 +466,16 @@ export function WebsiteCheckScreen() {
         className="ca-card mt-4 space-y-3 rounded-2xl border border-border-subtle bg-surface p-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <WebsiteStatusBadge status={branch.website.status} />
+          <div className="flex flex-wrap items-center gap-2">
+            <WebsiteStatusBadge status={branch.website.status} />
+            {hasBackgroundRefreshError ? (
+              <StatusBadge
+                label={t('restaurant.previouslyRetrievedBadge')}
+                tone="warning"
+                icon="alert"
+              />
+            ) : null}
+          </div>
           {branch.website.checkedAt ? (
             <span className="text-sm text-ink-secondary">
               {t('restaurant.lastChecked', {
@@ -232,34 +502,61 @@ export function WebsiteCheckScreen() {
           </div>
         </dl>
 
-        {branch.website.status === 'checking' ? (
-          <p
-            role="status"
-            aria-live="polite"
-            className="m-0 rounded-xl bg-selected px-3.5 py-2.5 text-sm font-semibold text-selected-text"
-          >
+        {branch.website.status === 'checking' && !pollTimedOut && !hasBackgroundRefreshError ? (
+          <p className="m-0 rounded-xl bg-selected px-3.5 py-2.5 text-sm font-semibold text-selected-text">
             {t('restaurant.checkingHint')}
           </p>
         ) : null}
 
-        {checkStartError ? (
-          <p role="alert" className="m-0 text-sm font-semibold text-destructive">
-            {checkStartError}
+        {branch.website.status === 'checking' && pollTimedOut ? (
+          <p className="m-0 rounded-xl border border-unknown-text/30 bg-unknown px-3.5 py-2.5 text-sm font-semibold text-unknown-text">
+            {t('restaurant.checkTimedOut')}
           </p>
         ) : null}
 
+        {hasBackgroundRefreshError && backgroundErrorDetails ? (
+          <ErrorNotice
+            title={t('restaurant.refreshFailedTitle')}
+            message={
+              backgroundErrorDetails.requiresSignIn
+                ? backgroundErrorDetails.message
+                : t('restaurant.refreshFailedBody')
+            }
+            action={
+              backgroundErrorDetails.requiresSignIn ? (
+                <LinkButton to="/sign-in" variant="primary">
+                  {t('common.signIn')}
+                </LinkButton>
+              ) : undefined
+            }
+            onRetry={() => {
+              void branchQuery.refetch()
+            }}
+          />
+        ) : null}
+
+        {checkStartError ? (
+          <div role="alert" className="space-y-2 rounded-xl border border-destructive/40 bg-canvas p-3">
+            <p className="m-0 text-sm font-semibold text-destructive">{checkStartError.message}</p>
+            {checkStartError.requiresSignIn ? (
+              <div>
+                <LinkButton to="/sign-in" variant="primary">
+                  {t('common.signIn')}
+                </LinkButton>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="flex flex-wrap items-center gap-3 pt-1">
-          {branch.websiteUrl && branch.website.status !== 'checking' ? (
+          {/* Keep the check button mounted during checking so keyboard focus stays on a stable control */}
+          {branch.websiteUrl ? (
             <Button
               variant="secondary"
-              disabled={startCheckMutation.isPending}
-              onClick={() => startCheckMutation.mutate()}
+              aria-disabled={isCheckingActive || undefined}
+              onClick={handleCheckButtonClick}
             >
-              {startCheckMutation.isPending
-                ? t('restaurant.startingCheck')
-                : branch.website.status === 'not_checked'
-                  ? t('restaurant.checkWebsite')
-                  : t('restaurant.checkAgain')}
+              {getCheckButtonLabel()}
             </Button>
           ) : null}
 
@@ -300,6 +597,7 @@ export function WebsiteCheckScreen() {
                   topicLabel={TOPICS[claim.topic].label}
                   text={claim.text}
                   snippet={claim.snippet}
+                  snippetLang={claim.snippetLang}
                   source={
                     <SourceLink
                       href={claim.sourceUrl}
@@ -333,69 +631,73 @@ export function WebsiteCheckScreen() {
 
         <div className="mt-3 space-y-4">
           {/* Conflicting answers shown side by side under "Reports differ" */}
-          {conflicts.map((conflict) => (
-            <div
-              key={conflict.topic}
-              className="ca-card rounded-2xl border-2 border-unknown-text/45 bg-surface p-4"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <AlertIcon size={20} className="shrink-0 text-unknown-text" />
-                <h3 className="m-0 text-lg font-bold text-ink">
-                  {t('restaurant.reportsDifferHeading')}: {TOPICS[conflict.topic].label}
-                </h3>
-              </div>
-              <p className="mt-1.5 mb-3 text-sm text-ink-secondary">
-                {t('restaurant.reportsDifferDescription')}
-              </p>
+          {conflicts.map((conflict) => {
+            const conflictHeadingId = `conflict-${conflict.topic}-heading`
+            return (
+              <section
+                key={conflict.topic}
+                aria-labelledby={conflictHeadingId}
+                className="ca-card rounded-2xl border-2 border-unknown-text/45 bg-surface p-4"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <AlertIcon size={20} className="shrink-0 text-unknown-text" />
+                  <h3 id={conflictHeadingId} className="m-0 text-lg font-bold text-ink">
+                    {t('restaurant.reportsDifferHeading')}: {TOPICS[conflict.topic].label}
+                  </h3>
+                </div>
+                <p className="mt-1.5 mb-3 text-sm text-ink-secondary">
+                  {t('restaurant.reportsDifferDescription')}
+                </p>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {conflict.entries.map((entry) => {
-                  const outOfDate = isOlderThan90Days(entry.observedAt)
-                  return (
-                    <div
-                      key={`${entry.reportId}-${conflict.topic}`}
-                      className="rounded-xl border border-border-subtle bg-canvas p-3.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-sm font-bold text-ink-secondary">
-                          {t('restaurant.reportDateLabel', {
-                            date: formatLocalDate(entry.observedAt, branch.timeZone),
-                          })}
-                        </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {entry.finding.status === 'unsure' ? (
-                            <StatusBadge
-                              label={t('restaurant.staffUnsure')}
-                              tone="unknown"
-                              icon="info"
-                            />
-                          ) : null}
-                          {outOfDate ? (
-                            <StatusBadge
-                              label={t('warnings.outOfDate')}
-                              tone="warning"
-                              icon="alert"
-                            />
-                          ) : null}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {conflict.entries.map((entry) => {
+                    const outOfDate = isOlderThan90Days(entry.observedAt)
+                    const dateLabel = t('restaurant.reportDateLabel', {
+                      date: formatLocalDate(entry.observedAt, branch.timeZone),
+                    })
+                    return (
+                      <article
+                        key={`${entry.reportId}-${conflict.topic}`}
+                        aria-label={dateLabel}
+                        className="rounded-xl border border-border-subtle bg-canvas p-3.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-bold text-ink-secondary">{dateLabel}</span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {entry.finding.status === 'unsure' ? (
+                              <StatusBadge
+                                label={t('restaurant.staffUnsure')}
+                                tone="unknown"
+                                icon="info"
+                              />
+                            ) : null}
+                            {outOfDate ? (
+                              <StatusBadge
+                                label={t('warnings.outOfDate')}
+                                tone="warning"
+                                icon="alert"
+                              />
+                            ) : null}
+                          </div>
                         </div>
-                      </div>
-                      <p className="mt-2 mb-0 text-base text-ink">{entry.finding.text}</p>
-                      {entry.finding.caveats.length > 0 ? (
-                        <ul
-                          aria-label={t('restaurant.caveatsLabel')}
-                          className="mt-2 mb-0 list-disc space-y-1 pl-5 text-sm text-ink-secondary"
-                        >
-                          {entry.finding.caveats.map((caveat, index) => (
-                            <li key={`${index}-${caveat}`}>{caveat}</li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          ))}
+                        <p className="mt-2 mb-0 text-base text-ink">{entry.finding.text}</p>
+                        {entry.finding.caveats.length > 0 ? (
+                          <ul
+                            aria-label={t('restaurant.caveatsLabel')}
+                            className="mt-2 mb-0 list-disc space-y-1 pl-5 text-sm text-ink-secondary"
+                          >
+                            {entry.finding.caveats.map((caveat, index) => (
+                              <li key={`${index}-${caveat}`}>{caveat}</li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </article>
+                    )
+                  })}
+                </div>
+              </section>
+            )
+          })}
 
           {/* Non-conflicting dated staff reports */}
           {regularReports.map(({ report, findings }) => {
@@ -556,9 +858,16 @@ export function WebsiteCheckScreen() {
             <p className="mt-0 mb-3 text-sm text-ink-secondary">
               {t('restaurant.stillUnansweredDescription')}
             </p>
-            <ul className="m-0 list-disc space-y-1.5 pl-5 text-base font-medium text-ink">
-              {unansweredTopics.map((topic) => (
-                <li key={topic}>{TOPICS[topic].label}</li>
+            <ul className="m-0 list-disc space-y-2 pl-5 text-base font-medium text-ink">
+              {unansweredTopics.map((item) => (
+                <li key={item.topic}>
+                  <span>{TOPICS[item.topic].label}</span>
+                  {item.mentionedOnWebsite ? (
+                    <span className="ml-2 block text-sm font-normal text-ink-secondary sm:inline">
+                      {t('restaurant.mentionedOnWebsiteNotConfirmed')}
+                    </span>
+                  ) : null}
+                </li>
               ))}
             </ul>
           </div>
@@ -578,7 +887,7 @@ export function WebsiteCheckScreen() {
       <PdfTextDialog
         open={pdfDialogOpen}
         pdfTexts={branch.website.pdfTexts}
-        onClose={() => setPdfDialogOpen(false)}
+        onClose={handleClosePdfDialog}
       />
     </div>
   )

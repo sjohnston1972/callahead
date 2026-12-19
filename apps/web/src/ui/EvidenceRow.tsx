@@ -6,6 +6,7 @@ export interface EvidenceRowProps {
   text: string
   caveats?: readonly string[]
   snippet?: string
+  snippetLang?: string
   badges?: ReactNode
   source?: ReactNode
   meta?: string
@@ -20,6 +21,7 @@ export function EvidenceRow({
   text,
   caveats = [],
   snippet,
+  snippetLang,
   badges,
   source,
   meta,
@@ -52,7 +54,7 @@ export function EvidenceRow({
       {snippet ? (
         <blockquote className="m-0 rounded-lg border-l-4 border-action/40 bg-surface-subtle px-3 py-2 text-sm text-ink-secondary">
           <span className="sr-only">{t('restaurant.snippetLabel')}: </span>
-          <span>&ldquo;{snippet}&rdquo;</span>
+          <span lang={snippetLang}>&ldquo;{snippet}&rdquo;</span>
         </blockquote>
       ) : null}
 

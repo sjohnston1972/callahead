@@ -31,7 +31,7 @@ export function AppShell() {
     }`
 
   const mobileTabClass = ({ isActive }: { isActive: boolean }) =>
-    `flex min-h-12 flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1.5 text-xs font-bold no-underline transition-colors ${
+    `flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1.5 text-center text-xs font-bold leading-tight no-underline transition-colors ${
       isActive
         ? 'ca-selected bg-selected text-selected-text'
         : 'text-ink hover:bg-surface-subtle'
@@ -55,8 +55,8 @@ export function AppShell() {
           </div>
         ) : null}
 
-        <div className="mx-auto flex min-h-16 max-w-[1200px] items-center justify-between gap-2 px-4 py-2 sm:px-5">
-          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+        <div className="mx-auto flex min-h-16 max-w-[1200px] flex-wrap items-center justify-between gap-x-2 gap-y-1 px-4 py-2 sm:px-5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
             {!isTopLevel ? (
               <Link
                 to="/"
@@ -69,15 +69,18 @@ export function AppShell() {
 
             <Link
               to="/"
-              className="inline-flex min-h-12 items-center gap-2 rounded-xl px-1 text-xl font-bold tracking-tight text-ink no-underline"
+              className="inline-flex min-h-12 min-w-0 max-w-full items-center gap-2 rounded-xl px-1 text-xl font-bold leading-tight tracking-tight text-ink no-underline"
             >
               <HandsetMark size={24} className="shrink-0 text-action" />
-              <span>{t('brand.name')}</span>
+              <span className="min-w-0">{t('brand.name')}</span>
             </Link>
           </div>
 
           {/* Desktop navigation replaces bottom nav from 768px */}
-          <nav aria-label={t('nav.primaryLabel')} className="hidden items-center gap-1 md:flex">
+          <nav
+            aria-label={t('nav.primaryLabel')}
+            className="hidden flex-wrap items-center gap-1 md:flex"
+          >
             <NavLink to="/" end className={navLinkClass}>
               <SearchIcon size={18} />
               <span>{t('nav.explore')}</span>
@@ -100,7 +103,7 @@ export function AppShell() {
           <Link
             to="/preferences"
             aria-label={t('nav.preferences')}
-            className="inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-full text-ink hover:bg-surface-subtle md:hidden"
+            className="ml-auto inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-full text-ink hover:bg-surface-subtle md:hidden"
           >
             <SlidersIcon size={21} />
           </Link>

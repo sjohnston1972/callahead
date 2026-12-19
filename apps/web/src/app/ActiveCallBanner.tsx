@@ -1,16 +1,11 @@
-import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation } from 'react-router'
-import { getSession, queryKeys } from '../api'
+import { useSessionQuery } from '../api'
 
 export function ActiveCallBanner() {
   const { t } = useTranslation()
   const { pathname } = useLocation()
-  const { data: session } = useQuery({
-    queryKey: queryKeys.session(),
-    queryFn: ({ signal }) => getSession(signal),
-    staleTime: 60_000,
-  })
+  const { data: session } = useSessionQuery()
 
   const activeCallId = session?.activeCallId
   if (!activeCallId) return null

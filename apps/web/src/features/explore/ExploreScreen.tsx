@@ -1,8 +1,14 @@
-import { TOPICS, type SearchRequest } from '@callahead/contract'
-import { useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { TOPICS, type BranchCard, type SearchRequest, type Topic } from '@callahead/contract'
+import { useInfiniteQuery } from '@tanstack/react-query'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ApiError, queryKeys, searchRestaurants } from '../../api'
+import {
+  ApiError,
+  getCsrfToken,
+  queryKeys,
+  searchRestaurants,
+  useSessionQuery,
+} from '../../api'
 import { useExploreState } from '../../app/ExploreStateContext'
 import { hasSevereAllergyTopic } from '../../lib/format'
 import {
@@ -12,6 +18,7 @@ import {
   EmptyState,
   ErrorNotice,
   InfoIcon,
+  LinkButton,
   PinIcon,
   SearchIcon,
   SlidersIcon,
@@ -19,6 +26,8 @@ import {
 import { LocationDialog } from './LocationDialog'
 import { RestaurantCard } from './RestaurantCard'
 import { TopicFilterDialog } from './TopicFilterDialog'
+
+const MAX_AUTO_EMPTY_PAGES = 3
 
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value)
@@ -38,6 +47,10 @@ export function ExploreScreen() {
   const [locationDialogOpen, setLocationDialogOpen] = useState(false)
   const [topicsDialogOpen, setTopicsDialogOpen] = useState(false)
 
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const chooseTopicsButtonRef = useRef<HTMLButtonElement>(null)
+  const chipRemoveRefs = useRef<Map<Topic, HTMLButtonElement>>(new Map())
+
   const debouncedQuery = useDebouncedValue(state.query, 300)
 
   const searchRequest: SearchRequest = useMemo(() => {
@@ -56,11 +69,79 @@ export function ExploreScreen() {
     }
   }, [debouncedQuery, state.location, state.topics])
 
-  const searchQuery = useQuery({
+  const searchRequestKey = useMemo(() => JSON.stringify(searchRequest), [searchRequest])
+
+  // Wait for /session to establish CSRF protection before sending protected search POSTs.
+  const sessionQuery = useSessionQuery()
+
+  const searchQuery = useInfiniteQuery({
     queryKey: queryKeys.restaurantsSearch(i18n.language, searchRequest),
-    queryFn: ({ signal }) => searchRestaurants(searchRequest, signal),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      searchRestaurants(
+        pageParam ? { ...searchRequest, cursor: pageParam } : searchRequest,
+        signal,
+      ),
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    enabled: sessionQuery.isSuccess,
     staleTime: 30_000,
   })
+
+  // Track automatic follow-up fetches when a filtered page returns empty with a nextCursor.
+  const [autoEmptyTracker, setAutoEmptyTracker] = useState({
+    key: searchRequestKey,
+    count: 0,
+  })
+  const autoFetchPageCountRef = useRef<{ key: string; fetchedForPageCount: number }>({
+    key: searchRequestKey,
+    fetchedForPageCount: 0,
+  })
+
+  const effectiveAutoEmptyCount =
+    autoEmptyTracker.key === searchRequestKey ? autoEmptyTracker.count : 0
+
+  const pages = searchQuery.data?.pages ?? []
+  const lastPage = pages.length > 0 ? pages[pages.length - 1] : undefined
+  const shouldAutoFetchEmptyPage =
+    sessionQuery.isSuccess &&
+    lastPage !== undefined &&
+    lastPage.results.length === 0 &&
+    Boolean(searchQuery.hasNextPage) &&
+    !searchQuery.isFetchingNextPage &&
+    !searchQuery.isFetchNextPageError &&
+    effectiveAutoEmptyCount < MAX_AUTO_EMPTY_PAGES
+
+  const fetchNextPage = searchQuery.fetchNextPage
+  useEffect(() => {
+    if (autoFetchPageCountRef.current.key !== searchRequestKey) {
+      autoFetchPageCountRef.current = { key: searchRequestKey, fetchedForPageCount: 0 }
+    }
+
+    if (!lastPage) return
+
+    if (lastPage.results.length > 0) {
+      if (effectiveAutoEmptyCount !== 0) {
+        setAutoEmptyTracker({ key: searchRequestKey, count: 0 })
+      }
+      return
+    }
+
+    if (
+      shouldAutoFetchEmptyPage &&
+      autoFetchPageCountRef.current.fetchedForPageCount < pages.length
+    ) {
+      autoFetchPageCountRef.current.fetchedForPageCount = pages.length
+      setAutoEmptyTracker({ key: searchRequestKey, count: effectiveAutoEmptyCount + 1 })
+      void fetchNextPage()
+    }
+  }, [
+    effectiveAutoEmptyCount,
+    fetchNextPage,
+    lastPage,
+    pages.length,
+    searchRequestKey,
+    shouldAutoFetchEmptyPage,
+  ])
 
   // Restore scroll position when returning to Explore from a restaurant page.
   useEffect(() => {
@@ -76,13 +157,29 @@ export function ExploreScreen() {
     }
   }, [scrollYRef])
 
+  const handleCloseLocationDialog = useCallback(() => setLocationDialogOpen(false), [])
+  const handleCloseTopicsDialog = useCallback(() => setTopicsDialogOpen(false), [])
+
   const locationLabel =
     state.location.mode === 'city' ? state.location.city : t('explore.nearMe')
 
   const hasActiveFilters = state.query.trim().length > 0 || state.topics.length > 0
   const showMedicationWarning = hasSevereAllergyTopic(state.topics)
 
-  const results = searchQuery.data?.results ?? []
+  const results = useMemo(() => {
+    const seen = new Set<string>()
+    const merged: BranchCard[] = []
+    for (const page of pages) {
+      for (const card of page.results) {
+        if (!seen.has(card.id)) {
+          seen.add(card.id)
+          merged.push(card)
+        }
+      }
+    }
+    return merged
+  }, [pages])
+
   const isFilteredByTopics = state.topics.length > 0
   const matchedResults = isFilteredByTopics
     ? results.filter((card) => card.filterResult === 'match')
@@ -91,17 +188,107 @@ export function ExploreScreen() {
     ? results.filter((card) => card.filterResult === 'unknown')
     : []
 
-  function renderErrorMessage(): string {
-    if (searchQuery.error instanceof ApiError) {
-      if (searchQuery.error.code === 'rate_limited' && searchQuery.error.retryAfterSeconds) {
-        return t('explore.errorRateLimited', { seconds: searchQuery.error.retryAfterSeconds })
+  const isInitialLoading =
+    sessionQuery.isPending ||
+    (sessionQuery.isSuccess && searchQuery.isPending) ||
+    (results.length === 0 &&
+      Boolean(searchQuery.hasNextPage) &&
+      (searchQuery.isFetchingNextPage || shouldAutoFetchEmptyPage))
+
+  const activeError = sessionQuery.isError
+    ? sessionQuery.error
+    : searchQuery.isError && results.length === 0
+      ? searchQuery.error
+      : null
+
+  function getErrorDetails(error: unknown, isSessionError = false): {
+    message: string
+    requiresSignIn: boolean
+  } {
+    if (error instanceof ApiError) {
+      if (error.status === 401 || error.code === 'sign_in_required') {
+        return { message: t('errors.signInRequired'), requiresSignIn: true }
       }
-      if (searchQuery.error.message) {
-        return searchQuery.error.message
+      if (error.status === 403 || error.code === 'not_allowed') {
+        return { message: t('errors.forbidden'), requiresSignIn: false }
+      }
+      if (error.code === 'rate_limited' && error.retryAfterSeconds) {
+        return {
+          message: t('explore.errorRateLimited', { seconds: error.retryAfterSeconds }),
+          requiresSignIn: false,
+        }
+      }
+      if (error.message) {
+        return { message: error.message, requiresSignIn: false }
       }
     }
-    return t('explore.errorGeneric')
+    return {
+      message: isSessionError ? t('errors.sessionInitFailed') : t('explore.errorGeneric'),
+      requiresSignIn: false,
+    }
   }
+
+  async function handleRetrySearch() {
+    if (sessionQuery.isError || !getCsrfToken()) {
+      const refreshed = await sessionQuery.refetch()
+      if (!refreshed.isSuccess) return
+    }
+    if (searchQuery.isFetchNextPageError) {
+      await searchQuery.fetchNextPage()
+    } else {
+      await searchQuery.refetch()
+    }
+  }
+
+  function handleShowMore() {
+    setAutoEmptyTracker({ key: searchRequestKey, count: 0 })
+    void searchQuery.fetchNextPage()
+  }
+
+  function handleClearSearch() {
+    searchInputRef.current?.focus()
+    setQuery('')
+  }
+
+  function handleRemoveTopic(topic: Topic) {
+    const index = state.topics.indexOf(topic)
+    const nextTopic = state.topics[index + 1] ?? state.topics[index - 1]
+    if (nextTopic) {
+      chipRemoveRefs.current.get(nextTopic)?.focus()
+    } else {
+      chooseTopicsButtonRef.current?.focus()
+    }
+    removeTopic(topic)
+  }
+
+  function handleClearFilters() {
+    if (state.topics.length > 0) {
+      chooseTopicsButtonRef.current?.focus()
+    } else {
+      searchInputRef.current?.focus()
+    }
+    clearFilters()
+  }
+
+  // Persistent polite announcement for loading, counts, empty and pagination outcomes.
+  let liveAnnouncement: string
+  if (isInitialLoading) {
+    liveAnnouncement = t('explore.loadingResults')
+  } else if (searchQuery.isFetchingNextPage) {
+    liveAnnouncement = t('explore.loadingMore')
+  } else if (activeError || searchQuery.isFetchNextPageError) {
+    liveAnnouncement = ''
+  } else if (results.length === 0) {
+    liveAnnouncement = searchQuery.hasNextPage
+      ? t('explore.moreAvailableTitle')
+      : t('explore.emptyAnnouncement')
+  } else {
+    liveAnnouncement = t('explore.resultsCount', { count: results.length })
+  }
+
+  const nextPageErrorDetails = searchQuery.isFetchNextPageError
+    ? getErrorDetails(searchQuery.error, false)
+    : null
 
   return (
     <div className="mx-auto max-w-[1200px] px-5 pt-5">
@@ -133,6 +320,7 @@ export function ExploreScreen() {
             <SearchIcon size={20} />
           </span>
           <input
+            ref={searchInputRef}
             id="restaurant-search"
             type="search"
             value={state.query}
@@ -143,7 +331,7 @@ export function ExploreScreen() {
           {state.query ? (
             <button
               type="button"
-              onClick={() => setQuery('')}
+              onClick={handleClearSearch}
               aria-label={t('explore.clearSearch')}
               className="absolute right-1 inline-flex min-h-12 min-w-12 cursor-pointer items-center justify-center rounded-full text-ink hover:bg-surface-subtle"
             >
@@ -156,7 +344,11 @@ export function ExploreScreen() {
       {/* Topic filter controls and removable chips */}
       <section aria-label={t('explore.topicsHeading')} className="mt-4">
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" onClick={() => setTopicsDialogOpen(true)}>
+          <Button
+            ref={chooseTopicsButtonRef}
+            variant="secondary"
+            onClick={() => setTopicsDialogOpen(true)}
+          >
             <SlidersIcon size={18} />
             <span>{t('explore.editTopics')}</span>
           </Button>
@@ -168,8 +360,15 @@ export function ExploreScreen() {
             >
               <span>{TOPICS[topic].label}</span>
               <button
+                ref={(node) => {
+                  if (node) {
+                    chipRemoveRefs.current.set(topic, node)
+                  } else {
+                    chipRemoveRefs.current.delete(topic)
+                  }
+                }}
                 type="button"
-                onClick={() => removeTopic(topic)}
+                onClick={() => handleRemoveTopic(topic)}
                 aria-label={t('explore.removeTopic', { label: TOPICS[topic].label })}
                 className="inline-flex min-h-12 min-w-12 cursor-pointer items-center justify-center rounded-full text-selected-text hover:bg-selected-text/10"
               >
@@ -179,7 +378,7 @@ export function ExploreScreen() {
           ))}
 
           {hasActiveFilters ? (
-            <Button variant="ghost" onClick={clearFilters}>
+            <Button variant="ghost" onClick={handleClearFilters}>
               {t('explore.clearFilters')}
             </Button>
           ) : null}
@@ -193,10 +392,24 @@ export function ExploreScreen() {
         ) : null}
       </section>
 
+      {/* Persistent polite status region for screen-reader announcements */}
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="explore-live-status"
+        className="sr-only"
+      >
+        {liveAnnouncement}
+      </div>
+
       {/* Results region: strictly distinguishes loading, error with retry, and empty results */}
-      <div className="mt-6" aria-busy={searchQuery.isPending || searchQuery.isFetching}>
-        {searchQuery.isPending ? (
-          <div role="status" aria-live="polite" className="space-y-4">
+      <div
+        className="mt-6"
+        aria-busy={isInitialLoading || searchQuery.isFetching || searchQuery.isFetchingNextPage}
+      >
+        {isInitialLoading ? (
+          <div className="space-y-4">
             <p className="text-base font-medium text-ink-secondary">
               {t('explore.loadingResults')}
             </p>
@@ -217,13 +430,41 @@ export function ExploreScreen() {
               ))}
             </div>
           </div>
-        ) : searchQuery.isError ? (
-          <ErrorNotice
-            title={t('explore.errorTitle')}
-            message={renderErrorMessage()}
-            onRetry={() => {
-              void searchQuery.refetch()
-            }}
+        ) : activeError ? (
+          (() => {
+            const details = getErrorDetails(activeError, sessionQuery.isError)
+            return (
+              <ErrorNotice
+                title={t('explore.errorTitle')}
+                message={details.message}
+                action={
+                  details.requiresSignIn ? (
+                    <LinkButton to="/sign-in" variant="primary">
+                      {t('common.signIn')}
+                    </LinkButton>
+                  ) : undefined
+                }
+                onRetry={() => {
+                  void handleRetrySearch()
+                }}
+              />
+            )
+          })()
+        ) : results.length === 0 && searchQuery.hasNextPage ? (
+          <EmptyState
+            title={t('explore.moreAvailableTitle')}
+            description={t('explore.moreAvailableDescription')}
+            action={
+              <Button
+                variant="secondary"
+                disabled={searchQuery.isFetchingNextPage}
+                onClick={handleShowMore}
+              >
+                {searchQuery.isFetchingNextPage
+                  ? t('explore.loadingMore')
+                  : t('explore.showMore')}
+              </Button>
+            }
           />
         ) : results.length === 0 ? (
           <EmptyState
@@ -236,6 +477,7 @@ export function ExploreScreen() {
                 <Button
                   variant="secondary"
                   onClick={() => {
+                    searchInputRef.current?.focus()
                     clearFilters()
                     setLocation({ mode: 'city', city: 'Lisbon' })
                   }}
@@ -247,7 +489,7 @@ export function ExploreScreen() {
           />
         ) : isFilteredByTopics ? (
           <div className="space-y-8">
-            <p className="m-0 text-sm font-medium text-ink-secondary" role="status" aria-live="polite">
+            <p className="m-0 text-sm font-medium text-ink-secondary">
               {t('explore.resultsCount', { count: results.length })}
             </p>
 
@@ -298,6 +540,37 @@ export function ExploreScreen() {
                 </div>
               </section>
             ) : null}
+
+            {nextPageErrorDetails ? (
+              <ErrorNotice
+                title={t('explore.loadMoreError')}
+                message={nextPageErrorDetails.message}
+                action={
+                  nextPageErrorDetails.requiresSignIn ? (
+                    <LinkButton to="/sign-in" variant="primary">
+                      {t('common.signIn')}
+                    </LinkButton>
+                  ) : undefined
+                }
+                onRetry={() => {
+                  void handleRetrySearch()
+                }}
+              />
+            ) : null}
+
+            {searchQuery.hasNextPage ? (
+              <div className="flex justify-center pt-2">
+                <Button
+                  variant="secondary"
+                  disabled={searchQuery.isFetchingNextPage}
+                  onClick={handleShowMore}
+                >
+                  {searchQuery.isFetchingNextPage
+                    ? t('explore.loadingMore')
+                    : t('explore.showMore')}
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : (
           <section aria-labelledby="explore-results-heading">
@@ -307,7 +580,7 @@ export function ExploreScreen() {
                   ? t('explore.allResultsHeading', { location: state.location.city })
                   : t('explore.allResultsNearHeading')}
               </h2>
-              <span className="text-sm font-medium text-ink-secondary" role="status" aria-live="polite">
+              <span className="text-sm font-medium text-ink-secondary">
                 {t('explore.resultsCount', { count: results.length })}
               </span>
             </div>
@@ -323,6 +596,39 @@ export function ExploreScreen() {
                 />
               ))}
             </div>
+
+            {nextPageErrorDetails ? (
+              <div className="mt-6">
+                <ErrorNotice
+                  title={t('explore.loadMoreError')}
+                  message={nextPageErrorDetails.message}
+                  action={
+                    nextPageErrorDetails.requiresSignIn ? (
+                      <LinkButton to="/sign-in" variant="primary">
+                        {t('common.signIn')}
+                      </LinkButton>
+                    ) : undefined
+                  }
+                  onRetry={() => {
+                    void handleRetrySearch()
+                  }}
+                />
+              </div>
+            ) : null}
+
+            {searchQuery.hasNextPage ? (
+              <div className="mt-6 flex justify-center">
+                <Button
+                  variant="secondary"
+                  disabled={searchQuery.isFetchingNextPage}
+                  onClick={handleShowMore}
+                >
+                  {searchQuery.isFetchingNextPage
+                    ? t('explore.loadingMore')
+                    : t('explore.showMore')}
+                </Button>
+              </div>
+            ) : null}
           </section>
         )}
       </div>
@@ -331,14 +637,14 @@ export function ExploreScreen() {
         open={locationDialogOpen}
         currentLocation={state.location}
         onSelect={setLocation}
-        onClose={() => setLocationDialogOpen(false)}
+        onClose={handleCloseLocationDialog}
       />
 
       <TopicFilterDialog
         open={topicsDialogOpen}
         selectedTopics={state.topics}
         onApply={setTopics}
-        onClose={() => setTopicsDialogOpen(false)}
+        onClose={handleCloseTopicsDialog}
       />
     </div>
   )

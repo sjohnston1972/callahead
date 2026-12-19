@@ -39,6 +39,7 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
   const fiveDaysAgo = isoDaysAgo(5)
   const twelveDaysAgo = isoDaysAgo(12)
   const twentyDaysAgo = isoDaysAgo(20)
+  const thirtyFiveDaysAgo = isoDaysAgo(35)
   const oneHundredTwentyFiveDaysAgo = isoDaysAgo(125)
 
   return [
@@ -48,7 +49,7 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
       detail: {
         id: 'branch-casa-lima',
         name: 'Casa Lima',
-        address: 'Rua de Sao Miguel 18, 1100-544 Lisboa',
+        address: 'Rua de São Miguel 18, 1100-544 Lisboa',
         neighbourhood: 'Alfama',
         cuisine: 'Portuguese',
         photo: {
@@ -73,7 +74,9 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
               text: 'Peanuts are listed in desserts, including the house almond and peanut tart.',
               sourceUrl: 'https://casalima.example.com/allergens.pdf',
               pdfPage: 2,
-              snippet: 'Sobremesas: Tarte de amendoa e amendoim (contem amendoim / peanuts).',
+              snippet:
+                'Sobremesas: Tarte de amêndoa e amendoim (contém amendoim, frutos de casca rija, ovo, leite e trigo).',
+              snippetLang: 'pt-PT',
             },
             {
               id: 'claim-casa-lima-menu',
@@ -81,20 +84,23 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
               text: 'An allergen guide PDF lists the 14 main allergens for starters, mains and desserts.',
               sourceUrl: 'https://casalima.example.com/allergens.pdf',
               pdfPage: 1,
-              snippet: 'Guia de Alergenios: 14 alergenios principais disponivel online e na mesa.',
+              snippet:
+                'Guia de Alergénios: lista dos 14 alergénios principais disponível online e na mesa.',
+              snippetLang: 'pt-PT',
             },
           ],
           pdfTexts: [
             {
               sourceUrl: 'https://casalima.example.com/allergens.pdf',
+              lang: 'pt-PT',
               pages: [
                 {
                   page: 1,
-                  text: 'Casa Lima: Allergen Guide (Guia de Alergenios). Covers the 14 main allergens across starters, grilled fish, meat dishes and desserts. Please tell your server about any severe allergy before ordering.',
+                  text: 'Casa Lima: Guia de Alergénios: lista dos 14 alergénios principais disponível online e na mesa. Inclui entradas, peixe grelhado, pratos de carne e sobremesas. Informe sempre a equipa sobre alergias graves antes de pedir.',
                 },
                 {
                   page: 2,
-                  text: 'Desserts (Sobremesas): Tarte de amendoa e amendoim (contains peanuts, tree nuts, egg, milk, wheat). Arroz doce (contains milk). Fruit plate (no listed allergens; prepared in the same kitchen).',
+                  text: 'Sobremesas: Tarte de amêndoa e amendoim (contém amendoim, frutos de casca rija, ovo, leite e trigo). Arroz doce (contém leite). Prato de fruta (sem alergénios listados; preparado na mesma cozinha).',
                 },
               ],
             },
@@ -209,8 +215,8 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
       detail: {
         id: 'branch-tejo',
         name: 'Marisqueira Tejo',
-        address: 'Cais do Sodre 42, 1200-109 Lisboa',
-        neighbourhood: 'Cais do Sodre',
+        address: 'Cais do Sodré 42, 1200-109 Lisboa',
+        neighbourhood: 'Cais do Sodré',
         cuisine: 'Seafood',
         photo: null,
         websiteUrl: 'https://tejo-seafood.example.com',
@@ -252,7 +258,7 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
                 status: 'answered',
                 value: 'no',
                 text: 'No wheelchair-accessible toilet on site; customer toilets are down a flight of stairs.',
-                caveats: ['Nearest public accessible toilet is inside Cais do Sodre station.'],
+                caveats: ['Nearest public accessible toilet is inside Cais do Sodré station.'],
               },
             ],
           },
@@ -261,7 +267,7 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
       },
     },
 
-    // 4. Bistro Chiado: no_website, staff unsure finding + accessible toilet yes
+    // 4. Bistro Chiado: no_website, staff unsure finding + accessible toilet yes + refusal+unknown on doors_and_steps
     {
       coordinates: { latitude: 38.7107, longitude: -9.1422 },
       detail: {
@@ -315,6 +321,29 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
                 text: 'Ground-floor wheelchair-accessible toilet on a step-free route with grab rails.',
                 caveats: [],
               },
+              {
+                topic: 'doors_and_steps',
+                status: 'unsure',
+                value: 'unknown',
+                text: 'Staff on duty were unsure about the exact width of the inner doorway.',
+                caveats: [],
+              },
+            ],
+          },
+          {
+            id: 'report-chiado-2',
+            branchId: 'branch-chiado',
+            source: 'staff',
+            observedAt: thirtyFiveDaysAgo,
+            publishedAt: thirtyFiveDaysAgo,
+            findings: [
+              {
+                topic: 'doors_and_steps',
+                status: 'answered',
+                value: 'no',
+                text: 'Staff said there is a narrow inner doorway with an internal step to the back room.',
+                caveats: ['Front tables near the entrance avoid the internal step.'],
+              },
             ],
           },
         ],
@@ -322,14 +351,14 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
       },
     },
 
-    // 5. Cantina Principe: not_checked -> triggers 202 check and resolves to guide_found
+    // 5. Cantina Príncipe: not_checked -> triggers 202 check and resolves to guide_found
     {
       coordinates: { latitude: 38.7161, longitude: -9.1489 },
       detail: {
         id: 'branch-principe',
-        name: 'Cantina Principe',
+        name: 'Cantina Príncipe',
         address: 'Rua Dom Pedro V 72, 1250-096 Lisboa',
-        neighbourhood: 'Principe Real',
+        neighbourhood: 'Príncipe Real',
         cuisine: 'Mediterranean',
         photo: {
           ref: 'lisbon-principe',
@@ -366,6 +395,7 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
             text: 'Sesame tahini is used across hummus and roasted vegetable bowls.',
             sourceUrl: 'https://cantinaprincipe.example.com/menu-allergens',
             snippet: 'All mezze plates list sesame and tree nuts on our online allergen table.',
+            snippetLang: 'en-GB',
           },
         ],
         pdfTexts: [],

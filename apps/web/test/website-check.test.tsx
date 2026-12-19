@@ -1,14 +1,23 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { API_BASE, type BranchDetail } from '@callahead/contract'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { delay, http, HttpResponse } from 'msw'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App, createAppQueryClient } from '../src/app/App'
+import { createInitialLisbonBranches } from '../src/mocks/fixtures/lisbon'
+import { expireMockSession } from '../src/mocks/handlers'
+import { server } from '../src/mocks/server'
 
 function renderAt(path: string) {
   return render(<App queryClient={createAppQueryClient()} initialEntries={[path]} />)
 }
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 describe('Website check screen and app routes', () => {
-  it('renders Casa Lima with required warning, PDF source page, PDF text dialog, and evidence groups in order', async () => {
+  it('renders Casa Lima with warning, PDF lang markup, website-only unanswered notes, and evidence groups in order', async () => {
     const user = userEvent.setup()
     renderAt('/restaurants/branch-casa-lima')
 
@@ -34,22 +43,39 @@ describe('Website check screen and app routes', () => {
     expect(communityIdx).toBeGreaterThan(staffIdx)
     expect(googleIdx).toBeGreaterThan(communityIdx)
 
-    // Claim includes PDF page source link.
+    // Claim includes PDF page source link and Portuguese lang markup (Finding 19).
     expect(screen.getByRole('link', { name: /View source \(Page 2\)/i })).toHaveAttribute(
       'href',
       'https://casalima.example.com/allergens.pdf',
     )
+    const ptSnippet = screen.getByText(/Tarte de amêndoa e amendoim/)
+    expect(ptSnippet).toHaveAttribute('lang', 'pt-PT')
+
+    // Website mentions do NOT remove Peanuts or Allergen menu from Still unanswered (Finding 3).
+    const unansweredSection = screen.getByRole('region', { name: 'Still unanswered' })
+    const peanutsItem = within(unansweredSection)
+      .getByText('Peanuts')
+      .closest('li')
+    expect(peanutsItem).not.toBeNull()
+    expect(peanutsItem).toHaveTextContent('Mentioned on the website. Not confirmed by staff.')
+
+    const menuItem = within(unansweredSection)
+      .getByText('Allergen menu')
+      .closest('li')
+    expect(menuItem).not.toBeNull()
+    expect(menuItem).toHaveTextContent('Mentioned on the website. Not confirmed by staff.')
 
     // Required Google listing disclaimer word for word.
     expect(
       screen.getByText('From the Google listing. Not checked by CallAhead.'),
     ).toBeInTheDocument()
 
-    // Read the PDF as text opens accessible dialog with extracted pages.
+    // Read the PDF as text opens accessible dialog with extracted pages and pt-PT lang attribute.
     await user.click(screen.getByRole('button', { name: /Read the PDF as text/i }))
     const dialog = screen.getByRole('dialog', { name: 'Allergen PDF text' })
     expect(within(dialog).getByText('Page 2')).toBeInTheDocument()
-    expect(within(dialog).getByText(/Tarte de amendoa e amendoim/i)).toBeInTheDocument()
+    const pdfParagraph = within(dialog).getByText(/Tarte de amêndoa e amendoim/i)
+    expect(pdfParagraph).toHaveAttribute('lang', 'pt-PT')
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
@@ -64,67 +90,431 @@ describe('Website check screen and app routes', () => {
     )
   })
 
-  it('shows conflicting reports side by side under Reports differ on Taberna Oliveira', async () => {
+  it('scopes conflicting reports side by side with dates and caveats under Reports differ and keeps the topic unanswered', async () => {
     renderAt('/restaurants/branch-oliveira')
 
     expect(await screen.findByText('Taberna Oliveira')).toBeInTheDocument()
     expect(screen.getByText('No guide found')).toBeInTheDocument()
-    expect(
-      screen.getByRole('heading', { name: /Reports differ: Step-free route to a table/i }),
-    ).toBeInTheDocument()
-    expect(screen.getByText(/flat, step-free entrance/i)).toBeInTheDocument()
-    expect(screen.getByText(/4 cm lip/i)).toBeInTheDocument()
+
+    // Scope assertions strictly inside the conflict group and each dated finding (Weak test #5).
+    const conflictRegion = screen.getByRole('region', {
+      name: /Reports differ: Step-free route to a table/i,
+    })
+    const datedEntries = within(conflictRegion).getAllByRole('article')
+    expect(datedEntries).toHaveLength(2)
+
+    expect(datedEntries[0]).toHaveTextContent(/Staff report,/i)
+    expect(datedEntries[0]).toHaveTextContent(/flat, step-free entrance/i)
+    expect(datedEntries[0]).toHaveTextContent(
+      /Outdoor tables have a small kerb from the pavement\./i,
+    )
+
+    expect(datedEntries[1]).toHaveTextContent(/Staff report,/i)
+    expect(datedEntries[1]).toHaveTextContent(/4 cm lip/i)
+    expect(datedEntries[1]).toHaveTextContent(
+      /Ask a server at the entrance to place the portable ramp\./i,
+    )
+
+    // Disputed step-free route remains in Still unanswered, while agreed yes topics do not.
+    const unansweredSection = screen.getByRole('region', { name: 'Still unanswered' })
+    expect(within(unansweredSection).getByText('Step-free route to a table')).toBeInTheDocument()
+    expect(within(unansweredSection).queryByText('Peanuts')).not.toBeInTheDocument()
+    expect(within(unansweredSection).queryByText('Allergen menu')).not.toBeInTheDocument()
   })
 
-  it('shows May be out of date for reports older than 90 days and neutral illustration when no photo', async () => {
+  it('shows May be out of date for >90-day reports, keeps them unanswered, and shows neutral illustration when no photo', async () => {
     renderAt('/restaurants/branch-tejo')
 
     expect(await screen.findByText('Marisqueira Tejo')).toBeInTheDocument()
     expect(screen.getByText("Couldn't check")).toBeInTheDocument()
     expect(screen.getByText('May be out of date')).toBeInTheDocument()
-    expect(screen.getByRole('img', { name: 'Illustration for Marisqueira Tejo' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('img', { name: 'Illustration for Marisqueira Tejo' }),
+    ).toBeInTheDocument()
+
+    const unansweredSection = screen.getByRole('region', { name: 'Still unanswered' })
+    expect(within(unansweredSection).getByText('Step-free route to a table')).toBeInTheDocument()
+    expect(within(unansweredSection).getByText('Accessible toilet')).toBeInTheDocument()
   })
 
-  it('keeps Choose questions available when no website is listed and shows Staff unsure', async () => {
+  it('keeps Choose questions available when no website is listed, shows Staff unsure, and never auto-checks no_website', async () => {
+    let checkCalls = 0
+    server.use(
+      http.post(`${API_BASE}/restaurants/branch-chiado/checks`, () => {
+        checkCalls += 1
+        return HttpResponse.json({ status: 'no_website' }, { status: 202 })
+      }),
+    )
+
     renderAt('/restaurants/branch-chiado')
 
     expect(await screen.findByText('Bistro Chiado')).toBeInTheDocument()
     expect(screen.getAllByText('No website listed').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText('Staff unsure')).toBeInTheDocument()
+    expect(screen.getAllByText('Staff unsure').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByRole('link', { name: /Choose questions/i })).toBeInTheDocument()
+
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(checkCalls).toBe(0)
   })
 
-  it('starts a website check (202) from not_checked and polls until resolved', async () => {
-    const user = userEvent.setup()
+  it('automatically starts a website check once after session is ready for branches with no check in 30 days', async () => {
+    let sessionReady = false
+    let checkCalls = 0
+    let checkCalledBeforeSession = false
+
+    server.use(
+      http.get(`${API_BASE}/session`, async () => {
+        await delay(60)
+        sessionReady = true
+        return HttpResponse.json({
+          user: null,
+          csrfToken: 'auto-check-token',
+          activeCallId: null,
+          languages: {
+            spoken: ['pt-PT', 'es-ES', 'fr-FR', 'en-GB'],
+            reading: ['en-GB', 'pt-PT', 'es-ES', 'fr-FR'],
+          },
+          calling: { allowed: false, reason: 'sign_in_required', quota: null },
+        })
+      }),
+      http.post(`${API_BASE}/restaurants/branch-principe/checks`, ({ request }) => {
+        checkCalls += 1
+        if (!sessionReady) checkCalledBeforeSession = true
+        expect(request.headers.get('X-CSRF-Token')).toBe('auto-check-token')
+        return HttpResponse.json({ status: 'checking' }, { status: 202 })
+      }),
+    )
+
     renderAt('/restaurants/branch-principe')
 
-    expect(await screen.findByText('Cantina Principe')).toBeInTheDocument()
-    expect(screen.getByText('Not checked yet')).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Check website' }))
+    expect(await screen.findByText('Cantina Príncipe')).toBeInTheDocument()
     expect(await screen.findByText('Checking website')).toBeInTheDocument()
+    expect(checkCalledBeforeSession).toBe(false)
+    expect(checkCalls).toBe(1)
 
-    // Polling with increasing delay (1s -> 2s) resolves to Guide found with the claim.
-    expect(await screen.findByText('Guide found', {}, { timeout: 6000 })).toBeInTheDocument()
-    expect(screen.getByText(/Sesame tahini/i)).toBeInTheDocument()
+    // Keep the check button mounted while checking (Finding 13).
+    const checkButton = screen.getByRole('button', { name: 'Checking website...' })
+    expect(checkButton).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('moves focus to the new h1 on route change and renders placeholder and not-found routes', async () => {
+  it('enforces backoff timing, terminates on completion, stops perpetual checking at 45s, and recovers from poll failures', async () => {
+    vi.useFakeTimers()
+
+    const mouraria = createInitialLisbonBranches().find(
+      (b) => b.detail.id === 'branch-mouraria',
+    )?.detail
+    if (!mouraria) throw new Error('Missing branch-mouraria fixture')
+
+    const baseBranch: BranchDetail = {
+      ...mouraria,
+      website: {
+        status: 'checking',
+        checkedAt: null,
+        claims: [],
+        pdfTexts: [],
+      },
+    }
+
+    let getCalls = 0
+    let mode: 'perpetual' | 'resolve-on-4' | 'fail-on-2' = 'resolve-on-4'
+
+    server.use(
+      http.get(`${API_BASE}/restaurants/branch-mouraria`, () => {
+        getCalls += 1
+        if (mode === 'fail-on-2' && getCalls === 2) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'Temporary outage' } },
+            { status: 500 },
+          )
+        }
+        if (mode === 'resolve-on-4' && getCalls >= 4) {
+          return HttpResponse.json({
+            ...baseBranch,
+            website: {
+              status: 'guide_found',
+              checkedAt: '2026-12-19T12:00:00Z',
+              claims: [
+                {
+                  id: 'claim-m-1',
+                  topic: 'peanuts',
+                  text: 'Peanuts listed on online menu.',
+                  sourceUrl: 'https://tascamouraria.example.com/allergens',
+                  snippet: 'Contains peanuts.',
+                  snippetLang: 'en-GB',
+                },
+              ],
+              pdfTexts: [],
+            },
+          })
+        }
+        return HttpResponse.json(baseBranch)
+      }),
+    )
+
+    const { unmount } = renderAt('/restaurants/branch-mouraria')
+
+    // Flush initial load.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(screen.getByText('Tasca Mouraria')).toBeInTheDocument()
+    expect(getCalls).toBe(1)
+
+    // Backoff step 1: 1000ms -> should NOT poll at 900ms, SHOULD poll at 1000ms.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(900)
+    })
+    expect(getCalls).toBe(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(getCalls).toBe(2)
+
+    // Backoff step 2: 2000ms -> should NOT poll after 1800ms, SHOULD poll after 2000ms.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1800)
+    })
+    expect(getCalls).toBe(2)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+    })
+    expect(getCalls).toBe(3)
+
+    // Backoff step 3: 4000ms -> resolves to Guide found on 4th GET.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4100)
+    })
+    expect(getCalls).toBe(4)
+    expect(screen.getByText('Guide found')).toBeInTheDocument()
+    // Persistent polite status region announces completion (Finding 13).
+    expect(screen.getByTestId('website-check-live-status')).toHaveTextContent(
+      'Website check finished: Guide found.',
+    )
+
+    // Termination: advancing another 20s triggers zero extra polls.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000)
+    })
+    expect(getCalls).toBe(4)
+    unmount()
+
+    // Part 2: Perpetual checking stops at 45s and offers "Check again" (Finding 6).
+    getCalls = 0
+    mode = 'perpetual'
+    const run2 = renderAt('/restaurants/branch-mouraria')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(getCalls).toBe(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_100)
+    })
+    const callsAtTimeout = getCalls
+    expect(callsAtTimeout).toBeGreaterThan(2)
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    expect(screen.getByTestId('website-check-live-status')).toHaveTextContent(/taking longer/i)
+
+    // No further polls occur after the 45-second timeout.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    expect(getCalls).toBe(callsAtTimeout)
+    run2.unmount()
+
+    // Part 3: Background poll failure preserves previously retrieved evidence & actions (Finding 7).
+    getCalls = 0
+    mode = 'fail-on-2'
+    const run3 = renderAt('/restaurants/branch-mouraria')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(screen.getByText('Rua da Mouraria 29, 1100-363 Lisboa')).toBeInTheDocument()
+
+    // First poll at 1000ms fails with 500 -> branch details, warning, and Choose questions stay visible!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100)
+    })
+    expect(screen.getByText('Rua da Mouraria 29, 1100-363 Lisboa')).toBeInTheDocument()
+    expect(screen.getByText('Previously retrieved')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Choose questions/i })).toBeInTheDocument()
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('Could not refresh the latest check')
+
+    // Retry recovers cleanly.
+    mode = 'resolve-on-4'
+    getCalls = 3
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(screen.getByText('Guide found')).toBeInTheDocument()
+    run3.unmount()
+  })
+
+  it('refreshes expired session on POST /checks 403 without auto-replaying and handles 401 sign-in', async () => {
+    const user = userEvent.setup()
+    renderAt('/restaurants/branch-casa-lima')
+    expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
+
+    // Wait for initial session to settle, then expire it on the mock server.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Check website again' })).toBeInTheDocument()
+    })
+    expireMockSession()
+
+    const checkBtn = screen.getByRole('button', { name: 'Check website again' })
+    await user.click(checkBtn)
+
+    // Must NOT auto-replay; shows refreshed-session notice so the user presses the button again.
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/session expired and has been refreshed/i)
+    expect(screen.getByText('Guide found')).toBeInTheDocument()
+
+    // Pressing again now succeeds with the refreshed token!
+    await user.click(checkBtn)
+    expect(await screen.findByText('Checking website')).toBeInTheDocument()
+  })
+
+  it('offers Sign in on 401 from POST /checks and auto-checks branches older than 30 days', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.post(`${API_BASE}/restaurants/branch-casa-lima/checks`, () =>
+        HttpResponse.json(
+          { error: { code: 'sign_in_required', message: 'Sign in required' } },
+          { status: 401 },
+        ),
+      ),
+    )
+
+    const first = renderAt('/restaurants/branch-casa-lima')
+    expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Check website again' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/Sign in to continue/i)
+    expect(within(alert).getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/sign-in')
+    first.unmount()
+
+    // Branch checked 40 days ago triggers automatic website check once after session is ready.
+    const casaLima = createInitialLisbonBranches().find(
+      (b) => b.detail.id === 'branch-casa-lima',
+    )?.detail
+    if (!casaLima) throw new Error('Missing branch-casa-lima fixture')
+    let staleCheckCalls = 0
+
+    server.use(
+      http.get(`${API_BASE}/restaurants/branch-casa-lima`, () =>
+        HttpResponse.json({
+          ...casaLima,
+          website: {
+            ...casaLima.website,
+            status: 'no_guide_found',
+            checkedAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000)
+              .toISOString()
+              .replace(/\.\d{3}Z$/, 'Z'),
+            claims: [],
+            pdfTexts: [],
+          },
+        }),
+      ),
+      http.post(`${API_BASE}/restaurants/branch-casa-lima/checks`, () => {
+        staleCheckCalls += 1
+        return HttpResponse.json({ status: 'checking' }, { status: 202 })
+      }),
+    )
+
+    renderAt('/restaurants/branch-casa-lima')
+    expect(await screen.findByText('Checking website')).toBeInTheDocument()
+    expect(staleCheckCalls).toBe(1)
+  })
+
+  it('updates cached Explore card badges when a website check starts and resolves (Finding 9)', async () => {
     const user = userEvent.setup()
     renderAt('/')
 
+    // Cantina Príncipe starts as "Not checked yet" on Explore.
+    const principeLink = await screen.findByRole('link', { name: /Cantina Príncipe/i })
+    const principeCard = principeLink.closest('article')
+    if (!principeCard) throw new Error('Missing Cantina Príncipe card')
+    expect(within(principeCard).getByText('Not checked yet')).toBeInTheDocument()
+
+    // Open Cantina Príncipe -> auto-check starts and resolves to Guide found.
+    await user.click(principeLink)
+    expect(await screen.findByText('Guide found', {}, { timeout: 6000 })).toBeInTheDocument()
+
+    // Navigate back to Explore immediately (within 30s staleTime).
+    await user.click(screen.getByRole('link', { name: 'Explore' }))
+    const updatedLink = await screen.findByRole('link', { name: /Cantina Príncipe/i })
+    const updatedCard = updatedLink.closest('article')
+    if (!updatedCard) throw new Error('Missing updated Cantina Príncipe card')
+    expect(within(updatedCard).getByText('Guide found')).toBeInTheDocument()
+    expect(within(updatedCard).queryByText('Not checked yet')).not.toBeInTheDocument()
+  })
+
+  it('moves focus to the final h1 even when branch loading takes longer than 3 seconds (Finding 11)', async () => {
+    const user = userEvent.setup()
+    const casaLima = createInitialLisbonBranches().find(
+      (b) => b.detail.id === 'branch-casa-lima',
+    )?.detail
+    if (!casaLima) throw new Error('Missing branch-casa-lima fixture')
+
+    let resolveBranch!: () => void
+    const branchReady = new Promise<void>((resolve) => {
+      resolveBranch = resolve
+    })
+
+    server.use(
+      http.get(`${API_BASE}/restaurants/branch-casa-lima`, async () => {
+        await branchReady
+        return HttpResponse.json(casaLima)
+      }),
+    )
+
+    renderAt('/')
     const casaLink = await screen.findByRole('link', { name: /Casa Lima/i })
     await user.click(casaLink)
+
+    // Loading heading receives initial focus.
+    const loadingHeading = await screen.findByRole('heading', { level: 1 })
+    expect(loadingHeading).toHaveAttribute('data-route-loading', 'true')
+    expect(loadingHeading).toHaveFocus()
+
+    // Wait longer than the old 3-second MutationObserver cutoff, then resolve.
+    await new Promise((resolve) => setTimeout(resolve, 3200))
+    resolveBranch()
 
     await waitFor(() => {
       const heading = screen.getByRole('heading', { level: 1 })
       expect(heading).toHaveTextContent('Casa Lima')
       expect(heading).toHaveFocus()
     })
+  })
 
-    // Navigate to placeholder Ask route via Choose questions.
+  it('includes user-selected Explore topics in Still unanswered on the branch page (Finding 3)', async () => {
+    const user = userEvent.setup()
+    renderAt('/')
+    await screen.findByRole('link', { name: /Casa Lima/i })
+
+    await user.click(screen.getByRole('button', { name: 'Choose topics' }))
+    const dialog = screen.getByRole('dialog', { name: 'Choose topics of interest' })
+    await user.click(within(dialog).getByLabelText('Sesame'))
+    await user.click(within(dialog).getByRole('button', { name: 'Apply' }))
+
+    await user.click(await screen.findByRole('link', { name: /Casa Lima/i }))
+    const unanswered = await screen.findByRole('region', { name: 'Still unanswered' })
+    expect(within(unanswered).getByText('Sesame')).toBeInTheDocument()
+  })
+
+  it('renders placeholder and not-found routes', async () => {
+    const user = userEvent.setup()
+    renderAt('/restaurants/branch-casa-lima')
+    await screen.findByText('Casa Lima')
+
     await user.click(screen.getByRole('link', { name: /Choose questions/i }))
-    expect(await screen.findByRole('heading', { level: 1, name: 'Ask the restaurant' })).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Ask the restaurant' }),
+    ).toBeInTheDocument()
     expect(screen.getByText('Not built yet.')).toBeInTheDocument()
   })
 

@@ -36,7 +36,7 @@ const ARTWORKS: Record<string, PhotoArtwork> = {
     accent: '#3E6B5C',
     wall: '#F7EFE3',
     awning: '#2B6E60',
-    title: 'Cantina Principe courtyard',
+    title: 'Cantina Príncipe courtyard',
   },
   'lisbon-mouraria': {
     sky: '#F3E5D8',

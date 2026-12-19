@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from './Button'
 import { AlertIcon } from './Icons'
@@ -7,9 +8,10 @@ export interface ErrorNoticeProps {
   message: string
   onRetry?: () => void
   retryLabel?: string
+  action?: ReactNode
 }
 
-export function ErrorNotice({ title, message, onRetry, retryLabel }: ErrorNoticeProps) {
+export function ErrorNotice({ title, message, onRetry, retryLabel, action }: ErrorNoticeProps) {
   const { t } = useTranslation()
 
   return (
@@ -24,11 +26,14 @@ export function ErrorNotice({ title, message, onRetry, retryLabel }: ErrorNotice
         <div className="min-w-0 flex-1 space-y-2">
           <h2 className="m-0 text-lg font-bold text-ink">{title}</h2>
           <p className="m-0 text-base text-ink-secondary">{message}</p>
-          {onRetry ? (
-            <div className="pt-2">
-              <Button variant="secondary" onClick={onRetry}>
-                {retryLabel ?? t('common.retry')}
-              </Button>
+          {onRetry || action ? (
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              {action}
+              {onRetry ? (
+                <Button variant="secondary" onClick={onRetry}>
+                  {retryLabel ?? t('common.retry')}
+                </Button>
+              ) : null}
             </div>
           ) : null}
         </div>

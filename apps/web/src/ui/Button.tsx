@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import type { ComponentPropsWithRef, ReactNode } from 'react'
 import { Link, type LinkProps } from 'react-router'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'destructive' | 'ghost'
@@ -15,9 +15,9 @@ const variantClasses: Record<ButtonVariant, string> = {
 }
 
 const baseClasses =
-  'inline-flex items-center justify-center gap-2 rounded-[14px] px-5 py-2.5 text-base font-bold transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed text-center'
+  'inline-flex items-center justify-center gap-2 rounded-[14px] px-5 py-2.5 text-base font-bold transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed aria-disabled:opacity-55 aria-disabled:cursor-not-allowed text-center'
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ButtonProps extends ComponentPropsWithRef<'button'> {
   variant?: ButtonVariant
   fullWidth?: boolean
   children: ReactNode

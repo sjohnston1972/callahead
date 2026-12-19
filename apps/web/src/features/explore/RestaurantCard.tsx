@@ -33,7 +33,7 @@ export function RestaurantCard({ card, onBeforeNavigate }: RestaurantCardProps) 
               <Link
                 to={`/restaurants/${card.id}`}
                 onClick={onBeforeNavigate}
-                className="inline-flex items-center gap-1.5 rounded-lg text-ink no-underline hover:text-action hover:underline underline-offset-4"
+                className="inline-flex min-h-12 w-full items-center gap-1.5 rounded-lg py-1.5 text-ink no-underline hover:text-action hover:underline underline-offset-4"
               >
                 <span>{card.name}</span>
                 <ChevronRightIcon size={18} className="shrink-0 text-action" />

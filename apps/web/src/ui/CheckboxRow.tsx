@@ -54,13 +54,13 @@ export function CheckboxRow({
         />
         <span
           aria-hidden="true"
-          className={`flex h-6 w-6 items-center justify-center rounded-md border-2 peer-focus-visible:outline-3 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-action ${
+          className={`ca-checkbox-box flex h-6 w-6 items-center justify-center rounded-md border-2 peer-focus-visible:outline-3 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-action ${
             checked
-              ? 'border-action bg-action text-action-text'
-              : 'border-border-control bg-surface text-transparent'
+              ? 'ca-checkbox-box-checked border-action bg-action text-action-text'
+              : 'border-border-control bg-surface'
           }`}
         >
-          <CheckIcon size={16} strokeWidth={3} />
+          {checked ? <CheckIcon size={16} strokeWidth={3} /> : null}
         </span>
       </span>
     </label>

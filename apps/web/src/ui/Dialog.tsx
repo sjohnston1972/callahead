@@ -23,7 +23,13 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
   const panelRef = useRef<HTMLDivElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const triggerRef = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onClose)
 
+  useEffect(() => {
+    onCloseRef.current = onClose
+  }, [onClose])
+
+  // Run focus capture and restoration only when the dialog opens or closes.
   useEffect(() => {
     if (!open) return
 
@@ -39,7 +45,7 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault()
-        onClose()
+        onCloseRef.current()
         return
       }
 
@@ -68,7 +74,7 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
       document.body.style.overflow = previousOverflow
       triggerRef.current?.focus()
     }
-  }, [open, onClose])
+  }, [open])
 
   if (!open) return null
 

@@ -7,6 +7,7 @@ async function enableMocksIfConfigured(): Promise<void> {
   if (import.meta.env.DEV && import.meta.env.VITE_USE_MOCKS === 'true') {
     const { worker } = await import('./mocks/browser')
     await worker.start({
+      quiet: true,
       onUnhandledFrame: 'bypass',
       serviceWorker: {
         url: '/mockServiceWorker.js',

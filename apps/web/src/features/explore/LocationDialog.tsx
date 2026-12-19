@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { LocationSelection } from '../../app/ExploreStateContext'
 import { Button, Dialog, PinIcon } from '../../ui'
@@ -22,14 +22,34 @@ export function LocationDialog({
   )
   const [cityError, setCityError] = useState<string | null>(null)
   const [geoStatus, setGeoStatus] = useState<'idle' | 'locating' | 'denied' | 'unavailable'>('idle')
+  const attemptIdRef = useRef(0)
+
+  function invalidatePendingGeolocation() {
+    attemptIdRef.current += 1
+  }
 
   useEffect(() => {
     if (open) {
       setCityInput(currentLocation.mode === 'city' ? currentLocation.city : '')
       setCityError(null)
       setGeoStatus('idle')
+    } else {
+      invalidatePendingGeolocation()
     }
   }, [open, currentLocation])
+
+  // Invalidate any pending geolocation attempt if the dialog unmounts.
+  useEffect(() => {
+    return () => {
+      attemptIdRef.current += 1
+    }
+  }, [])
+
+  function handleClose() {
+    invalidatePendingGeolocation()
+    setGeoStatus('idle')
+    onClose()
+  }
 
   function handleCitySubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -38,6 +58,8 @@ export function LocationDialog({
       setCityError(t('explore.cityRequired'))
       return
     }
+    invalidatePendingGeolocation()
+    setGeoStatus('idle')
     setCityError(null)
     onSelect({ mode: 'city', city: trimmed })
     onClose()
@@ -49,9 +71,11 @@ export function LocationDialog({
       return
     }
 
+    const attemptId = ++attemptIdRef.current
     setGeoStatus('locating')
     navigator.geolocation.getCurrentPosition(
       (position) => {
+        if (attemptIdRef.current !== attemptId) return
         setGeoStatus('idle')
         onSelect({
           mode: 'coordinates',
@@ -61,6 +85,7 @@ export function LocationDialog({
         onClose()
       },
       (error) => {
+        if (attemptIdRef.current !== attemptId) return
         if (error.code === error.PERMISSION_DENIED) {
           setGeoStatus('denied')
         } else {
@@ -75,7 +100,7 @@ export function LocationDialog({
   }
 
   return (
-    <Dialog open={open} title={t('explore.locationDialogTitle')} onClose={onClose}>
+    <Dialog open={open} title={t('explore.locationDialogTitle')} onClose={handleClose}>
       <div className="space-y-5">
         <form onSubmit={handleCitySubmit} className="space-y-3" noValidate>
           <div>

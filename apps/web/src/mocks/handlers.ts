@@ -1,5 +1,6 @@
 import {
   API_BASE,
+  CSRF_HEADER,
   SearchRequestSchema,
   type BranchCard,
   type BranchDetail,
@@ -16,11 +17,40 @@ import { renderMockPhotoSvg } from './photos'
 let branches: MockBranchRecord[] = createInitialLisbonBranches()
 const pollCounts = new Map<string, number>()
 let failedOnceTriggered = false
+let activeCsrfToken: string | null = null
+let sessionSequence = 0
 
 export function resetMockState(): void {
   branches = createInitialLisbonBranches()
   pollCounts.clear()
   failedOnceTriggered = false
+  activeCsrfToken = null
+  sessionSequence = 0
+}
+
+/** Simulates server-side session expiry or replacement so the client's cached token becomes stale. */
+export function expireMockSession(): void {
+  activeCsrfToken = null
+}
+
+function requireValidSessionAndCsrf(request: Request): Response | null {
+  const url = new URL(request.url)
+  const origin = request.headers.get('Origin')
+  const csrf = request.headers.get(CSRF_HEADER)
+
+  if (!activeCsrfToken || csrf !== activeCsrfToken || (origin !== null && origin !== url.origin)) {
+    return HttpResponse.json(
+      {
+        error: {
+          code: 'not_allowed',
+          message: 'Your session is missing or has expired.',
+        },
+      },
+      { status: 403 },
+    )
+  }
+
+  return null
 }
 
 function haversineMetres(
@@ -41,54 +71,65 @@ function haversineMetres(
 }
 
 /**
- * Evaluates a branch against selected topics using staff reports only.
- * SPEC 12.4: yes matches, unknown/partial go in the separate 'unknown' group, no is excluded.
- * Google listing never satisfies a filter. Conflicting reports are treated as unknown.
+ * Matches classify() in apps/worker/src/api/places.ts exactly.
+ * Unsure reports cannot undo a refusal, but they prevent a definite match.
  */
-function evaluateTopics(
+function classify(
   branch: BranchDetail,
   topics: readonly Topic[],
-): 'not_filtered' | 'match' | 'unknown' | 'exclude' {
-  if (topics.length === 0) return 'not_filtered'
-
-  let allMatch = true
-
-  for (const topic of topics) {
-    const findings = branch.reports.flatMap((report) =>
-      report.findings.filter((f) => f.topic === topic),
-    )
-
-    if (findings.length === 0) {
-      allMatch = false
-      continue
-    }
-
-    const distinctValues = new Set(findings.map((f) => f.value))
-
-    // Conflicting reports for a topic cannot be treated as a match or exclusion; keep in unknown.
-    if (distinctValues.size > 1) {
-      allMatch = false
-      continue
-    }
-
-    const onlyValue = findings[0]?.value
-    if (onlyValue === 'no') {
-      return 'exclude'
-    }
-    if (onlyValue !== 'yes') {
-      allMatch = false
-    }
+): 'not_filtered' | 'match' | 'unknown' | null {
+  if (!topics.length) return 'not_filtered'
+  const answers = branch.reports.flatMap((report) => report.findings)
+  let match = true
+  for (const topic of new Set(topics)) {
+    const values = new Set(answers.filter((a) => a.topic === topic).map((a) => a.value))
+    // Unsure reports cannot undo a refusal, but they prevent a definite match.
+    const known = [...values].filter((value) => value !== 'unknown')
+    if (known.length === 1 && known[0] === 'no') return null
+    if (values.size !== 1 || !values.has('yes')) match = false
   }
+  return match ? 'match' : 'unknown'
+}
 
-  return allMatch ? 'match' : 'unknown'
+function toCard(
+  record: MockBranchRecord,
+  filterResult: 'not_filtered' | 'match' | 'unknown',
+  coordinates?: { latitude: number; longitude: number },
+): BranchCard {
+  const { detail } = record
+  return {
+    id: detail.id,
+    name: detail.name,
+    neighbourhood: detail.neighbourhood,
+    cuisine: detail.cuisine,
+    photo: detail.photo,
+    websiteStatus: detail.website.status,
+    filterResult,
+    ...(coordinates
+      ? { distanceMetres: haversineMetres(coordinates, record.coordinates) }
+      : {}),
+  }
 }
 
 export const handlers = [
   http.get(`${API_BASE}/session`, () => {
-    return HttpResponse.json(createInitialSession())
+    if (!activeCsrfToken) {
+      sessionSequence += 1
+      activeCsrfToken = `mock-csrf-token-${sessionSequence}`
+    }
+    return HttpResponse.json(
+      {
+        ...createInitialSession(),
+        csrfToken: activeCsrfToken,
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    )
   }),
 
   http.post(`${API_BASE}/restaurants/search`, async ({ request }) => {
+    const rejected = requireValidSessionAndCsrf(request)
+    if (rejected) return rejected
+
     const rawBody: unknown = await request.json().catch(() => null)
     const parsed = SearchRequestSchema.safeParse(rawBody)
 
@@ -104,7 +145,7 @@ export const handlers = [
       )
     }
 
-    const { query, city, coordinates, topics } = parsed.data
+    const { query, city, coordinates, topics, cursor } = parsed.data
     const normalizedQuery = (query ?? '').trim().toLowerCase()
     const normalizedCity = (city ?? '').trim().toLowerCase()
 
@@ -139,6 +180,64 @@ export const handlers = [
       )
     }
 
+    // Deterministic empty-first-page pagination fixture (Coimbra or query "paged").
+    if (normalizedCity === 'coimbra' || normalizedQuery === 'paged') {
+      if (!cursor) {
+        return HttpResponse.json({ results: [], nextCursor: 'mock-cursor-page-2' })
+      }
+      if (cursor === 'mock-cursor-page-2') {
+        const pageTwoCards = branches.slice(0, 2).flatMap((record) => {
+          const outcome = classify(record.detail, topics)
+          return outcome ? [toCard(record, outcome, coordinates)] : []
+        })
+        return HttpResponse.json({ results: pageTwoCards, nextCursor: 'mock-cursor-page-3' })
+      }
+      if (cursor === 'mock-cursor-page-3') {
+        const pageThreeCards = branches.slice(2, 3).flatMap((record) => {
+          const outcome = classify(record.detail, topics)
+          return outcome ? [toCard(record, outcome, coordinates)] : []
+        })
+        return HttpResponse.json({ results: pageThreeCards, nextCursor: null })
+      }
+      return HttpResponse.json(
+        { error: { code: 'invalid_request', message: 'Invalid pagination cursor.' } },
+        { status: 400 },
+      )
+    }
+
+    // Deterministic >3 empty pages fixture to verify the 3-page auto-fetch limit.
+    if (normalizedQuery === 'many-empty-pages') {
+      const emptyChain: Record<string, string> = {
+        '': 'empty-page-2',
+        'empty-page-2': 'empty-page-3',
+        'empty-page-3': 'empty-page-4',
+        'empty-page-4': 'empty-page-5',
+      }
+      const key = cursor ?? ''
+      if (key in emptyChain) {
+        return HttpResponse.json({ results: [], nextCursor: emptyChain[key] })
+      }
+      if (cursor === 'empty-page-5') {
+        const first = branches[0]
+        const outcome = first ? classify(first.detail, topics) : null
+        return HttpResponse.json({
+          results: first && outcome ? [toCard(first, outcome, coordinates)] : [],
+          nextCursor: null,
+        })
+      }
+      return HttpResponse.json(
+        { error: { code: 'invalid_request', message: 'Invalid pagination cursor.' } },
+        { status: 400 },
+      )
+    }
+
+    if (cursor) {
+      return HttpResponse.json(
+        { error: { code: 'invalid_request', message: 'Invalid pagination cursor.' } },
+        { status: 400 },
+      )
+    }
+
     // Only Lisbon / Lisboa has fixture restaurants when searching by city.
     if (city && normalizedCity !== 'lisbon' && normalizedCity !== 'lisboa') {
       return HttpResponse.json({ results: [], nextCursor: null })
@@ -158,25 +257,12 @@ export const handlers = [
         }
       }
 
-      const filterOutcome = evaluateTopics(detail, topics)
-      if (filterOutcome === 'exclude') {
+      const filterOutcome = classify(detail, topics)
+      if (!filterOutcome) {
         continue
       }
 
-      const card: BranchCard = {
-        id: detail.id,
-        name: detail.name,
-        neighbourhood: detail.neighbourhood,
-        cuisine: detail.cuisine,
-        photo: detail.photo,
-        websiteStatus: detail.website.status,
-        filterResult: filterOutcome,
-        ...(coordinates
-          ? { distanceMetres: haversineMetres(coordinates, record.coordinates) }
-          : {}),
-      }
-
-      results.push(card)
+      results.push(toCard(record, filterOutcome, coordinates))
     }
 
     if (coordinates) {
@@ -222,7 +308,10 @@ export const handlers = [
     return HttpResponse.json(record.detail)
   }),
 
-  http.post(`${API_BASE}/restaurants/:id/checks`, ({ params }) => {
+  http.post(`${API_BASE}/restaurants/:id/checks`, ({ params, request }) => {
+    const rejected = requireValidSessionAndCsrf(request)
+    if (rejected) return rejected
+
     const id = String(params.id ?? '')
     const record = branches.find((b) => b.detail.id === id)
 
