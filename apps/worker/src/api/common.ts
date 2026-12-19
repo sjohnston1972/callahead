@@ -58,7 +58,7 @@ const saved = z.object({ status: z.int(), headers: z.record(z.string(), z.string
 // On ambiguous failure keep the reservation: a call may already have started.
 export async function idempotent(db: D1Database, owner: string, route: string, key: string,
   action: () => Promise<Response>): Promise<Response> {
-  input(z.string().trim().min(1).max(256), key)
+  key = input(z.string().trim().min(1).max(256), key)
   const now = Date.now()
   const scope = [owner, route, key]
   const claimed = await db.prepare(`INSERT INTO idempotency_keys(owner,route,key,created_at)
@@ -90,9 +90,10 @@ export async function idempotent(db: D1Database, owner: string, route: string, k
   for (const delay of [0, 20, 40, 80, 160, 320, 640, 1280]) {
     if (delay) await new Promise(resolve => setTimeout(resolve, delay))
     const row = await db.prepare('SELECT response_json FROM idempotency_keys ' + where)
-      .bind(...scope).first<string>('response_json')
-    if (row) {
-      const data = saved.parse(JSON.parse(row))
+      .bind(...scope).first<{ response_json: string | null }>()
+    if (!row) break
+    if (row.response_json) {
+      const data = saved.parse(JSON.parse(row.response_json))
       return new Response(data.body, data)
     }
   }
