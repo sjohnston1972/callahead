@@ -403,6 +403,21 @@ describe('machines', () => {
     expect(call.sent).toEqual([{ type: 'sendDigits', digits: '1' }])
   })
 
+  // Found by the robot on 19 Dec 2026: the machine paused after its first sentence.
+  it.each(['You have reached Casa Lima.', "You've reached Casa Lima.", 'Thank you for calling Casa Lima.', 'Ligou para o Casa Lima.', 'Ha llamado a Casa Lima.', 'Vous êtes bien chez Casa Lima.'])(
+    'does not introduce itself to the first words of a machine: %s',
+    async (words) => {
+      answered = { who: 'recording', digits: '' }
+      const call = await answerPhone()
+      await call.staffSay(words)
+      expect(call.sent).toEqual([])
+      answered = { who: 'voicemail', digits: '' }
+      await call.staffSay('Please leave a message after the tone.')
+      expect((await call.state()).outcome).toBe('voicemail')
+      expect(call.spoken()).toBe('')
+    },
+  )
+
   it('stops its introduction when it turns out to be talking to a menu, and starts again for the person', async () => {
     const call = await answerPhone()
     await call.staffSay('Casa Lima.')

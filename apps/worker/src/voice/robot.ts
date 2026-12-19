@@ -54,6 +54,12 @@ export const ROBOT_SCENES: Record<string, Scene> = {
     ],
   },
   later: { ...ENGLISH, lines: ['Hello?', 'We are very busy. Can you call back tomorrow after four?', 'Goodbye.'] },
+  voicemail: {
+    ...ENGLISH,
+    lines: ['You have reached Casa Lima. We are closed at the moment. Please leave your name and number after the tone.'],
+  },
+  // After the last line, the robot stays quiet for 20 seconds and then hangs up.
+  unsure: { ...ENGLISH, lines: ['Hello, Casa Lima.', 'Are you a robot?', 'OK, go ahead.', "I don't know, sorry."] },
   never: { ...ENGLISH, lines: ['Hello?', "No. Please don't call here again.", 'Goodbye.'] },
   menu: {
     ...ENGLISH,

@@ -11,17 +11,17 @@ export type Answered = z.infer<typeof AnsweredSchema> & { failed?: true }
 
 /** A person says a few words, such as "Casa Lima, boa tarde, em que posso ajudar?". Anything longer is worth a look. */
 const SHORT_GREETING_WORDS = 9
-/** Words that point to a recording, however short it is: press, message, option, recorded, closed, unavailable, after the tone. And welcome, because a menu can pause after it. */
+/** Words that point to a recording, however short it is: press, message, option, recorded, closed, unavailable, after the tone. And the first words of a menu or a machine, because it can pause after them. */
 const RECORDING_WORDS =
-  /(?<!\p{L})(welcome|bem[- ]vind|bienvenid|bienvenue|press|message|option|record|voicemail|closed|unavailable|not available|tone|beep|prima|marque|mensagem|opç|grava|encerrad|fechad|indispon|sinal|pulse|mensaje|opci|graba|cerrad|no disponible|señal|appuyez|tapez|messag|choix|enregistr|ferm[ée]|indisponible|bip)/iu
+  /(?<!\p{L})(welcome|bem[- ]vind|bienvenid|bienvenue|you(?: have|['’]ve) reached|for calling|ligou para|ha llamado|vous êtes bien|press|message|option|record|voicemail|closed|unavailable|not available|tone|beep|prima|marque|mensagem|opç|grava|encerrad|fechad|indispon|sinal|pulse|mensaje|opci|graba|cerrad|no disponible|señal|appuyez|tapez|messag|choix|enregistr|ferm[ée]|indisponible|bip)/iu
 
-const WELCOME = /(?<!\p{L})(welcome|bem[- ]vind|bienvenid|bienvenue)/iu
+const WELCOME = /(?<!\p{L})(welcome|bem[- ]vind|bienvenid|bienvenue|you(?: have|['’]ve) reached|for calling|ligou para|ha llamado|vous êtes bien)/iu
 
 const INSTRUCTIONS = `We rang a restaurant to ask its staff a few questions. The text is what we heard first, written down by speech recognition. Decide who or what is talking.
 - "person": somebody at the restaurant. Also use this if you are not sure.
 - "menu": a recorded menu that asks the caller to press a key. digits: the key that is most likely to reach a person, such as reservations, reception or "any other enquiry". Never a key for cancelling, paying or changing the language, unless it is the only way. Leave digits empty if no key has been offered yet.
-- "voicemail": a recording that asks for a message, or an announcement for every caller that nobody can answer or that the place is closed, such as "You have reached Casa Lima. We are closed at the moment."
-- "recording": any other recording, such as "please hold" or "this call may be recorded". Also a welcome and nothing else, such as "Welcome to Casa Lima.": a menu often follows. A person may come next.
+- "voicemail": a recording that asks for a message, or an announcement for every caller that nobody can answer or that the place is closed, often with its opening hours, such as "You have reached Casa Lima. We are closed at the moment."
+- "recording": any other recording, such as "please hold" or "this call may be recorded". Also a welcome and nothing else, such as "Welcome to Casa Lima.", "You have reached Casa Lima.", "Thank you for calling Casa Lima." or "Ligou para o Casa Lima.": a menu often follows. A person may come next.
 A recording can be followed by a person, who says hello or asks how they can help. What was said last decides.
 A person can also say that they are closed or busy. They talk to us: they say sorry, ask us something, or ask us to ring again, such as "Casa Lima. Sorry, we're closed today." That is "person".
 "(We introduced ourselves.)" means that we did so then. What comes next may be an answer to us, or a recording that just goes on.

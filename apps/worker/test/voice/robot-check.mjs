@@ -1,6 +1,6 @@
 // Real phone calls without a person: our agent rings the robot restaurant (src/voice/robot.ts), and this checks the log.
 // Costs money, about as much as any test call. Needs DEV_ROBOT_APP and DEV_TOOLS_ENABLED on the live Worker.
-//   node --env-file=<.env> robot-check.mjs <application SID> [menu hold later never]
+//   node --env-file=<.env> robot-check.mjs <application SID> [menu hold later never voicemail unsure]
 // To judge an earlier call again, without ringing: CALL=<its ID> and one scene.
 import process from 'node:process'
 
@@ -36,6 +36,20 @@ const checks = {
     !log.some(({ event }) => event === 'tool schedule_callback') && 'did not plan a new call',
     state !== 'queued' && `ended as ${state}`,
   ],
+  voicemail: ({ log }) => [
+    !log.some(({ event }) => event.startsWith('answered by a voicemail')) && 'did not recognise voicemail',
+    log.some(({ event }) => event === 'said') && 'spoke to the machine',
+  ],
+  unsure: ({ log, state, findings }) => {
+    const asked = log.findIndex(({ text }) => /robot/i.test(text ?? ''))
+    const reply = log.slice(asked + 1).find(({ event }) => event === 'said')
+    return [
+      asked < 0 && 'did not hear the question about a robot',
+      !/automated|assistant|robot|machine/i.test(reply?.text ?? '') && 'did not say that it is a machine',
+      !(findings[0]?.status === 'unsure' && findings[0]?.value === 'unknown') && `answer is ${findings[0]?.status}, ${findings[0]?.value}`,
+      state !== 'complete' && `ended as ${state}`,
+    ]
+  },
   never: ({ log, state, outcome }) => [
     outcome !== 'do_not_call' && `outcome ${outcome}`,
     state !== 'declined' && `ended as ${state}`,

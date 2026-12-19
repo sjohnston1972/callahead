@@ -60,6 +60,11 @@ const KEY = '(We pressed 1.)'
 const INTRO = '(We introduced ourselves.)'
 it.each([
   ['recording', '', 'Welcome to Casa Lima.'],
+  ['recording', '', 'You have reached Casa Lima.'],
+  ['recording', '', 'Thank you for calling Casa Lima.'],
+  ['recording', '', 'Ligou para o Casa Lima.'],
+  ['voicemail', '', 'You have reached Casa Lima. We are closed at the moment. Please leave your name and number after the tone.'],
+  ['menu', '1', 'You have reached Casa Lima. For reservations, press 1.'],
   ['menu', '1', 'Casa Lima. For reservations, press 1.'],
   ['menu', '1', 'Welcome to Casa Lima. For opening hours, press 2. For reservations, press 1.'],
   // It sometimes wants to press 2 as well. Our code prevents that, so any key is fine here.
