@@ -8,11 +8,15 @@ import { address } from './crawl'
 import { Failure, iso, limit } from './common'
 import { details, spokenLanguage } from './places'
 
+import { branchNumber } from './numbers'
+
+export const demoId = 'casa-lima-demo'
+export const demoName = 'Casa Lima (demo)'
 type Venue = {
   google_place_id: string | null; country_code: string | null; timezone: string | null
   default_spoken_lang: string | null; do_not_call: number
 }
-async function venue(env: Env, id: string) {
+export async function venue(env: Env, id: string) {
   const row = await env.DB.prepare('SELECT * FROM venues WHERE id=?').bind(id).first<Venue>()
   if (!row) throw new Failure('not_found')
   return row
@@ -32,8 +36,8 @@ async function reports(env: Env, id: string) {
   })
 }
 
-const defaults = new Map([['GB','Europe/London'], ['PT','Europe/Lisbon'], ['ES','Europe/Madrid'], ['FR','Europe/Paris']])
-function zone(value?: string | null) {
+export const defaults = new Map([['GB','Europe/London'], ['PT','Europe/Lisbon'], ['ES','Europe/Madrid'], ['FR','Europe/Paris']])
+export function zone(value?: string | null) {
   if (!value) return
   try {
     new Intl.DateTimeFormat('en', { timeZone: value })
@@ -50,7 +54,7 @@ export async function branch(env: Env, ctx: ExecutionContext, id: string, ip: st
   const knownZone = zone(p?.zone) ?? zone(row.timezone)
   const timeZone = knownZone ?? defaults.get(country)
   if (!timeZone) throw new Failure('internal')
-  const defaultSpokenLang = country ? spokenLanguage(env, country) : row.default_spoken_lang
+  const defaultSpokenLang = place && country ? spokenLanguage(env, country) : row.default_spoken_lang
   if (place && p) {
     await env.DB.prepare('UPDATE venues SET country_code=?,timezone=?,default_spoken_lang=? WHERE id=?')
       .bind(country || null, knownZone ?? null, defaultSpokenLang, id).run()
@@ -61,13 +65,13 @@ export async function branch(env: Env, ctx: ExecutionContext, id: string, ip: st
   const count = await env.DB.prepare('SELECT count(*) AS n FROM calls WHERE is_demo=0 AND created_at>=?')
     .bind(iso().slice(0,10)).first<number>('n')
   const reason = !p?.phone ? 'no_phone_number' : row.do_not_call ? 'do_not_call'
-    : !country || !defaultSpokenLang ? 'unsupported_country' : env.REAL_CALLS_ENABLED !== 'true' ? 'calls_disabled'
+    : !branchNumber(country,p.phone) || !defaultSpokenLang ? 'unsupported_country' : env.REAL_CALLS_ENABLED !== 'true' ? 'calls_disabled'
     : (count ?? 0) >= Number(env.GLOBAL_CALLS_PER_DAY) ? 'daily_cap_reached' : undefined
   const corrections = await env.DB.prepare(`SELECT id,target_type AS targetType,target_id AS targetId,
     topic,text,created_at AS createdAt FROM community_corrections WHERE venue_id=? AND hidden=0 ORDER BY created_at DESC`)
     .bind(id).all()
   return Response.json(BranchDetailSchema.parse({
-    id, name: p?.name ?? '', address: p?.address ?? '', neighbourhood: p?.neighbourhood ?? null,
+    id, name: id === demoId ? demoName : p?.name ?? '', address: p?.address ?? '', neighbourhood: p?.neighbourhood ?? null,
     cuisine: p?.cuisine ?? null, photo: p?.photo ?? null, googleListing: p?.googleListing ?? null,
     websiteUrl: p?.site ? address(p.site, undefined, env.APP_HOST)?.href ?? null : null, timeZone, defaultSpokenLang, isDemo: !place,
     calling: { available: !reason, reason, lastPhoneCheckAt },

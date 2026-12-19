@@ -1,0 +1,94 @@
+import { StartCallRequestSchema, StartDemoCallRequestSchema, StartCallResponseSchema } from '@callahead/contract'
+import type { Env } from '../env'
+import { startCall } from '../voice/session'
+import type { Session } from './auth'
+import { defaults, demoId, venue, zone } from './branch'
+import { Failure, input, iso, limit } from './common'
+import { schedule } from './hours'
+import { branchNumber, demoNumber } from './numbers'
+import { details, spokenLanguage } from './places'
+
+// The cutoff parameter is shared with /session. Never free a scheduled retry.
+export const abandoned = "state='queued' AND scheduled_for IS NULL AND coalesce(updated_at,created_at)<=?"
+export const active = `state IN ('queued','ringing','connected','ending','summarising') AND NOT (${abandoned})`
+export const cutoff = (now: number) => iso(now - 600000)
+
+async function destination(env: Env, id: string, ip: string, demoPhone?: string) {
+  const row = await venue(env, id)
+  if (demoPhone) {
+    if (id !== demoId || !demoNumber(demoPhone)) throw new Failure('invalid_request')
+    return { to: demoPhone, scheduledFor: undefined }
+  }
+  if (!row.google_place_id || row.do_not_call) throw new Failure('not_allowed')
+  const p = await details(env, row.google_place_id, ip)
+  const country = p.country ?? row.country_code ?? ''
+  const to = branchNumber(country, p.phone)
+  const timeZone = zone(p.zone) ?? zone(row.timezone) ?? defaults.get(country)
+  if (!to || !timeZone || !spokenLanguage(env, country)) throw new Failure('not_allowed')
+  if (timeZone !== row.timezone) {
+    await env.DB.prepare('UPDATE venues SET timezone=? WHERE id=?').bind(timeZone, id).run()
+  }
+  return { to, scheduledFor: schedule(Date.now(), timeZone, p.periods) }
+}
+
+export async function admit(env: Env, s: Session, ip: string, demo: boolean, key: string, body: unknown) {
+  const data = demo ? input(StartDemoCallRequestSchema, body) : input(StartCallRequestSchema, body)
+  if (demo !== !!s.is_demo) throw new Failure('not_allowed')
+  const spokenLang = 'answerLang' in data ? data.answerLang : data.spokenLang
+  const { readingLang, questionIds, customQuestion, introduceAs, branchId } = data
+  if (questionIds.length > 24 || !env.SUPPORTED_LANGUAGES.split(',').some(l => l.trim() === spokenLang))
+    throw new Failure('invalid_request')
+  const { to, scheduledFor } = await destination(env, branchId, ip, 'phoneNumber' in data ? data.phoneNumber : undefined)
+  if (env.REAL_CALLS_ENABLED !== 'true') throw new Failure('calls_disabled')
+  if (demo) await limit(env, 'demo-start', ip, 10, 86400)
+
+  const now = Date.now()
+  const today = iso(now).slice(0, 10)
+  const month = today.slice(0, 7)
+  const callId = crypto.randomUUID()
+  // Reuse this ordered decision to explain a rejected insert. Only the insert
+  // authorises a dial. No read followed by an unconditional write.
+  const decision = `CASE
+    WHEN EXISTS(SELECT 1 FROM venues WHERE id=? AND do_not_call=1) THEN 'not_allowed'
+    WHEN EXISTS(SELECT 1 FROM calls WHERE user_id=? AND is_demo=? AND (?=0 OR session_id=?) AND ${active}) THEN 'conflict'
+    WHEN ?=0 AND EXISTS(SELECT 1 FROM calls WHERE venue_id=? AND is_demo=0 AND state='complete'
+      AND ended_at>=?) THEN 'recent_check_exists'
+    WHEN ${demo ? '(SELECT count(*) FROM calls WHERE is_demo=1 AND to_number=? AND created_at>=?)>=?'
+      : `(SELECT count(*) FROM calls WHERE is_demo=0 AND user_id=? AND created_at>=?)>=?
+      OR (SELECT count(*) FROM calls WHERE is_demo=0 AND user_id=? AND created_at>=?)>=?`} THEN 'quota_reached'
+    WHEN (SELECT count(*) FROM calls WHERE is_demo=? AND created_at>=?)>=? THEN 'global' END`
+  const args = [branchId, s.user_id, +demo, +demo, s.id_hash, cutoff(now),
+    Number(demo || !!data.confirmRecentCheck), branchId, iso(now - 14 * 86400000),
+    ...demo ? [to, today, Number(env.DEMO_CALLS_PER_NUMBER_PER_DAY)]
+      : [s.user_id, today, Number(env.USER_CALLS_PER_DAY), s.user_id, month, Number(env.USER_CALLS_PER_MONTH)],
+    +demo, today, Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY)]
+  const inserted = await env.DB.prepare(`INSERT INTO calls(id,user_id,venue_id,idempotency_key,to_number,is_demo,
+    session_id,spoken_lang,reading_lang,question_ids_json,custom_question,state,scheduled_for,created_at)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (${decision}) IS NULL RETURNING id`)
+    .bind(callId, s.user_id, branchId, key, to, +demo, s.id_hash, spokenLang, readingLang, JSON.stringify(questionIds),
+      customQuestion ?? null, scheduledFor ?? null, iso(now), ...args).first()
+  if (!inserted) {
+    const reason = await env.DB.prepare('SELECT ' + decision + ' AS reason').bind(...args)
+      .first<'global' | 'quota_reached' | 'conflict' | 'not_allowed' | 'recent_check_exists'>('reason')
+    if (reason === 'global' || reason === 'quota_reached') {
+      const retry = Math.ceil((86400000 - now % 86400000) / 1000)
+      throw new Failure('quota_reached', retry, reason === 'global' ? 'Daily call limit reached' : undefined)
+    }
+    throw new Failure(reason ?? 'conflict')
+  }
+  const result = await startCall(env, {callId, kind: demo ? 'demo' : 'real', to,
+    plan: { spokenLang, readingLang, questionIds, ...customQuestion && { customQuestion }, ...introduceAs && { introduceAs } },
+    ...scheduledFor && { scheduledFor }}).catch(() => {
+      // Even a typed exception from the port is ambiguous. Never release the key.
+      throw new Error('Call start outcome unknown')
+    })
+  if (!result.ok) {
+    await env.DB.prepare('DELETE FROM calls WHERE id=?').bind(callId).run()
+    if (result.reason === 'unfit_question')
+      throw new Failure('invalid_request', undefined, 'Your question must not contain names or contact details.')
+    throw new Failure(result.reason === 'refused' ? 'internal' : 'calls_disabled')
+  }
+  await env.DB.prepare('UPDATE calls SET state=?,scheduled_for=? WHERE id=? AND last_seq=0')
+    .bind(result.state, result.scheduledFor ?? scheduledFor ?? null, callId).run()
+  return Response.json(StartCallResponseSchema.parse({ callId, state: result.state, scheduledFor: result.scheduledFor ?? scheduledFor }), { status: 201 })
+}

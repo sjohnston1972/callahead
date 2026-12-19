@@ -4,10 +4,53 @@ import {
 } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
-import { confirmation, current, demoLogin, logout, magic, session, verify } from './auth'
-import { dailyLimit, Failure, input, limit, logUnexpected } from './common'
+import { confirmation, current, demoLogin, idempotencyOwner, logout, magic, session, verify } from './auth'
+import { dailyLimit, Failure, idempotent, input, limit, logUnexpected } from './common'
 import { photo, search } from './places'
 import { branch, check, correct } from './branch'
+import { admit } from './admission'
+import { end, events, followUp, history, ownedCall, snapshot } from './calls'
+import { preview, publish, withdraw } from './reports'
+import { preferences } from './preferences'
+
+async function privateRoute(request: Request, env: Env, path: string, ip: string) {
+  const s = await current(request, env)
+  if (!s?.user_id) throw new Failure('sign_in_required')
+  const user = s.user_id
+  const method = request.method
+  const url = new URL(request.url)
+  const origin = request.headers.get('Origin')
+  if (method !== 'GET' && (request.headers.get(CSRF_HEADER) !== s.csrf_token || (origin && origin !== url.origin)))
+    throw new Failure('not_allowed')
+  const run = (action: (key: string) => Promise<Response>) => {
+    const key = input(z.string().trim().min(1).max(256), request.headers.get('Idempotency-Key'))
+    return idempotent(env.DB, idempotencyOwner(s), path, key, () => action(key))
+  }
+  if (path === '/preferences' && (method === 'GET' || method === 'PUT'))
+    return preferences(env, user, s.is_demo ? s.id_hash : null, method === 'PUT' ? await readBody(request, path) : undefined)
+  if (method === 'GET' && path === '/calls') return history(env, s, url.searchParams.get('cursor'))
+  if (method === 'POST') {
+    if (path === '/calls' || path === '/demo/calls')
+      return run(async key => admit(env, s, ip, path === '/demo/calls', key, await readBody(request, path)))
+    if (path === '/reports') return run(async () => publish(env, user, await readBody(request, path)))
+  }
+  const report = /^\/reports\/([^/]+)$/.exec(path)
+  if (method === 'DELETE' && report && !s.is_demo) return withdraw(env, user, input(IdSchema, report[1]))
+  const match = /^\/calls\/([^/]+)(?:\/(events|end|follow-ups|preview))?$/.exec(path)
+  if (match) {
+    const c = await ownedCall(env, s, input(IdSchema, match[1]))
+    if (method === 'GET') {
+      if (!match[2]) return snapshot(env, c, ip)
+      if (match[2] === 'events') return events(env, c, request)
+    }
+    if (method === 'POST') {
+      if (match[2] === 'preview') return preview(env, c, user, await readBody(request, path))
+      if (match[2] === 'follow-ups') return run(async () => followUp(env, s, c, await readBody(request, path)))
+      if (match[2] === 'end') return run(() => end(env, c))
+    }
+  }
+  throw new Failure('not_found')
+}
 
 async function readBody(request: Request, path: string) {
   const invalid = new Failure('invalid_request')
@@ -59,6 +102,13 @@ export async function handleApi(request: Request, env: Env, ctx: ExecutionContex
     if (!url.pathname.startsWith(API_BASE + '/')) throw new Failure('not_found')
     const path = url.pathname.slice(API_BASE.length)
     const ip = visitor(request)
+    if (/^\/(?:calls|demo\/calls|preferences|reports)(?:\/|$)/.test(path)) {
+      route = '/private'
+      const response = await privateRoute(request,env,path,ip)
+      const headers = new Headers(response.headers)
+      headers.set('Cache-Control','no-store')
+      return new Response(response.body,{status:response.status,headers})
+    }
     const origin = request.headers.get('Origin')
     const restaurant = /^\/restaurants\/([^/]+)(?:\/(checks|corrections))?$/.exec(path)
     if (request.method === 'GET') {

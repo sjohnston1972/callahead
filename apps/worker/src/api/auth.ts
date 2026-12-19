@@ -6,12 +6,14 @@ import { z } from 'zod'
 import type { Env } from '../env'
 import { dailyLimit, encoder, Failure, hash, input, iso, limit, logUnexpected, randomToken } from './common'
 
+import { active, cutoff } from './admission'
+
 const cookieName = '__Host-callahead'
 const lifetime = 30 * 86400
 const cookie = (value: string) =>
   `${cookieName}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${value ? lifetime : 0}`
 
-type Session = {
+export type Session = {
   id_hash: string
   csrf_token: string
   user_id: string | null
@@ -52,8 +54,7 @@ export async function session(env: Env, existing: Session | null, ip: string) {
   const user = existing?.user_id ? { id: existing.user_id, email: existing.email, isDemo: demo } : null
   let activeCallId = null
   const calling: SessionResponse['calling'] = { allowed: false, quota: null }
-  if (env.REAL_CALLS_ENABLED !== 'true') calling.reason = 'calls_disabled'
-  else if (!user) calling.reason = 'sign_in_required'
+  if (!user) calling.reason = 'sign_in_required'
   if (user) {
     const today = iso().slice(0, 10)
     const month = today.slice(0, 7)
@@ -71,13 +72,14 @@ export async function session(env: Env, existing: Session | null, ip: string) {
     calling.quota = { usedToday: counts.today, usedThisMonth: counts.total, dailyLimit, monthlyLimit }
     const global = await env.DB.prepare('SELECT count(*) AS n FROM calls WHERE is_demo=? AND created_at>=?')
       .bind(Number(demo), today).first<number>('n')
-    if ((global ?? 0) >= Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY))
-      calling.reason ??= 'daily_cap_reached'
-    if (!demo && (counts.today >= dailyLimit || counts.total >= monthlyLimit)) calling.reason ??= 'quota_reached'
+    if (!demo && (counts.today >= dailyLimit || counts.total >= monthlyLimit)) calling.reason = 'quota_reached'
+    else if ((global ?? 0) >= Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY))
+      calling.reason = 'daily_cap_reached'
+    else if (env.REAL_CALLS_ENABLED !== 'true') calling.reason = 'calls_disabled'
     activeCallId = await env.DB.prepare(`SELECT id FROM calls WHERE user_id=? AND is_demo=?
-      AND (?=0 OR session_id=?) AND state IN ('queued','ringing','connected','ending','summarising')
-      ORDER BY created_at DESC LIMIT 1`)
-      .bind(user.id, Number(demo), Number(demo), existing?.id_hash ?? null).first<string>('id')
+      AND (?=0 OR session_id=?) AND ${active}
+      ORDER BY created_at DESC,rowid DESC LIMIT 1`)
+      .bind(user.id, Number(demo), Number(demo), existing?.id_hash ?? null,cutoff(Date.now())).first<string>('id')
   }
   calling.allowed = !calling.reason
   const languages = z.array(LanguageSchema).parse(env.SUPPORTED_LANGUAGES.split(',').map(s => s.trim()))

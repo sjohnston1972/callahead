@@ -13,6 +13,11 @@ export async function hash(text: string) {
 }
 
 const errors = {
+  sign_in_required: [401, 'Sign in to continue'],
+  quota_reached: [429, 'Call limit reached'],
+  calls_disabled: [503, 'Calls are switched off'],
+  recent_check_exists: [409, 'Confirm another call to this branch'],
+  stale_preview: [409, 'Please make a new preview'],
   invalid_request: [400, 'Invalid request'],
   not_allowed: [403, 'Action not allowed'],
   not_found: [404, 'Not found'],
@@ -22,11 +27,12 @@ const errors = {
 } as const
 
 export class Failure extends Error {
-  constructor(readonly code: keyof typeof errors, readonly retryAfterSeconds?: number) {
+  constructor(readonly code: keyof typeof errors, readonly retryAfterSeconds?: number, readonly detail?: string) {
     super(code)
   }
   response() {
-    const [status, message] = errors[this.code]
+    const [status, fallback] = errors[this.code]
+    const message = this.detail ?? fallback
     const body: ErrorResponse = { error: { code: this.code, message, retryAfterSeconds: this.retryAfterSeconds } }
     const headers = new Headers({ 'Cache-Control': 'no-store' })
     if (this.retryAfterSeconds) headers.set('Retry-After', String(this.retryAfterSeconds))
