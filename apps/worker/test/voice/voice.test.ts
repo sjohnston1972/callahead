@@ -67,10 +67,11 @@ describe('routes', () => {
     )
 
   it('passes signed webhooks to the right call and blocks unsigned ones', async () => {
-    const fields = { CallStatus: 'ringing' }
+    const fields = { CallSid: 'CA1', CallStatus: 'ringing' }
     const good = sign('https://callahead.test/twilio/status/c1', fields)
     expect((await post('/twilio/status/c1', fields, good)).status).toBe(200)
     expect(reached).toEqual(['c1 /status'])
+    expect(sentToSession.at(-1)).toContain(`"callSid":"${fields.CallSid}"`)
     expect((await post('/twilio/status/c2', fields, good)).status).toBe(403)
     expect((await post('/twilio/voice/c1', fields, 'bad')).status).toBe(403)
     expect(reached).toHaveLength(1)

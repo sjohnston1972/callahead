@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CallEventSchema } from '@callahead/contract'
-import { fakeCall } from './fake-call'
+import { fakeCall, testPlan } from './fake-call'
 
 // ---------- A pretend Claude and Twilio ----------
 
@@ -10,6 +10,9 @@ let speeches: Speech[]
 /** What the note-taker and the final check return. */
 let notes: object[]
 let review: object | 'fail'
+/** What Claude thinks of a typed question. */
+let screen: object | 'fail'
+let screened: string[]
 let requests: { system: string; messages: { role: string; content: unknown }[] }[]
 let twilio: (url: string, body: URLSearchParams) => Response | Promise<Response>
 let twilioCalls: { url: string; body: URLSearchParams }[]
@@ -57,6 +60,8 @@ beforeEach(() => {
   notes = []
   review = { answers: [], summary: 'A summary.' }
   requests = []
+  screen = { personal: false, suitable: true }
+  screened = []
   twilioCalls = []
   twilio = () => Response.json({ sid: 'CA1' })
   vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
@@ -71,6 +76,11 @@ beforeEach(() => {
       requests.push(structuredClone(request) as never)
       const next = speeches.shift()
       return next === undefined ? Response.json({ error: { message: 'secret words' } }, { status: 400 }) : stream(next, init.signal)
+    }
+    if (JSON.stringify(request.system).includes('A customer typed a question')) {
+      screened.push(JSON.stringify(request.messages))
+      if (screen === 'fail') return Response.json({}, { status: 400 })
+      return Response.json(message([{ type: 'text', text: JSON.stringify(screen) }], 'end_turn'))
     }
     const isReview = request.model.includes('sonnet')
     if (isReview && review === 'fail') return Response.json({}, { status: 400 })
@@ -131,6 +141,34 @@ describe('placing a call', () => {
     twilio = () => Response.json({ sid: 'CA9' })
     await call.ask('end', {})
     expect(twilioCalls.at(-1)?.url).toContain('/Calls/CA9.json')
+  })
+
+  it('can end a call that is ringing when only the status updates know its ID', async () => {
+    const call = fakeCall()
+    twilio = () => Promise.reject(new Error('connection lost'))
+    await call.start()
+    await call.status('ringing', 1, 'CA9')
+    twilio = () => Response.json({ sid: 'CA9' })
+    await call.ask('end', {})
+    expect(twilioCalls.at(-1)?.url).toContain('/Calls/CA9.json')
+  })
+
+  it('ends the call as soon as its ID is known, if the user has already pressed end', async () => {
+    const call = fakeCall()
+    twilio = () => Promise.reject(new Error('connection lost'))
+    await call.start()
+    await call.ask('end', {})
+    twilio = () => Response.json({ sid: 'CA9' })
+    await call.status('ringing', 1, 'CA9')
+    expect(twilioCalls.at(-1)?.url).toContain('/Calls/CA9.json')
+  })
+
+  it('does not ring anyone if the question is not fit to ask', async () => {
+    screen = { personal: true, suitable: true }
+    const call = fakeCall({}, { ...testPlan, customQuestion: 'Can Jane Smith of 14 High Street use the door?' })
+    expect((await call.start()).status).toBe(400)
+    expect(twilioCalls).toHaveLength(0)
+    expect(call.disk.size).toBe(0)
   })
 
   it('marks a call as failed if Twilio never mentions it', async () => {
@@ -263,6 +301,48 @@ describe('the conversation', () => {
     expect(caption).toMatchObject({ original: 'Is there a...' })
   })
 
+  it.each([
+    ['a name', { personal: true, suitable: true }],
+    ['an insult', { personal: false, suitable: false }],
+    ['something we could not check', 'fail' as const],
+  ])('never passes on %s', async (_, result) => {
+    const call = await connected('Next question?')
+    screen = result
+    expect(await (await call.followUp('Some words')).json()).toMatchObject({ status: 'failed' })
+    await call.staffSay('Yes.')
+    expect(lastRequest()).not.toContain('Some words')
+  })
+
+  it('checks a question once when it is sent twice at the same moment', async () => {
+    const call = await connected()
+    const replies = await Promise.all([call.followUp('Is there parking?'), call.followUp('Is there parking?')])
+    const [first, second] = await Promise.all(replies.map((reply) => reply.json()))
+    expect(first).toEqual(second)
+    expect(screened).toHaveLength(1)
+    expect((await call.state()).followUps).toHaveLength(1)
+  })
+
+  it('does not count a question as asked when staff heard only the words before it', async () => {
+    const call = await connected({ pieces: ['Thank you very much. [F1] Steps? ', 'Please say.'] })
+    await call.followUp('Steps?')
+    await call.staffSay('Yes.')
+    await call.relay({ type: 'interrupt', utteranceUntilInterrupt: 'Thank you very much. S' })
+    expect((await call.state()).followUps[0]?.status).toBe('accepted')
+  })
+
+  it('corrects the right speech when an interruption is reported late', async () => {
+    const call = await connected('Right. [F1] Do you use a separate fryer?', 'Is there a step-free route?', 'Sorry.')
+    await call.followUp('Do you use a separate fryer?')
+    await call.staffSay('Yes.')
+    await call.staffSay('Hold on.') // cuts off F1, but Twilio has not said so yet
+    expect((await call.state()).followUps[0]?.status).toBe('spoken')
+    await call.relay({ type: 'interrupt', utteranceUntilInterrupt: 'Right. Do you' })
+    expect((await call.state()).followUps[0]?.status).toBe('accepted')
+    await call.staffSay('Go on.')
+    expect(lastRequest()).toContain('Right. Do you...')
+    expect(lastRequest()).toContain('Is there a step-free route?') // the newer words are untouched
+  })
+
   it('keeps only words that were really sent when staff speak while Claude is writing', async () => {
     const call = await connected({ pieces: ['Is there ', 'a step-free ', 'route?'], never: true }, 'Pardon?')
     const first = call.staffSay('Yes.')
@@ -307,6 +387,19 @@ describe('the conversation', () => {
     await vi.advanceTimersByTimeAsync(40_000)
     expect(call.sent.at(-1)?.type).toBe('end')
     expect((await call.state()).outcome).toBe('staff_ended')
+  })
+
+  it('is not fooled by its own voice when nobody answers', async () => {
+    vi.useFakeTimers()
+    const call = await connected('Do any dishes contain peanuts?')
+    await call.staffSay('Yes.')
+    await vi.advanceTimersByTimeAsync(31_000)
+    await call.voice('on')
+    await call.voice('off')
+    await vi.advanceTimersByTimeAsync(80_000)
+    expect(call.spoken().match(/still there/g)).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(call.sent.at(-1)?.type).toBe('end')
   })
 
   it('introduces itself even if a noise was mistaken for speech', async () => {
@@ -370,6 +463,24 @@ describe('the conversation', () => {
     expect(lastRequest()).toContain('Do any dishes contain peanuts?')
     const numbers = call.events().map(({ seq }) => seq)
     expect(new Set(numbers).size).toBe(numbers.length)
+  })
+
+  it('answers staff after a restart in the middle of a reply', async () => {
+    const call = await connected({ pieces: ['Lost ', 'words'], never: true }, 'Do any dishes contain peanuts?')
+    void call.staffSay('Yes, ask me.')
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    await call.restart()
+    await vi.waitFor(() => expect(call.spoken()).toContain('Do any dishes contain peanuts?'))
+    expect(lastRequest()).toContain('Yes, ask me.')
+  })
+
+  it('remembers after a restart which typed question it was asking', async () => {
+    const call = await connected('[F1] Do you use a separate fryer?', 'Thank you.')
+    await call.followUp('Do you use a separate fryer?')
+    await call.staffSay('Yes.')
+    await call.restart()
+    await call.staffSay('No, just the one.')
+    expect((await call.state()).followUps[0]?.status).toBe('spoken')
   })
 
   it('hangs up after a restart in the middle of its goodbye', async () => {
@@ -452,6 +563,54 @@ describe('answers', () => {
     const call = await afterCall({ answers: [answer({ value })], summary: 'x' }, undefined, noted.map(answer))
     await call.alarm()
     expect((await call.state()).findings[0]).toMatchObject({ status, value: final })
+  })
+
+  it('drops the words of good news that the notes do not support', async () => {
+    const good = answer({ value: 'yes', text: 'Staff confirmed a separate fryer.', staff_quote: 'Yes.' })
+    const bad = answer({ value: 'no', text: 'Staff said the fryer is shared.', caveats: ['Shared fryer.'] })
+    const call = await afterCall({ answers: [good], summary: 'x' }, 'Yes. But the fryer is shared.', [bad])
+    await call.alarm()
+    const [finding] = (await call.state()).findings
+    expect(finding).toMatchObject({ status: 'unsure', caveats: ['Shared fryer.'], eligibleForSharing: false })
+    expect(JSON.stringify(finding)).not.toContain('confirmed a separate')
+  })
+
+  it('uses the words of the less favourable answer, and does not share it', async () => {
+    const partly = answer({ value: 'partial', text: 'Staff said only the rice has none.', caveats: ['Only the rice.'] })
+    const call = await afterCall({ answers: [answer({ value: 'yes', text: 'All fine.' })], summary: 'x' }, undefined, [partly])
+    await call.alarm()
+    expect((await call.state()).findings[0]).toMatchObject({
+      value: 'partial', text: 'Staff said only the rice has none.', caveats: ['Only the rice.'], eligibleForSharing: false,
+    })
+  })
+
+  it.each([
+    ['unsure', 'not_asked'], // "ask the kitchen about the rest" is not an answer
+    ['answered', 'unsure'], // the two disagree, so we say that we do not know
+  ])('when the notes say %s and the check says it was not asked, it is %s', async (noted, status) => {
+    const reviewed = { answers: [answer({ status: 'not_asked', value: 'unknown', staff_quote: '' })], summary: 'x' }
+    const call = await afterCall(reviewed, undefined, [answer({ status: noted })])
+    await call.alarm()
+    expect((await call.state()).findings[0]).toMatchObject({ status, value: 'unknown' })
+  })
+
+  it('ignores notes that contradict each other', async () => {
+    const call = await afterCall({ answers: [answer({ value: 'yes' })], summary: 'x' }, undefined, [answer({ value: 'no' }), answer({ value: 'yes' })])
+    expect((await call.state()).findings).toEqual([])
+    await call.alarm()
+    expect((await call.state()).findings[0]).toMatchObject({ status: 'unsure', value: 'unknown' })
+  })
+
+  it('does not start talking again when a fault is reported after the end', async () => {
+    const call = await connected()
+    await call.status('completed', 5)
+    const sent = call.sent.length
+    await call.relay({ type: 'error', description: 'x' })
+    await call.relay({ type: 'info', name: 'clientSpeaking', value: 'off' })
+    expect(call.sent).toHaveLength(sent)
+    expect((await call.state()).state).toBe('summarising')
+    await call.alarm()
+    expect((await call.state()).state).toBe('complete')
   })
 
   it('does not choose between two checked answers to the same question', async () => {

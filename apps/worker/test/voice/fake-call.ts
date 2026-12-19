@@ -62,7 +62,7 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
     disk,
     alarmAt: () => alarmAt,
     start: () => ask('start', { callId: 'c1', to: '+447700900123', plan }),
-    status: (status: string, sequence: number) => ask('status', { status, sequence }),
+    status: (status: string, sequence: number, callSid?: string) => ask('status', { status, sequence, callSid }),
     staffSay: (voicePrompt: string, last = true) => relay({ type: 'prompt', voicePrompt, lang: 'en', last }),
     followUp: (text: string, clientMessageId = 'm1') => ask('messages', { text, clientMessageId }),
     hangUp: (code = 1000) => session.webSocketClose(socket as unknown as WebSocket, code),

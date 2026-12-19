@@ -40,7 +40,11 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
   if (action === 'status') {
     return askSession(env, callId, 'status', {
       method: 'POST',
-      body: JSON.stringify({ status: fields.CallStatus ?? 'unknown', sequence: Number(fields.SequenceNumber) || 0 }),
+      body: JSON.stringify({
+        status: fields.CallStatus ?? 'unknown',
+        sequence: Number(fields.SequenceNumber) || 0,
+        callSid: fields.CallSid,
+      }),
     })
   }
   // connect-ended: the conversation is over, so hang up.

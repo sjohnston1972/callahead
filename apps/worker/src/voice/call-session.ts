@@ -20,7 +20,6 @@ import {
   type CallPlan,
   CallPlanSchema,
   EndCallSchema,
-  hasPersonalDetails,
   introduction,
   labelRemover,
   PHRASES,
@@ -30,11 +29,15 @@ import {
 } from './agent'
 import { LiveEvents } from './live-events'
 import { describe, parseRelayMessage, type RelayMessage, type RelayReply, spokenText } from './relay-messages'
-import { finalFindings, type QuestionToCheck, type Review, reviewCall, takeNotes, type TranscriptLine } from './review'
+import { finalFindings, isFitToAsk, type QuestionToCheck, type Review, reviewCall, takeNotes, type TranscriptLine } from './review'
 import { createCall, hangUp, relayTwiml, TwilioRefusal } from './twilio'
 
 const StartSchema = z.object({ callId: z.string(), to: PhoneNumberSchema, plan: CallPlanSchema })
-const StatusSchema = z.object({ status: z.string(), sequence: z.number().int().nonnegative() })
+const StatusSchema = z.object({
+  status: z.string(),
+  sequence: z.number().int().nonnegative(),
+  callSid: z.string().optional(),
+})
 
 const SPEAK_FIRST_AFTER_MS = 3_000
 const FILLER_AFTER_MS = 1_500
@@ -83,6 +86,8 @@ type StoredCall = {
   /** Answers so far, by question ID or typed-question label. */
   findings: Record<string, Finding>
   followUps: TypedQuestion[]
+  /** Our last two speeches, newest first. An interruption can be about either of them. */
+  recent: Speech[]
 
   summaryText?: string
   reviewAttempts: number
@@ -106,8 +111,8 @@ type Speech = {
   /** How much of `text` is already in the history, and the place of the last part. */
   saved: number
   historyIndex?: number
-  /** Typed questions in this speech. Each counts as asked once `until` characters have been heard. */
-  asked: { label: string; until: number }[]
+  /** Typed questions in this speech, and where each one starts. */
+  asked: { label: string; from: number }[]
 }
 
 export class CallSession implements DurableObject {
@@ -119,7 +124,6 @@ export class CallSession implements DurableObject {
   // About the current moment in the conversation. Not saved.
   private turn: AbortController | undefined
   private speech: Speech | undefined
-  private lastSpeech: Speech | undefined
   private interruptedAfter: string | undefined
   private staffUtteranceId: string | undefined
   private heardOurVoice = false
@@ -128,6 +132,9 @@ export class CallSession implements DurableObject {
   private introTimer: Timer
   private endTimer: Timer
   private silenceTimer: Timer
+  private askedIfThere = false
+  /** Typed questions that are being checked, so that one sent twice is checked once. */
+  private readonly checking = new Map<string, Promise<Response>>()
 
   constructor(
     protected readonly ctx: DurableObjectState,
@@ -138,7 +145,10 @@ export class CallSession implements DurableObject {
     void ctx.blockConcurrencyWhile(async () => {
       this.call = await ctx.storage.get<StoredCall>('call')
       // After a restart in the middle of a call, the timers are gone. Start them again.
-      if (this.call?.state === 'connected') this.watchSilence(this.call)
+      if (this.call?.state === 'connected') {
+        this.watchSilence(this.call)
+        this.introTimer = setTimeout(() => this.pickUp(), 0)
+      }
       if (this.call?.state === 'ending') this.hangUpIn(GIVE_UP_AFTER_MS)
     })
   }
@@ -191,6 +201,9 @@ export class CallSession implements DurableObject {
 
   private async start({ callId, to, plan }: z.infer<typeof StartSchema>): Promise<Response> {
     if (this.call) return new Response('Already started', { status: 409 })
+    if (plan.customQuestion && !(await this.fitToAsk(plan.customQuestion))) {
+      return new Response('Please write your question without names or contact details', { status: 400 })
+    }
     // Save first: Twilio can ask for instructions before createCall returns.
     const call: StoredCall = {
       callId,
@@ -206,6 +219,7 @@ export class CallSession implements DurableObject {
       transcript: [],
       findings: {},
       followUps: [],
+      recent: [],
       reviewAttempts: 0,
       sealed: false,
       overdueAt: Date.now() + Number(this.env.MAX_CALL_SECONDS) * 1000 + SPARE_MS,
@@ -237,6 +251,12 @@ export class CallSession implements DurableObject {
   }
 
   private async updateStatus(call: StoredCall, update: z.infer<typeof StatusSchema>): Promise<Response> {
+    if (update.callSid && !call.twilioCallSid) {
+      call.twilioCallSid = update.callSid
+      this.save()
+      // The user ended the call before we knew its ID.
+      if (call.outcome === 'user_ended') await hangUp(this.env, update.callSid).catch(() => undefined)
+    }
     if (update.sequence > call.statusSequence) {
       call.statusSequence = update.sequence
       call.twilioStatus = update.status
@@ -326,6 +346,8 @@ export class CallSession implements DurableObject {
         const question = questions.find(({ key }) => key === note.key)
         // Once the check after the call has started, its answers are the ones that count.
         if (!question || call.revision > 0) continue
+        // Staff may have cut a typed question off since then, so this cannot be its answer.
+        if (call.followUps.some(({ label, status }) => label === note.key && status !== 'spoken')) continue
         const finding: Finding = {
           id: call.findings[note.key]?.id ?? crypto.randomUUID(),
           questionId: question.questionId,
@@ -405,22 +427,37 @@ export class CallSession implements DurableObject {
 
   // ---------- Questions typed by the user ----------
 
-  private addFollowUp(call: StoredCall, body: unknown): Response {
+  private fitToAsk(text: string): Promise<boolean> {
+    return isFitToAsk(this.claude(5_000), this.env.CALL_MODEL, text)
+  }
+
+  private async addFollowUp(call: StoredCall, body: unknown): Promise<Response> {
     const request = FollowUpRequestSchema.safeParse(body)
     if (!request.success) return new Response('Invalid message', { status: 400 })
     const { clientMessageId, text } = request.data
-    let followUp = call.followUps.find((known) => known.clientMessageId === clientMessageId)
-    if (!followUp) {
-      if (call.state !== 'connected' || call.outcome) return new Response('The call is not connected', { status: 409 })
-      if (call.followUps.length >= MAX_FOLLOW_UPS) return new Response('Too many messages', { status: 429 })
+    const known = call.followUps.find((followUp) => followUp.clientMessageId === clientMessageId)
+    if (known) return followUpReply(known)
+    const open = () => call.state === 'connected' && !call.outcome
+    if (!open()) return new Response('The call is not connected', { status: 409 })
+    if (call.followUps.length + this.checking.size >= MAX_FOLLOW_UPS) return new Response('Too many messages', { status: 429 })
+
+    const check = async () => {
+      const fit = await this.fitToAsk(text)
       const label = `F${call.followUps.length + 1}`
-      followUp = { label, messageId: crypto.randomUUID(), clientMessageId, text, status: 'accepted' }
+      const followUp: TypedQuestion = { label, messageId: crypto.randomUUID(), clientMessageId, text, status: 'accepted' }
       call.followUps.push(followUp)
-      // Contact details are never read out to staff.
-      this.setFollowUp(followUp, hasPersonalDetails(text) ? 'failed' : 'accepted')
+      // "failed" means that staff never hear it. The call may also have ended during the check.
+      this.setFollowUp(followUp, fit && open() ? 'accepted' : 'failed')
+      this.save()
       this.note(`typed question ${label}: ${followUp.status}`, text)
+      return followUpReply(followUp)
     }
-    return Response.json({ messageId: followUp.messageId, status: followUp.status }, { status: 202 })
+    let checking = this.checking.get(clientMessageId)
+    if (!checking) {
+      checking = check().finally(() => this.checking.delete(clientMessageId))
+      this.checking.set(clientMessageId, checking)
+    }
+    return (await checking).clone()
   }
 
   private setFollowUp(followUp: TypedQuestion, status: FollowUpStatus): void {
@@ -447,7 +484,12 @@ export class CallSession implements DurableObject {
     if (!message) return this.note('message not understood')
     const partial = message.type === 'prompt' && !message.last
     if (!partial) this.note(describe(message), spokenText(message))
-    this.watchSilence(call)
+    // The phone call is over. Last words still count, but nothing may start again.
+    if (call.state === 'summarising' && message.type !== 'prompt' && message.type !== 'interrupt') return
+    const ourVoice = message.type === 'info' && message.name === 'agentSpeaking'
+    if (!ourVoice) this.askedIfThere = false
+    // After "are you still there?", the sound of our own voice does not count as an answer.
+    if (!this.askedIfThere) this.watchSilence(call)
 
     switch (message.type) {
       case 'setup':
@@ -515,7 +557,15 @@ export class CallSession implements DurableObject {
     this.introTimer = setTimeout(() => this.introduce(call, '(Nobody has spoken yet.)'), SPEAK_FIRST_AFTER_MS)
   }
 
-  /** Makes sure that a call never stays silent for ever. Runs again after every sign of life. */
+  /** After a restart: if staff are still waiting for an answer, give it now. */
+  private pickUp(): void {
+    const { call } = this
+    if (!call || call.state !== 'connected' || call.outcome || this.turn) return
+    if (call.history.length === 0) this.waitToIntroduce(call)
+    else if (call.history.at(-1)?.role === 'user') void this.reply(call)
+  }
+
+  /** Makes sure that a call never stays silent for ever. Runs again after every sign of life from staff. */
   private watchSilence(call: StoredCall): void {
     clearTimeout(this.silenceTimer)
     const after = (delay: number, next: () => void) => {
@@ -526,6 +576,7 @@ export class CallSession implements DurableObject {
       }, delay)
     }
     after(CHECK_SILENCE_MS, () => {
+      this.askedIfThere = true
       call.history.push({ role: 'assistant', content: PHRASES.stillThere })
       this.sayFixed(call, PHRASES.stillThere)
       after(END_SILENCE_MS - CHECK_SILENCE_MS, () => {
@@ -546,7 +597,7 @@ export class CallSession implements DurableObject {
   }
 
   private sayFixed(call: StoredCall, text: string, interruptible = true): void {
-    this.lastSpeech = undefined
+    call.recent = []
     this.heardOurVoice = false
     this.sendToTwilio({ type: 'text', token: text, last: true, lang: call.plan.spokenLang, interruptible })
     this.recordSpeech(call, { utteranceId: crypto.randomUUID(), text })
@@ -578,12 +629,14 @@ export class CallSession implements DurableObject {
   }
 
   /** Staff have finished speaking: get Claude's answer and speak it while it is being written. */
-  private async reply(call: StoredCall, staffText: string): Promise<void> {
+  private async reply(call: StoredCall, staffText?: string): Promise<void> {
     const turn = new AbortController()
     this.turn = turn
     const startedAt = Date.now()
-    call.history.push({ role: 'user', content: [...call.toolResults, { type: 'text', text: staffText }] })
-    call.toolResults = []
+    if (staffText !== undefined) {
+      call.history.push({ role: 'user', content: [...call.toolResults, { type: 'text', text: staffText }] })
+      call.toolResults = []
+    }
     this.save()
     this.heardOurVoice = false
     const speech: Speech = { utteranceId: crypto.randomUUID(), text: '', saved: 0, asked: [] }
@@ -611,11 +664,7 @@ export class CallSession implements DurableObject {
     }
 
     // Claude writes a label such as [F1] where it asks a typed question. That is how we know it was asked.
-    // Claude may use other words, so hearing half the length of the question is enough.
-    const removeLabels = labelRemover((label) => {
-      const question = call.followUps.find((followUp) => followUp.label === label)?.text ?? ''
-      speech.asked.push({ label, until: speech.text.length + held.length + question.length / 2 })
-    })
+    const removeLabels = labelRemover()
 
     try {
       const claude = this.claude(GIVE_UP_AFTER_MS * 2)
@@ -637,15 +686,17 @@ export class CallSession implements DurableObject {
         stream.on('text', (piece) => {
           if (turn.signal.aborted) return
           progress()
-          const words = removeLabels(piece)
+          const { words, labels } = removeLabels(piece)
+          const soFar = speech.text.length + held.length
+          const space = newRound && soFar ? ' ' : ''
+          for (const { label, at } of labels) speech.asked.push({ label, from: soFar + space.length + at })
           if (!words) return
           if (!speech.text && !held) {
             clearTimeout(filler)
             this.note(`first words ready after ${Date.now() - startedAt} ms`)
           }
-          const spaced = newRound && speech.text ? ` ${words}` : words
           newRound = false
-          speak(spaced, false)
+          speak(space + words, false)
           // Show each sentence as soon as it is complete.
           if (/[.?!]\s*$/.test(speech.text)) this.caption(speech.utteranceId, 'assistant', speech.text, false)
         })
@@ -687,7 +738,7 @@ export class CallSession implements DurableObject {
   private endSpeech(call: StoredCall, speech: Speech): void {
     this.speech = undefined
     if (!speech.text) return
-    this.lastSpeech = speech
+    call.recent = [speech, ...call.recent].slice(0, 2)
     this.recordSpeech(call, speech)
   }
 
@@ -708,12 +759,14 @@ export class CallSession implements DurableObject {
 
   /** Staff spoke over the agent: forget the words they did not hear. */
   private interrupted(call: StoredCall, heard: string): void {
-    // If the next reply has not started to sound, staff cut off the one before it. Then the next one goes on.
-    if (this.speech?.text) this.stopTurn()
-    const speech = this.lastSpeech
-    this.confirmAsked(call, heard.length)
-    this.lastSpeech = undefined
+    // The report can arrive after we have started the next reply. So find the speech that these words belong to.
+    const current = this.speech?.text ? [this.speech] : []
+    const speeches = [...current, ...call.recent]
+    const speech = speeches.find(({ text }) => heard && text.trim().startsWith(heard)) ?? speeches[0]
     if (!speech) return
+    if (speech === this.speech) this.stopTurn()
+    this.confirmAsked(call, speech, heard.length)
+    call.recent = call.recent.filter((other) => other !== speech)
     this.interruptedAfter = heard
     const line = call.transcript.find(({ id }) => id === speech.utteranceId)
     if (line) line.text = heard
@@ -730,12 +783,14 @@ export class CallSession implements DurableObject {
   }
 
   /** Typed questions that staff have heard are "spoken". If staff cut one off, it waits to be asked again. */
-  private confirmAsked(call: StoredCall, heard = Infinity): void {
-    const speech = this.lastSpeech
-    for (const { label, until } of speech?.asked ?? []) {
+  private confirmAsked(call: StoredCall, speech = call.recent[0], heard = Infinity): void {
+    for (const { label, from } of speech?.asked ?? []) {
       const followUp = call.followUps.find((known) => known.label === label)
       if (!speech || !followUp || followUp.status === 'failed') continue
-      const status = until <= Math.min(heard, speech.text.length) ? 'spoken' : 'accepted'
+      // The question runs to the next question mark. A missing last letter or two does not matter.
+      const length = speech.text.slice(from).search(/[?]/)
+      const end = length < 0 ? speech.text.trimEnd().length : from + length
+      const status = end > from && Math.min(heard, speech.text.length) >= end - 2 ? 'spoken' : 'accepted'
       if (followUp.status !== status) this.setFollowUp(followUp, status)
     }
   }
@@ -777,7 +832,7 @@ export class CallSession implements DurableObject {
 
   /** Something broke: apologise, end the call, and keep the answers so far. */
   private fail(call: StoredCall, reason: string): void {
-    if (call.outcome) return
+    if (call.outcome || call.state === 'summarising' || isTerminalState(call.state)) return
     console.error('Conversation failed:', reason)
     this.note(`failed: ${reason}`)
     call.outcome = 'failed'
@@ -832,6 +887,10 @@ export class CallSession implements DurableObject {
     const lines = await this.ctx.storage.list<LogLine>({ prefix: 'log:' })
     return [...lines.values()]
   }
+}
+
+function followUpReply({ messageId, status }: TypedQuestion): Response {
+  return Response.json({ messageId, status }, { status: 202 })
 }
 
 /** The kind of error, never its full message, which can contain what was said. */

@@ -340,7 +340,7 @@ Public `CallState` values are exactly those in `Frontend.md`. Internal sub-state
 1. **Disclose first**, in the spoken language: "Hello, I'm an automated assistant calling for a customer who [can't make phone calls / doesn't speak Portuguese]. This call is being turned into text for them. May I ask you a few quick questions about allergies and access?" Proceed only on agreement.
 2. Always say yes if asked whether it is a robot or AI.
 3. Ask only the selected questions, one at a time, in plain words; each spoken turn under about 25 words. Question wording follows the table in `Frontend.md` screen 03.
-4. Ask typed follow-ups at the next natural pause, translated into the spoken language. Follow-ups are capped at 300 characters by the frontend and screened server-side for personal details before being spoken.
+4. Ask typed follow-ups at the next natural pause, translated into the spoken language. Follow-ups are capped at 300 characters by the frontend. Before they are spoken, the server screens them, and the customer's own question before the call, with a pattern for contact details and a fast model that looks for names, addresses, abuse and instructions. If the screening fails, the question is not asked.
 5. Never book, agree to anything, give medical advice, or argue. Accept "I don't know" and move on.
 6. Close with a short readback for confirmation, then thank staff.
 
@@ -373,6 +373,7 @@ The speaking model does not take notes. In rehearsals on 19 Dec 2026, saving fin
 - Every event gets the next `seq`. During the call, events and typed questions are kept in the storage of the `CallSession` Durable Object, not in D1. Saved events are replayed for `Last-Event-ID` and `?after=`.
 - Interim captions are sent with `final: false` and replaced by `utteranceId`; only final captions are persisted. Interim captions use up `seq` numbers, so **gaps in `seq` after a reconnect are normal** and nothing needs to be reloaded because of them.
 - A final caption can be sent again with the same `utteranceId`, when staff interrupt and heard less than was sent.
+- A finding shown during the call is a draft. A draft can disappear, because a typed question turned out not to have been asked. So after the final state, the browser loads the snapshot and shows only its findings.
 - The server closes the stream after the final state. The browser must not reconnect then. A browser that stops reading is disconnected, and catches up when it reconnects.
 - `GET /api/v1/calls/:id` returns the snapshot: state, `lastSeq`, final captions, findings, follow-ups, `revision`.
 

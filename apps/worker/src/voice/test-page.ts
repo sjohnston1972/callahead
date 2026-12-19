@@ -86,6 +86,11 @@ function row(list, id, className, title, text) {
   return item
 }
 
+function showFinding(f) {
+  row($('findings'), 'f-' + f.id, '', (labels[f.topic] ?? 'Your question') + ': ' + f.status.replace('_', ' ') + ', need met: ' + f.value,
+    [f.text, ...f.caveats.map((c) => 'Note: ' + c)].join(' '))
+}
+
 let pending = {}
 const messageStatus = {}
 
@@ -101,9 +106,7 @@ function show(event) {
     row($('captions'), 'c-' + event.utteranceId, event.speaker + (event.final ? '' : ' live'),
       event.speaker === 'staff' ? 'Restaurant' : 'CallAhead', event.original).scrollIntoView({ block: 'nearest' })
   } else if (event.type === 'finding') {
-    const f = event.finding
-    row($('findings'), 'f-' + f.id, '', (labels[f.topic] ?? 'Your question') + ': ' + f.status.replace('_', ' ') + ', need met: ' + f.value,
-      [f.text, ...f.caveats.map((c) => 'Note: ' + c)].join(' '))
+    showFinding(event.finding)
   } else if (event.type === 'message') {
     messageStatus[event.messageId] = event.status // it can arrive before the reply to our request
     const item = document.getElementById('m-' + event.messageId)
@@ -113,7 +116,12 @@ function show(event) {
 
 async function showSummary() {
   const reply = await api('calls/' + callId)
-  if (reply.ok) $('summary').textContent = (await reply.json()).summaryText ?? ''
+  if (!reply.ok) return
+  const end = await reply.json()
+  $('summary').textContent = end.summaryText ?? ''
+  // Only checked answers stay on the page.
+  $('findings').replaceChildren()
+  end.findings.forEach(showFinding)
 }
 
 async function follow() {
@@ -163,15 +171,14 @@ $('ask').addEventListener('submit', async (submit) => {
   if (!text || $('send').disabled) return
   if (text !== pending.text) pending = { text, id: crypto.randomUUID() } // a retry keeps its ID
   $('send').disabled = true
-  let reply
   try {
-    reply = await api('calls/' + callId + '/messages', { method: 'POST', body: JSON.stringify({ clientMessageId: pending.id, text }) })
-  } catch { $('status').textContent = 'Not sent. Try again.'; return } finally { $('send').disabled = finished }
-  if (!reply.ok) { $('status').textContent = await reply.text(); return }
-  pending = {}
-  const { messageId, status } = await reply.json()
-  row($('messages'), 'm-' + messageId, '', messageStatus[messageId] ?? status, text)
-  $('question').value = ''
+    const reply = await api('calls/' + callId + '/messages', { method: 'POST', body: JSON.stringify({ clientMessageId: pending.id, text }) })
+    if (!reply.ok) { $('status').textContent = await reply.text(); return }
+    const { messageId, status } = await reply.json()
+    row($('messages'), 'm-' + messageId, '', messageStatus[messageId] ?? status, text)
+    pending = {}
+    if ($('question').value.trim() === text) $('question').value = ''
+  } catch { $('status').textContent = 'Not sent. Try again.' } finally { $('send').disabled = finished }
 })
 $('end').addEventListener('click', () => api('calls/' + callId + '/end', { method: 'POST' }))
 </script>
