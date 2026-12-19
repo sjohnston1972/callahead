@@ -1,0 +1,550 @@
+# CallAhead - System Build Specification
+
+**Product:** CallAhead
+**Host:** `callahead.clydeford.net` (Cloudflare; host kept configurable)
+**Purpose:** Twilio Voice AI Hackathon entry, Track 1 (The Voice AI Agent)
+**Hackathon deadline:** 26 Jan 2027, 01:00 GMT (25 Jan 2027, 5:00 PM PT). Internal deadline: 24 Jan 2027.
+**Lead builder:** Claude Code, orchestrating Codex and Antigravity (AGY) agents
+**Owner:** Steven (not a coder; see section 21)
+
+---
+
+## 0. Document map and precedence
+
+| Document | Location | Owns |
+|---|---|---|
+| System spec (this file) | `docs/SPEC.md` | Architecture, telephony, call behaviour, data model, backend rules, agent orchestration, milestones, frontend extensions in section 12 |
+| Frontend spec | `docs/frontend-spec/Frontend.md` | Screens, routes, design system, accessibility, frontend architecture, browser-facing `/api/v1` contract, frontend acceptance plan |
+| Screen references | `docs/frontend-spec/journey.png`, `docs/frontend-spec/conversation.png` | Layout references only |
+| Rendered copy | `docs/frontend-spec/CallAhead.html` | Same content as Frontend.md; not a source of truth |
+| Agent rules | `AGENTS.md` | Rules every coding agent follows |
+
+**Precedence rules**
+1. For UI, routes, accessibility and the browser-facing API, `Frontend.md` wins, except where section 12 of this file extends it.
+2. For telephony, call behaviour, data storage, security and orchestration, this file wins.
+3. Section 12 lists every place this file adds to or changes `Frontend.md`. Agents apply those changes and do not treat them as conflicts.
+4. Any other conflict: stop and ask Steven.
+
+## 1. The idea in one paragraph
+
+People with a hearing or speech disability, people with food allergies, and wheelchair users often cannot easily phone a restaurant to ask "is this place safe for me?", and in a foreign country the language barrier makes it worse. CallAhead finds a restaurant, checks its website for published allergen information, then has an AI voice agent phone the restaurant in the local language and ask the user's chosen questions about allergies, cross-contact, step-free access and an accessible toilet. The user follows the call as live, translated captions and can type follow-up questions. Answers are saved privately; the user can choose individual findings to publish, anonymously, for other users.
+
+## 2. Plain-English overview (for Steven)
+
+Think of it as a network path:
+
+- **The PWA** is the end user's device.
+- **The Cloudflare Worker** is the edge router: every request lands there first and is routed to static files, the API, or Twilio handlers.
+- **Twilio** is the carrier and SIP trunk. It places the real phone call over the PSTN.
+- **ConversationRelay** is a media gateway inside Twilio. It turns the restaurant's speech into text and our text into speech, and exchanges text with us over a WebSocket.
+- **The Durable Object `CallSession`** is a session border controller with its own session table. One instance per call holds call state, talks to the AI model, and streams captions to the user's screen.
+- **Claude (the LLM)** decides what to say next, records answers, and translates.
+- **D1** is the database: venues, findings, calls and published reports.
+
+```
+User's phone (CallAhead PWA)
+   |  HTTPS /api/v1  +  Server-Sent Events (live captions)
+   v
+Cloudflare Worker ----> D1 (venues, findings, calls, reports)
+   |        \
+   |         +--> Google Places API (search, details, photos, accessibility flags)
+   |         +--> Restaurant website (allergen check)
+   v
+Durable Object "CallSession" (one per call)
+   ^      |
+   |      +--> Anthropic API (Claude): conversation, tools, translation
+   |
+   | WebSocket (text in / text out)
+Twilio ConversationRelay (speech-to-text, text-to-speech, turn-taking)
+   |
+   | PSTN call
+   v
+Restaurant phone
+```
+
+## 3. Hackathon requirements
+
+| Requirement | How CallAhead meets it |
+|---|---|
+| Real-time voice agent using ConversationRelay, Agent Connect, Media Streams or Elastic SIP | ConversationRelay over WebSocket to a Cloudflare Durable Object |
+| Integrates an AI model | Anthropic Claude via API, with tool calls during the call |
+| Handles real-time speech, interruptions, latency | Streaming tokens, interrupt handling, filler phrases, target under 1 s to first spoken word |
+| Natural call, graceful errors | IVR navigation, hold handling, "call back later", voicemail detection, honest AI disclosure, typed follow-ups |
+| Public repo with open-source licence shown at the top | MIT licence, public GitHub repo |
+| Judges can trigger a call | `/demo` route (section 12.1): judge enters their own number and plays the restaurant |
+| Demo video under 3 minutes, live call within 15 s | Section 19 |
+| Optional architecture write-up | README architecture section built from sections 2 and 11 |
+
+ConversationRelay is used rather than Agent Connect because Agent Connect's SDK is Python-first and Cloudflare Workers are TypeScript-first. ConversationRelay is an accepted option. Do not switch without asking Steven.
+
+## 4. Users and scenarios
+
+**Personas**
+1. **Hearing or speech impaired diner:** cannot make the call; everything must work in text.
+2. **Traveller with a severe allergy:** can speak, but not the local language.
+3. **Wheelchair user:** needs a step-free route to a table and an accessible toilet.
+
+**Scenario A (headline demo, matches the Lisbon fixture in Frontend.md):** user in Lisbon with a peanut allergy, using a wheelchair, opens Casa Lima. The website check finds an allergen PDF listing peanuts in desserts. The user selects peanut ingredients, shared equipment, allergen menu, step-free entrance and accessible toilet, confirms Portuguese speech with English captions, and starts the call. Staff answer in Portuguese; captions appear in both languages; the user types "Do you use a separate fryer?"; the agent asks it. The summary shows answers grouped under Food allergies and Access. The user publishes the access findings only.
+
+**Scenario B:** another user checked a branch 10 days ago and published findings. They show with date and source. The app offers "Ask again" rather than calling automatically.
+
+**Scenario C:** staff say "we're busy, call back after 4". The agent agrees, ends politely, and the call is rescheduled.
+
+## 5. Scope
+
+### In scope (v1)
+1. Restaurant search by city and by "Use my location".
+2. Website allergen check with per-claim source links.
+3. Outbound AI call with user-selected questions, in the venue's language.
+4. Live captions with original and translation, and typed follow-ups.
+5. Private call summaries; opt-in publishing of selected findings; withdrawal.
+6. Community error reports.
+7. Accounts by email magic link; anonymous browsing.
+8. Call quotas and global spending caps.
+9. Judge demo mode.
+10. Warnings and caveats wherever findings are shown.
+
+### Stretch (only if all v1 milestones pass by 13 Jan)
+1. **Inbound callback line:** a restaurant that missed the call rings the Twilio number back; the agent recognises the caller ID and resumes the open enquiry.
+2. "Show to staff" card: the user's allergies translated into the local language, full screen.
+
+### Out of scope
+Payments, table booking, native apps, restaurant owner portal, storing call audio.
+
+## 6. Technology stack
+
+| Layer | Choice | Notes |
+|---|---|---|
+| Repo | pnpm monorepo | `apps/web`, `apps/worker`, `packages/contract` |
+| Frontend | As `Frontend.md`: Vite, React, strict TypeScript, React Router, Tailwind, TanStack Query, Zod, i18next, MSW | Served as Worker static assets with SPA fallback |
+| Shared contract | `packages/contract` | Zod schemas and TypeScript types for every `/api/v1` request, response and `CallEvent`; imported by web and worker |
+| Backend | Cloudflare Worker (TypeScript) | `/api/v1/*`, `/twilio/*`, static assets |
+| Call state | Durable Object `CallSession` | Twilio WebSocket, SSE fan-out, event log, alarms |
+| Database | Cloudflare D1 | Section 9 |
+| Telephony | Twilio Programmable Voice + ConversationRelay | Section 11 |
+| LLM in call | Anthropic `claude-haiku-5-5` | Lowest latency; name in config |
+| LLM offline | Anthropic `claude-sonnet-5-5` | Website extraction, summaries, answer verification; name in config |
+| Places | Google Places API (New) | Search, details, photos, `accessibilityOptions` |
+| Website fetch | Worker `fetch`, fallback Cloudflare Browser Rendering | |
+| Sign-in email | Resend magic links | |
+| Sessions | Secure HttpOnly SameSite cookies, CSRF token for writes | As `Frontend.md` |
+
+## 7. Restaurant data (Google Places)
+
+- Search and details come from Google Places API (New): name, address, location, phone, website, opening hours, UTC offset, photos, `accessibilityOptions`.
+- Store `google_place_id` permanently. Re-fetch other Google fields when needed and cache them only as long as Google's terms allow. The README notes that a post-hackathon version must review the Places terms.
+- **Photos:** fetched through a Worker proxy route so the API key never reaches the browser. Display the author attribution supplied with each photo, as Google requires. Do not store photos in our own storage. Reserve 16:9 space as `Frontend.md` requires.
+- **Google listing source:** Google `accessibilityOptions` (wheelchair entrance, toilet, seating) are shown as a fourth evidence source labelled "Google listing". They never count as an answer, never satisfy a filter, and never pre-fill a finding.
+- Store each branch's time zone so calls respect local opening hours and summaries show local time.
+- Search result card badges show website evidence status only where a website check already exists. Unchecked branches show "Not checked yet". Search never triggers website checks in bulk.
+
+## 8. Website allergen check
+
+Triggered by `POST /api/v1/restaurants/:id/checks` and automatically when a branch page opens with no check in the last 30 days.
+
+1. No website on the listing: status `no_website` ("No website listed").
+2. Fetch the home page; find candidate links whose text or URL matches allergy terms in English and the local language (allergen, allergy, alérgenos, alergénios, allergènes, Allergene, allergeni, gluten, menu, carta, ementa). Include PDFs.
+3. Fetch up to 5 candidates. Retry JavaScript-heavy pages with Browser Rendering.
+4. Extract text, keeping PDF page numbers. Send to Claude Sonnet with a strict JSON schema returning one claim per fact, each with `topic`, `claim_text`, `source_url`, `pdf_page` and a verbatim snippet.
+5. Server-side check: discard any claim whose snippet is not found in the fetched text.
+6. Status: `guide_found`, `no_guide_found`, `could_not_check` or `no_website`, matching the four states in `Frontend.md`.
+7. For PDFs, store the extracted text so the frontend can offer a text alternative.
+8. Never record absence: a missing mention is not a "no".
+
+Time limit 20 s; on timeout status is `could_not_check`.
+
+## 9. Data model (D1)
+
+```sql
+users (
+  id TEXT PRIMARY KEY, email TEXT UNIQUE, created_at TEXT, is_demo INTEGER DEFAULT 0
+)
+
+preferences (
+  user_id TEXT PRIMARY KEY,
+  needs_json TEXT,             -- topics from section 10, plus access needs
+  spoken_lang TEXT, reading_lang TEXT,
+  text_size TEXT, contrast TEXT, updated_at TEXT
+)
+
+venues (
+  id TEXT PRIMARY KEY,         -- opaque branch id used in /restaurants/:id
+  google_place_id TEXT UNIQUE,
+  country_code TEXT, timezone TEXT, default_spoken_lang TEXT,
+  do_not_call INTEGER DEFAULT 0, created_at TEXT
+)
+
+website_checks (
+  id TEXT PRIMARY KEY, venue_id TEXT, status TEXT, checked_at TEXT,
+  claims_json TEXT,            -- [{topic, claim_text, source_url, pdf_page, snippet}]
+  pdf_text_json TEXT
+)
+
+calls (
+  id TEXT PRIMARY KEY, user_id TEXT, venue_id TEXT,
+  idempotency_key TEXT UNIQUE,
+  to_number TEXT, is_demo INTEGER DEFAULT 0,
+  session_id TEXT,             -- browser session; separates judges on the demo account
+  spoken_lang TEXT, reading_lang TEXT,
+  question_ids_json TEXT, custom_question TEXT,
+  state TEXT,                  -- CallState from Frontend.md
+  attempt INTEGER, scheduled_for TEXT,
+  twilio_call_sid TEXT, last_seq INTEGER DEFAULT 0, revision INTEGER DEFAULT 0,
+  started_at TEXT, ended_at TEXT, summary_text TEXT
+)
+
+call_events (                  -- persisted event log for snapshot and replay
+  call_id TEXT, seq INTEGER, at TEXT, type TEXT, payload_json TEXT,
+  PRIMARY KEY (call_id, seq)
+)
+
+follow_ups (
+  id TEXT PRIMARY KEY, call_id TEXT, client_message_id TEXT,
+  text TEXT, status TEXT,      -- accepted | spoken | failed
+  UNIQUE (call_id, client_message_id)
+)
+
+findings (                     -- private to the call owner
+  id TEXT PRIMARY KEY, call_id TEXT, venue_id TEXT,
+  question_id TEXT, topic TEXT,
+  status TEXT,                 -- answered | unsure | not_asked | no_answer
+  value TEXT,                  -- yes | no | partial | unknown  (section 12.4)
+  text TEXT, caveats_json TEXT,
+  original_text TEXT, original_lang TEXT,
+  source TEXT,                 -- staff
+  observed_at TEXT, eligible_for_sharing INTEGER
+)
+
+report_previews (
+  id TEXT PRIMARY KEY, call_id TEXT, user_id TEXT,
+  finding_ids_json TEXT, call_revision INTEGER,
+  sanitised_json TEXT, expires_at TEXT
+)
+
+reports (                      -- published, public
+  id TEXT PRIMARY KEY, venue_id TEXT, call_id TEXT, user_id TEXT,
+  published_json TEXT,         -- frozen sanitised findings with caveats
+  observed_at TEXT, published_at TEXT, withdrawn_at TEXT
+)
+
+community_corrections (
+  id TEXT PRIMARY KEY, venue_id TEXT, user_id TEXT,
+  target_type TEXT, target_id TEXT, topic TEXT,
+  text TEXT, created_at TEXT, hidden INTEGER DEFAULT 0
+)
+
+idempotency_keys (
+  key TEXT PRIMARY KEY, user_id TEXT, route TEXT,
+  response_json TEXT, created_at TEXT
+)
+```
+
+**Privacy rules**
+- Public reports contain branch, date, source and the selected sanitised findings with their caveats. Never identity, preferences, custom question text, transcripts, captions or audio.
+- Captions and follow-ups are visible only to the call owner.
+- No call audio is stored. Twilio recording stays off.
+- **Retention:** captions and typed follow-up text are deleted 30 days after the call ends, by a daily scheduled job in the Worker. This covers `caption` rows in `call_events` and `text` in `follow_ups`. Findings and the summary stay until the owner deletes them.
+- Logs and telemetry exclude locations, needs, captions and question text.
+- The agent tells the restaurant only what the question needs ("a customer with a severe peanut allergy"), never names or contact details.
+
+## 10. Allergen and access topics
+
+Selectable topics (each generates its own question and keeps its own finding):
+
+| Group | Topics |
+|---|---|
+| Nuts | Peanuts; tree nuts, with named choices: almond, hazelnut, walnut, cashew, pecan, Brazil nut, pistachio, macadamia |
+| Seafood | Fish; shellfish (crustaceans); molluscs |
+| Cereals | Wheat; gluten / coeliac |
+| Other | Milk; egg; sesame; soya |
+| Cross-contact | Shared utensils, surfaces and frying oil |
+| Menu | Allergen menu availability |
+| Access | Step-free route from street to table; narrow doors or internal steps; wheelchair-accessible toilet on a step-free route |
+
+Rules:
+- Peanuts and tree nuts are always separate.
+- Never infer coeliac suitability from a "gluten-free" label. The coeliac topic always includes a cross-contact question.
+- "Peanuts" in filters is a topic of interest; the app never labels a restaurant peanut-free.
+
+## 11. The phone call
+
+### 11.1 Starting a call (`POST /api/v1/calls`)
+1. Require sign-in, an `Idempotency-Key`, at least one question, a callable branch and a supported language pair. A repeated key returns the original response.
+2. Check quota (section 15), `do_not_call`, and local opening hours. If the branch is closed, or within the first 30 minutes of a typical lunch or dinner service where hours show it, return state `queued` with `scheduledFor` (section 12.6) and set a Durable Object alarm. Demo calls skip the opening-hours and service-time checks and always dial at once; they use the limits in section 12.1 instead of the per-user quota, because all judges share one demo account.
+3. Create the `calls` row and the `CallSession` Durable Object.
+4. Twilio REST `Calls.create`: `to` venue number (or judge number in demo mode), `from` our Twilio number, `url` `/twilio/voice/{callId}`, `statusCallback` `/twilio/status/{callId}`, answering machine detection on in asynchronous mode (`MachineDetection=Enable`, `AsyncAmd=true`, `AsyncAmdStatusCallback` `/twilio/amd/{callId}`). The default synchronous mode blocks the call until detection finishes, so the agent would miss the staff greeting. If a machine answers, hang up without a message and schedule a retry (max 3 attempts, at least 30 minutes apart; then `no_answer`).
+5. TwiML:
+   ```xml
+   <Response>
+     <Connect action="https://callahead.clydeford.net/twilio/connect-ended/{callId}">
+       <ConversationRelay url="wss://callahead.clydeford.net/twilio/relay/{callId}"
+         transcriptionLanguage="multi" ttsLanguage="{spoken_lang}"
+         interruptible="speech" dtmfDetection="true">
+         <Language code="{spoken_lang}" voice="{voice}" />
+         <Language code="en-GB" voice="{voice}" />
+       </ConversationRelay>
+     </Connect>
+   </Response>
+   ```
+   No `welcomeGreeting`: on an outbound call staff speak first and the agent replies. Check current ConversationRelay docs for exact attribute names and supported voices before coding.
+
+   Checked against Twilio docs on 19 Dec 2026:
+   - `transcriptionLanguage="multi"` is valid only with Deepgram transcription. The docs do not list which languages it covers, so V1 must test it with Portuguese. If it fails, use the venue language and the `switch_language` tool.
+   - The default pt-PT voice is a basic Google voice (`pt-PT-Standard-A`). Compare it with `pt-PT-Wavenet-E` and `Ines-Neural` before choosing.
+   - Twilio sends `X-Twilio-Signature` on the WebSocket handshake, so section 15 validation applies there.
+
+### 11.2 Languages
+- The user picks spoken and reading languages separately (`Frontend.md` screen 03). Spoken defaults to the branch country's language; reading defaults to the UI language.
+- v1 supported spoken languages: pt-PT, es-ES, fr-FR, en-GB (served by `GET /api/v1/session`). Add more only where ConversationRelay supports both speech recognition and a natural voice.
+- Transcription runs in multi-language detection. If staff answer in a different language, the agent switches mid-call and the captions say so.
+- Every utterance is translated into the reading language by Claude Haiku in parallel, never delaying the spoken reply. Uncertain translations are flagged; if translation fails, the original is kept with a warning flag.
+
+### 11.3 Public states and internal sub-states
+
+Public `CallState` values are exactly those in `Frontend.md`. Internal sub-states map onto them:
+
+| Internal | Public state | `statusDetail` (section 12.6) |
+|---|---|---|
+| Scheduled, dialling | `queued` | "Scheduled for 15:00 local time" / "Dialling" |
+| Ringing | `ringing` | |
+| Phone menu, greeting, questions, readback | `connected` | "Navigating phone menu" / "Asking questions" |
+| On hold | `connected` | "On hold" |
+| Hang-up requested | `ending` | |
+| Writing summary | `summarising` | |
+| Done | `complete` | |
+| Busy after retries | `busy` | |
+| No answer or machine after retries | `no_answer` | |
+| Staff refused or asked not to be called | `declined` | |
+| Technical failure | `failed` | |
+| User ended before connection | `cancelled` | |
+
+"Call back later" ends the attempt and returns the call to `queued` with a new `scheduledFor`.
+
+### 11.4 What the agent says (system prompt essentials)
+1. **Disclose first**, in the spoken language: "Hello, I'm an automated assistant calling for a customer who [can't make phone calls / doesn't speak Portuguese]. This call is being turned into text for them. May I ask you a few quick questions about allergies and access?" Proceed only on agreement.
+2. Always say yes if asked whether it is a robot or AI.
+3. Ask only the selected questions, one at a time, in plain words; each spoken turn under about 25 words. Question wording follows the table in `Frontend.md` screen 03.
+4. Ask typed follow-ups at the next natural pause, translated into the spoken language. Follow-ups are capped at 300 characters by the frontend and screened server-side for personal details before being spoken.
+5. Never book, agree to anything, give medical advice, or argue. Accept "I don't know" and move on.
+6. Close with a short readback for confirmation, then thank staff.
+
+### 11.5 Tools available to the model in the call
+
+| Tool | Effect |
+|---|---|
+| `record_finding(question_id, status, value, text_original, caveats)` | Saves a finding; emits a `finding` event |
+| `send_digits(digits)` | Navigates a phone menu with ConversationRelay digit sending |
+| `switch_language(code)` | Changes speech and transcription language |
+| `mark_follow_up_spoken(message_id)` | Emits a `message` event with status `spoken` |
+| `schedule_callback(local_time_text)` | Ends politely; call returns to `queued` |
+| `mark_do_not_call()` | Branch asked not to be called again |
+| `end_call(outcome)` | Ends with a public state from 11.3 |
+
+### 11.6 Real-time behaviour
+- Stream model tokens to ConversationRelay as `text` messages, `last: true` on the final token.
+- **Interruptions:** when Twilio reports an interruption, trim the agent's last turn in the history to what was actually spoken.
+- **Latency:** target under 1 s from end of staff speech to first agent audio. If no token within 1.5 s, speak a short pre-translated filler ("Um momento, por favor").
+- **Hold:** raise the silence timeout; wait up to 2 minutes, then end politely.
+- **Errors:** model timeout over 6 s or WebSocket failure: speak a pre-translated apology and goodbye, end the call, state `failed`, keep partial findings.
+- Hard cap: 5 minutes per call.
+- **User hang-up** (`POST /api/v1/calls/:id/end`): the Durable Object asks Twilio to end the call, emits `ending`, then the final state once Twilio confirms.
+
+### 11.7 Event stream (`GET /api/v1/calls/:id/events`)
+- Served by the `CallSession` Durable Object as Server-Sent Events, owner-only.
+- Every event gets the next `seq` and is written to `call_events` before it is sent, so `Last-Event-ID` and `?after=` resumes and snapshots are exact.
+- Interim captions are sent with `final: false` and replaced by `utteranceId`; only final captions are persisted.
+- `GET /api/v1/calls/:id` returns the snapshot: state, `lastSeq`, final captions, findings, follow-ups, `revision`.
+
+### 11.8 After the call
+1. Claude Sonnet writes the summary and checks every finding against the staff's original words. Unsupported findings are downgraded to `unsure` with value `unknown`.
+2. Questions never reached become `not_asked`; questions asked with no reply become `no_answer`. Unknown is never converted to no.
+3. Eligibility for sharing: findings with status `answered` or `unsure` and no personal text are `eligibleForSharing`. Custom-question findings are never eligible.
+4. Increment `revision`. State `complete`.
+
+## 12. Extensions to Frontend.md
+
+These items add to or change `Frontend.md`. The web agent implements them using the `Frontend.md` design system and accessibility rules.
+
+### 12.1 Judge demo route `/demo`
+- Public page. Starting a demo call needs a demo access code, given in the Devpost submission. A correct code signs the judge in to the shared demo account (`users.is_demo = 1`). Attempts are rate limited and the code can be changed at any time.
+- The demo account sees only the demo branch calls started from the same browser session, so judges cannot see each other's captions.
+- Fields: phone number with country picker (E.164), "Language you will answer in" (English or Portuguese), a fixture branch "Casa Lima (demo)", the standard question selector, and a required checkbox "I agree to receive one automated call to this number".
+- "Start demo call" goes to the standard `/calls/:id/live` screen. The page states clearly that the agent will call the number entered and the judge plays the restaurant.
+- Limits: 5 demo calls per number per day, 50 demo calls per day in total. Demo findings attach only to the demo branch and can never be published.
+- Simulated (mock) calls are labelled "Simulated call"; demo calls are labelled "Demo call to your phone". Neither label appears on real calls.
+
+### 12.2 Topic list
+Replace the allergen selection list in `Frontend.md` screen 03 with section 10 of this file. Question wording for added topics follows the same pattern as the existing table.
+
+### 12.3 Fourth evidence source
+`Finding.source` and evidence rows add `'google'`, labelled "Google listing", shown in its own group on screen 02 after website, staff and community. It never appears in call summaries or published reports and never satisfies a filter.
+
+### 12.4 Structured value on findings
+Add `value: 'yes' | 'no' | 'partial' | 'unknown'` and `topic: string` to `Finding`. Explore filters use `value` per topic: `yes` matches, `unknown` and `partial` are shown in the separate "unknown" group, `no` is excluded. Display text still comes from `text` and `caveats`.
+
+`value` always means "is the diner's need met?", never the literal yes or no staff said. If staff say "yes, we share the fryer", cross-contact is `no`. If staff say "no, there are no steps inside", that topic is `yes`. Without this rule a filter would recommend the wrong restaurants. The meaning of `yes` for each topic is defined once, in `packages/contract/src/topics.ts`.
+
+### 12.5 Card photos
+Restaurant photos come from Google Places through `GET /api/v1/photos/:ref`. Show the photo's author attribution under or over the image, readable at 200% text size. If no photo exists, show a neutral cuisine illustration in the reserved 16:9 space.
+
+### 12.6 Call snapshot additions
+Add optional `scheduledFor` (UTC ISO) and `statusDetail` (short text) to the call snapshot and to `state` events. The live screen shows `statusDetail` in the status region. `/calls` shows scheduled calls with their local time and a "Cancel" action.
+
+Caption events and snapshot captions also add `originalLang` and `translationStatus` (`not_needed`, `pending`, `ok`, `uncertain`, `failed`), needed for the language switching and translation warnings in section 11.2. The snapshot adds `captionsExpireAt`, so the app can say when captions will be deleted.
+
+### 12.7 Charges wording
+The confirmation before "Start call" shows quota use, for example "Uses 1 of your 3 calls today", in place of "potential charges". Users never pay.
+
+### 12.8 Additional routes
+| Method and path | Purpose |
+|---|---|
+| GET /api/v1/photos/:ref | Photo proxy with attribution in headers |
+| POST /api/v1/restaurants/:id/corrections | Community error report |
+| POST /api/v1/demo/calls | Demo call (same body as POST /calls plus phone number and answer language) |
+| POST /api/v1/auth/magic-link, GET /api/v1/auth/verify, POST /api/v1/auth/logout | Sign-in |
+| POST /api/v1/auth/demo-code | Exchange the demo access code for a demo session |
+| GET/PUT /api/v1/preferences | Saved preferences |
+
+## 13. Warnings (required wording and placement)
+
+- **Branch page, call summary and public reports:** "Information from phone calls and websites can be wrong or out of date, and staff may not know the full kitchen process. Confirm your allergy with staff before ordering."
+- **Findings older than 90 days:** "May be out of date".
+- **Google listing:** "From the Google listing. Not checked by CallAhead."
+- **Severe allergy topics selected:** "If you carry emergency medication, keep it with you."
+- **Before the first call:** the agent says it is automated, and nothing is published unless the user chooses to.
+- Caveats are locked to their findings in previews and published reports, as `Frontend.md` requires.
+
+## 14. Twilio account setup (Steven)
+
+- Upgrade the account from trial. Trial accounts can only call verified numbers and play a trial message.
+- Buy one voice-capable number (UK).
+- Enable Voice Geographic Permissions for the UK, Portugal and any countries judges are likely to be in (at least the US).
+- Accept the "Predictive and Generative AI/ML Features Addendum" in the console (Voice settings, Privacy & Security). ConversationRelay does not work without it.
+- Set a spending limit or usage alert in the Twilio console.
+
+## 15. Abuse and cost controls
+
+- Real calls require sign-in. Quota: 3 calls per user per day, 10 per month.
+- Global cap: 30 real calls per day (config). When reached, "Start call" is disabled with an explanation.
+- A branch checked by phone in the last 14 days shows existing reports first; calling again needs explicit confirmation.
+- Respect `do_not_call`.
+- Validate `X-Twilio-Signature` on every Twilio webhook and on the ConversationRelay WebSocket upgrade where Twilio supplies it.
+- Rate limits on search, checks, corrections and sign-in emails; 429 responses include `Retry-After`.
+- Idempotency keys stored for 24 hours.
+
+## 16. Routes summary
+
+Browser-facing routes: `Frontend.md` "Proposed Worker contract" plus section 12.8. Twilio-facing routes:
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/twilio/voice/:callId` | Returns TwiML |
+| POST | `/twilio/status/:callId` | Call status callback |
+| POST | `/twilio/amd/:callId` | Answering machine detection result |
+| POST | `/twilio/connect-ended/:callId` | ConversationRelay session ended |
+| GET (WebSocket) | `/twilio/relay/:callId` | ConversationRelay |
+
+## 17. Configuration and secrets
+
+Secrets via `wrangler secret`, set by Steven: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `ANTHROPIC_API_KEY`, `GOOGLE_PLACES_API_KEY`, `RESEND_API_KEY`, `SESSION_SECRET`, `DEMO_ACCESS_CODE`.
+
+Vars in `wrangler.toml`: host, model names, quotas, caps, demo limits, call length cap, supported languages, `REAL_CALLS_ENABLED` (default false), `DEV_TOOLS_ENABLED` (default false).
+
+Local development uses `.dev.vars`. Steven's own keys live in `.env` in the main folder. Both are listed in `.gitignore`. Coding agents never receive production secrets.
+
+## 18. Build plan: three agents, three tracks
+
+### 18.1 Roles
+
+| Agent | Role | Owns |
+|---|---|---|
+| **Claude Code** | Lead and integrator | Repo, `packages/contract`, `AGENTS.md`, Track V (voice): `CallSession` Durable Object, ConversationRelay, prompts, tools, event stream. Only agent that merges to `main` and deploys. |
+| **AGY (Antigravity CLI)** | Frontend | Track W: everything in `apps/web` per `Frontend.md` and section 12, against MSW mocks until integration |
+| **Codex** | API and data | Track D: `apps/worker` routes outside the call path: D1 migrations, auth, Places search, photos proxy, website check, previews, reports, corrections, idempotency, rate limits |
+
+Cross-review: no agent reviews its own work. Codex reviews Track W; AGY reviews Track D; Codex reviews Track V. Claude Code resolves review comments and merges.
+
+### 18.2 How Claude Code runs the other agents
+1. Each track works in its own git worktree and branch (`track/web`, `track/data`, `track/voice`), like separate VLANs on one switch: no shared files except through `packages/contract`.
+2. `packages/contract` is written first and frozen per milestone. Changing it needs Claude Code's approval and a note in `docs/CONTRACT-CHANGES.md`.
+3. Each task is sent as one self-contained prompt naming: the milestone, the spec sections to read, the files the agent may touch, the "Done when" test, and the report file to write.
+4. Every agent writes a report to `.agent-reports/<milestone>.md`: what changed, commands run, test results, open questions. Claude Code reads the report and the git diff, not the agent's console output.
+5. Invocation (confirm flags with `--help` on the build machine first):
+   - Codex: `codex exec "<task prompt>"` from inside the track worktree, using `-o` to save the final message.
+   - AGY: `agy -p "<task prompt>"` from inside the track worktree. `agy -p` can print nothing when its output is not a terminal, so run it under a pseudo-terminal (`winpty` on this Windows machine, which has no `script` command) or rely on the report file and git diff.
+6. Before the first real task, Claude Code runs a smoke test with each agent ("create `.agent-reports/smoke.md` containing OK") and stops if either fails.
+7. Agents do not get auto-approve-everything permission flags, deploy credentials or production secrets.
+8. Merge gate for every milestone: typecheck, lint, unit tests and the relevant Playwright tests pass; reviewer agent's comments resolved; Steven confirms any "Done when" that needs a phone.
+
+### 18.3 Milestones
+
+| Date | Track V (Claude Code) | Track W (AGY) | Track D (Codex) |
+|---|---|---|---|
+| 20 Dec | **C0 (Claude Code):** monorepo, MIT licence, `packages/contract` from `Frontend.md` plus section 12, `AGENTS.md`, worktrees, agent smoke tests. Steven: Twilio, Google, Anthropic, Resend keys; DNS for callahead.clydeford.net | | |
+| 23 Dec | **V1:** echo call. Done when Steven's mobile rings and the agent repeats what he says | **W1:** app shell, design system tokens, Explore and Website check on Lisbon fixtures | **D1:** D1 schema, auth, session, Places search, photos proxy |
+| 30 Dec | **V2:** English script, tools, findings, SSE events, follow-ups. Done when Steven plays staff and captions, findings and a follow-up appear live on the test page (below) | **W2:** Ask the restaurant, Live call (mock stream), Call summary | **D2:** website check, branch evidence, corrections |
+| 6 Jan | **V3:** Portuguese calls, translation, phone menus, hold, voicemail, call-back-later, hang-up. Done when the section 18.4 script passes | **W3:** Share, Saved, Calls, Preferences, Sign-in, `/demo`; Frontend.md acceptance tests 1 to 4 on mocks | **D3:** POST /calls quota and idempotency, snapshot, preview, publish, withdraw |
+| 13 Jan | **I1 integration (Claude Code):** mocks off in production build, `REAL_CALLS_ENABLED` on for demo and Steven's account, full Lisbon journey end to end with a real call | | |
+| 20 Jan | **I2:** Frontend.md acceptance tests 5 and 6, accessibility pass, a friend completes `/demo` cold, README with architecture section, stretch items only if everything passes | | |
+| 24 Jan | **I3:** demo video, Devpost submission, judge access code checked | | |
+
+**V2 test page:** the real frontend stays on mocks until I1, so Track V builds a plain page at `/dev/call-test` showing live captions, findings and a follow-up box. It is served only when `DEV_TOOLS_ENABLED=true` and is deleted in I1.
+
+### 18.4 Call edge-case script (Steven or a friend plays staff)
+Answers in English when Portuguese expected; says "one moment" and goes silent for 60 s; says "call back after 4"; asks "are you a robot?"; interrupts mid-question; says "I don't know"; says "don't call here again"; hangs up mid-call; plays a recorded phone menu "press 1 for reservations"; user types a follow-up during a staff answer; user presses End while ringing.
+
+## 19. Demo video plan (under 3 minutes)
+
+- 0:00 to 0:15: phone rings, "Casa Lima, boa tarde", the agent replies in Portuguese; English captions scroll in the app.
+- 0:15 to 1:15: the call, including a typed fryer follow-up and one interruption handled cleanly.
+- 1:15 to 1:45: call summary with "Staff unsure" shown honestly; publish access findings only.
+- 1:45 to 2:20: who it is for, and the second user seeing the published report.
+- 2:20 to 2:50: architecture: ConversationRelay, Durable Object, Claude.
+- Rehearsed with a Portuguese speaker playing staff.
+
+## 20. Repository layout
+
+```
+/
+  LICENSE                      MIT
+  README.md                    judges + deploy guide + architecture
+  AGENTS.md                    rules for all agents
+  docs/
+    SPEC.md
+    CONTRACT-CHANGES.md
+    frontend-spec/
+      Frontend.md
+      journey.png
+      conversation.png
+      CallAhead.html
+  packages/contract/           Zod schemas + types
+  apps/web/                    Vite React PWA
+  apps/worker/                 Worker, CallSession, D1 migrations, Twilio handlers
+  .agent-reports/              per-milestone agent reports
+```
+
+## 21. Instructions for Claude Code
+
+1. Steven is not a coder and wants to learn. At each milestone, explain what was built in plain English, using networking analogies where they help. Keep it short.
+2. Do not start a milestone until Steven confirms the previous "Done when" test.
+3. Before using any paid service or creating any account, say what it costs and ask.
+4. Never commit secrets. Steven sets production secrets himself.
+5. Check current Twilio ConversationRelay, Google Places, Codex CLI and Antigravity CLI docs before relying on them.
+6. Keep code simple and commented; prefer fewer files and clear names.
+7. No em-dashes in any user-facing text.
+
+## 22. Glossary
+
+| Term | Meaning | Networking analogy |
+|---|---|---|
+| Worker | Code run by Cloudflare for every request | A policy applied at every PoP |
+| Durable Object | One stateful instance that a call's traffic is pinned to | A session table entry on one firewall |
+| D1 | Cloudflare's SQL database | A central CMDB |
+| WebSocket | Long-lived two-way connection | A persistent TCP session |
+| Server-Sent Events | One-way stream from server to browser, resumable by sequence number | Syslog stream with sequence numbers |
+| TwiML | XML telling Twilio what to do with a call | A dial plan |
+| ConversationRelay | Twilio service converting speech to text and back | A media gateway / transcoder |
+| DTMF | Keypad tones | In-band signalling |
+| Idempotency key | A unique ID that makes a retried request safe | Duplicate packet suppression by sequence number |
+| Git worktree | A separate working copy of the repo for one agent | A separate VLAN on the same switch |
+| Shared contract | Types both sides must agree on | An interconnect agreement before cabling |

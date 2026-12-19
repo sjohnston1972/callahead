@@ -1,0 +1,32 @@
+// Everything the Worker gets from wrangler.toml and secrets.
+export interface Env {
+  // Settings (all text; see wrangler.toml)
+  APP_HOST: string
+  REAL_CALLS_ENABLED: string
+  DEV_TOOLS_ENABLED: string
+  CALL_MODEL: string
+  OFFLINE_MODEL: string
+  SUPPORTED_LANGUAGES: string
+  USER_CALLS_PER_DAY: string
+  USER_CALLS_PER_MONTH: string
+  GLOBAL_CALLS_PER_DAY: string
+  DEMO_CALLS_PER_NUMBER_PER_DAY: string
+  DEMO_CALLS_PER_DAY: string
+  MAX_CALL_SECONDS: string
+  CAPTION_RETENTION_DAYS: string
+
+  // Secrets
+  TWILIO_ACCOUNT_SID: string
+  TWILIO_AUTH_TOKEN: string
+  TWILIO_FROM_NUMBER: string
+  ANTHROPIC_API_KEY: string
+  GOOGLE_PLACES_API_KEY: string
+  RESEND_API_KEY: string
+  SESSION_SECRET: string
+  DEMO_ACCESS_CODE: string
+
+  // Cloudflare resources
+  ASSETS: Fetcher
+  DB: D1Database
+  CALL_SESSION: DurableObjectNamespace
+}

@@ -1,0 +1,43 @@
+# Worker settings. No secrets here: this file is public.
+name = "callahead"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Static files for the app. These paths always reach the Worker first.
+[assets]
+binding = "ASSETS"
+directory = "../web/dist"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/twilio/*", "/dev/*"]
+
+[vars]
+APP_HOST = "callahead.clydeford.net"
+REAL_CALLS_ENABLED = "false"
+DEV_TOOLS_ENABLED = "false"
+CALL_MODEL = "claude-haiku-5-5"
+OFFLINE_MODEL = "claude-sonnet-5-5"
+SUPPORTED_LANGUAGES = "pt-PT,es-ES,fr-FR,en-GB"
+USER_CALLS_PER_DAY = "3"
+USER_CALLS_PER_MONTH = "10"
+GLOBAL_CALLS_PER_DAY = "30"
+DEMO_CALLS_PER_NUMBER_PER_DAY = "5"
+DEMO_CALLS_PER_DAY = "50"
+MAX_CALL_SECONDS = "300"
+CAPTION_RETENTION_DAYS = "30"
+
+# One CallSession per phone call.
+[[durable_objects.bindings]]
+name = "CALL_SESSION"
+class_name = "CallSession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CallSession"]
+
+# Placeholder ID: the real database is created before the first deploy.
+# Local development does not need a real one.
+[[d1_databases]]
+binding = "DB"
+database_name = "callahead"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
