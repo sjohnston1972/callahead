@@ -1,0 +1,118 @@
+// The booking rules that need no phone call.
+import type { Finding } from '@callahead/contract'
+import { describe, expect, it } from 'vitest'
+import { bookingResult, cannotOffer, concerns, gotWorse, tableInWords } from '../../src/voice/booking'
+import { RESULT_WORDS } from '../../src/voice/phrases'
+import { labelRemover } from '../../src/voice/agent'
+import { fill, heardOf, hide, secretsOf } from '../../src/voice/placeholders'
+
+const finding = (change: Partial<Finding> = {}): Finding => ({
+  id: 'f', questionId: 'peanuts', topic: 'peanuts', status: 'answered', value: 'yes', text: 'Staff said yes.', caveats: [],
+  source: 'staff', observedAt: '2026-12-19T12:00:00Z', eligibleForSharing: false, ...change,
+})
+const ask = (draft?: Finding) => ({ key: 'peanuts', questionId: 'peanuts' as const, question: 'Peanuts?', draft })
+
+describe('popup or button', () => {
+  it('has no concerns only when every answer is yes without warnings', () => {
+    expect(concerns([ask(finding()), ask(finding())], 'en-GB')).toEqual([])
+    const texts = [
+      finding({ caveats: ['One fryer.'] }),
+      finding({ value: 'partial', text: 'Only the satay.' }),
+      finding({ value: 'no', text: 'All of them.', caveats: ['Also the cake.'] }),
+      finding({ status: 'unsure', value: 'unknown', text: 'Not sure.' }),
+      undefined,
+    ].map((draft) => concerns([ask(finding()), ask(draft)], 'en-GB').map(({ text }) => text))
+    expect(texts).toEqual([['One fryer.'], ['Only the satay.'], ['All of them. Also the cake.'], ['Not sure.'], [RESULT_WORDS['en-GB'].unconfirmed]])
+  })
+
+  it('says which typed question it is about', () => {
+    expect(concerns([{ key: 'F1', questionId: 'custom', question: 'Parking?', draft: undefined }], 'en-GB')[0]?.text).toContain('Parking?')
+  })
+})
+
+describe('when we must not offer', () => {
+  const terms = { date: '2027-07-01', time: '20:00', partySize: 2 }
+  it('needs somebody watching and a time that is still to come at the restaurant', () => {
+    const before = Date.parse('2027-07-01T18:59:00Z') // 19:59 in Lisbon
+    expect(cannotOffer(terms, 'Europe/Lisbon', 1, before)).toBeUndefined()
+    expect(cannotOffer(terms, 'Europe/Lisbon', 0, before)).toBe('not_watching')
+    expect(cannotOffer(terms, 'Europe/Lisbon', 1, before + 60_000)).toBe('time_passed')
+    expect(cannotOffer(terms, 'Europe/Madrid', 1, before)).toBe('time_passed')
+  })
+})
+
+it('gives the model a date with its weekday, so that it never works one out', () => {
+  expect(tableInWords({ date: '2027-01-15', time: '20:00', partySize: 1 })).toBe('Friday 15 January 2027, 20:00, 1 person')
+  expect(tableInWords({ date: '2027-01-15', time: '20:00', partySize: 2, condition: 'only high tables' })).toBe('Friday 15 January 2027, 20:00, 2 people, condition: "only high tables"')
+})
+
+describe('a late warning', () => {
+  it.each([
+    ['yes to no', finding(), finding({ value: 'no' }), true],
+    ['yes to partial', finding(), finding({ value: 'partial' }), true],
+    ['answered to unsure', finding({ value: 'partial' }), finding({ status: 'unsure', value: 'unknown' }), true],
+    ['not known to no', undefined, finding({ value: 'no' }), true],
+    ['a new warning on a yes', finding(), finding({ caveats: ['One fryer.'] }), true],
+    ['the same again', finding({ caveats: ['One fryer.'] }), finding({ caveats: ['One fryer!'] }), false],
+    ['no to yes', finding({ value: 'no' }), finding(), false],
+    ['another warning on a no', finding({ value: 'no' }), finding({ value: 'no', caveats: ['Also the cake.'] }), false],
+  ])('%s', (_, before, after, worse) => {
+    expect(gotWorse(before ? { peanuts: before } : {}, { peanuts: after })).toBe(worse)
+  })
+})
+
+describe('what became of the booking', () => {
+  it.each([
+    ['agreed', 'agreed', 'confirmed'],
+    ['agreed', 'unclear', 'unconfirmed'],
+    ['agreed', 'not_agreed', 'unconfirmed'],
+    ['agreed', null, 'unconfirmed'],
+    ['full', 'agreed', 'unconfirmed'],
+    ['full', 'unclear', 'unconfirmed'],
+    ['full', 'not_agreed', 'full'],
+    ['deposit', null, 'deposit'],
+    [undefined, 'not_agreed', 'call_ended'],
+    [undefined, 'agreed', 'unconfirmed'],
+    [undefined, null, 'unconfirmed'],
+  ] as const)('agent: %s, check: %s => %s', (told, checked, result) => {
+    const { status, reason } = bookingResult(told, checked)
+    expect(reason ?? status).toBe(result)
+    expect(status === 'not_booked').toBe(reason !== undefined)
+  })
+})
+
+describe('the name and number', () => {
+  const secrets = secretsOf({ date: '2027-01-15', time: '20:00', partySize: 2, firstName: 'Zoë', lastName: "O'Neill-Núñez", phoneNumber: '+447700900123' }, 'en-GB')
+
+  it('are put in only on the way to the phone', () => {
+    expect(fill('For [NAME], please.', secrets)).toBe("For Zoë O'Neill-Núñez, please.")
+    expect(fill('[NAME_SPELLED]', secrets)).toBe('Z, O, Ë. O, N, E, I, L, L, N, Ú, Ñ, E, Z')
+    expect(fill('[PHONE]', secrets)).toBe('plus 4 4 7, 7 0 0, 9 0 0, 1 2 3')
+    expect(fill('[NAME] [PHONE]', undefined)).toBe(' ')
+  })
+
+  it('stay whole when the model sends them in pieces', () => {
+    const remove = labelRemover()
+    const words = ['For [NA', 'ME_SPEL', 'LED], and [', 'PHONE]. [F1] Ok?'].map((piece) => remove(piece).words)
+    expect(words.join('')).toBe('For [NAME_SPELLED], and [PHONE]. Ok?')
+    for (const word of words) expect(word).not.toMatch(/\[[^\]]*$/)
+  })
+
+  it('are taken out again of what Twilio says staff heard, also when they were cut off in the middle', () => {
+    const text = 'A table for [NAME], please. Is it free?'
+    expect(heardOf(text, 'A table', secrets)).toBe('A table')
+    expect(heardOf(text, "A table for Zoë O'Ne", secrets)).toBe('A table for')
+    expect(heardOf(text, "A table for Zoë O'Neill-Núñez", secrets)).toBe('A table for [NAME]')
+    expect(heardOf(text, "A table for Zoë O'Neill-Núñez, please. Is", secrets)).toBe('A table for [NAME], please. Is')
+    expect(heardOf('Something else.', "Yes, Zoë O'Neill-Núñez", secrets)).toBe('Yes, [NAME]')
+    expect(heardOf(text, '', secrets)).toBe('')
+  })
+
+  it('are hidden when staff repeat them', () => {
+    expect(hide("ZOË O'NEILL-NÚÑEZ, yes.", secrets)).toBe('[NAME], yes.')
+    expect(hide('So, zoë, for two?', secrets)).toBe('So, [NAME], for two?')
+    expect(hide('That is 07700 900 123?', secrets)).toBe('That is [PHONE]?')
+    expect(hide('+44 7700 900123', secrets)).toBe('[PHONE]')
+    expect(hide('At 20:00 for 2, table 12.', secrets)).toBe('At 20:00 for 2, table 12.')
+  })
+})

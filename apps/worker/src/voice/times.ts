@@ -23,9 +23,14 @@ export function localTime(at: number, timeZone: string): string {
 
 /** The moment when the restaurant's clock shows `clock` ("16:05"), this many days from today. */
 export function atLocalClock(now: number, timeZone: string, clock: string, days: number): number {
-  const [hours = 0, minutes = 0] = clock.split(':').map(Number)
   const today = new Date(now + offset(now, timeZone))
-  const local = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + days, hours, minutes)
+  today.setUTCDate(today.getUTCDate() + days)
+  return localMoment(timeZone, today.toISOString().slice(0, 10), clock)
+}
+
+/** The moment when the restaurant's calendar and clock show this date ("2027-01-15") and time ("20:00"). */
+export function localMoment(timeZone: string, date: string, clock: string): number {
+  const local = Date.parse(`${date}T${clock.padStart(5, '0')}:00Z`)
   // The clock may change between now and then, so use the difference that applies at that time.
   const guess = local - offset(local, timeZone)
   return local - offset(guess, timeZone)

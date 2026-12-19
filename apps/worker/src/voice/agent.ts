@@ -152,6 +152,7 @@ export const TOOLS: Anthropic.Tool[] = [
 /**
  * Takes labels such as [F1] out of the words to be spoken. The words arrive in
  * small pieces, so a label may be split: anything after "[" waits for its "]".
+ * Placeholders such as [NAME] stay, and always come out in one piece.
  */
 export function labelRemover(): (piece: string) => { words: string; labels: { label: string; at: number }[] } {
   let waiting = ''
@@ -163,7 +164,7 @@ export function labelRemover(): (piece: string) => { words: string; labels: { la
       removed += whole.length
       return ''
     })
-    const open = /\[[^\]]{0,6}$/.exec(waiting)
+    const open = /\[[^\]]{0,13}$/.exec(waiting)
     const ready = open ? waiting.slice(0, open.index) : waiting
     waiting = open ? waiting.slice(open.index) : ''
     return { words: ready, labels }
