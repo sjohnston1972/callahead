@@ -4,7 +4,7 @@ import type { Env } from '../../src/env'
 import type { CallPlan } from '../../src/voice/agent'
 import { CallSession } from '../../src/voice/call-session'
 
-export type Sent = { type: string; token?: string; last?: boolean; interruptible?: boolean }
+export type Sent = { type: string; token?: string; last?: boolean; interruptible?: boolean; digits?: string }
 
 export const testPlan: CallPlan = {
   spokenLang: 'en-GB',
@@ -37,6 +37,7 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
     TWILIO_ACCOUNT_SID: 'AC1',
     TWILIO_AUTH_TOKEN: 'token',
     TWILIO_FROM_NUMBER: '+1',
+    REAL_CALLS_ENABLED: 'true',
     ANTHROPIC_API_KEY: 'test',
     CALL_MODEL: 'claude-haiku-5-5',
     OFFLINE_MODEL: 'claude-sonnet-5-5',
@@ -58,11 +59,13 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
 
   return {
     sent,
+    env,
     ask,
     relay,
     disk,
     alarmAt: () => alarmAt,
-    start: () => ask('start', { callId: 'c1', to: '+447700900123', plan }),
+    start: (more: object = {}) =>
+      ask('start', { callId: 'c1', kind: 'real', to: '+447700900123', timeZone: 'Europe/Lisbon', plan, ...more }),
     status: (status: string, sequence: number, callSid?: string) => ask('status', { status, sequence, callSid }),
     staffSay: (voicePrompt: string, last = true) => relay({ type: 'prompt', voicePrompt, lang: 'en', last }),
     followUp: (text: string, clientMessageId = 'm1') => ask('messages', { text, clientMessageId }),

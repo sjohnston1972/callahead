@@ -46,27 +46,30 @@ const VOICES: Record<Language, { provider: string; voice: string }> = {
  * Words that staff are likely to use, to help the speech recognition. Only neutral words: a hint such as
  * "gluten free" or "step-free" could turn an unclear answer into good news.
  */
-const HINTS: Partial<Record<Language, string>> = {
+export const HINTS: Record<Language, string> = {
   'en-GB': 'allergen menu,allergens menu,allergens,peanuts,tree nuts,sesame,gluten,coeliac,cross-contamination,fryer,utensils,wheelchair,ramp,steps',
+  'pt-PT': 'ementa de alergénios,lista de alergénios,alergénios,amendoins,frutos de casca rija,sésamo,glúten,celíaco,contaminação cruzada,fritadeira,utensílios,cadeira de rodas,rampa,degraus,casa de banho',
+  'es-ES': 'carta de alérgenos,alérgenos,cacahuetes,frutos secos,sésamo,gluten,celíaco,contaminación cruzada,freidora,utensilios,silla de ruedas,rampa,escalones,aseo',
+  'fr-FR': 'menu des allergènes,allergènes,cacahuètes,arachides,fruits à coque,sésame,gluten,cœliaque,contamination croisée,friteuse,ustensiles,fauteuil roulant,rampe,marches,toilettes',
 }
 
 /** Tells Twilio to connect the answered call to our ConversationRelay WebSocket. */
+/** Deepgram listens for one language. Its "multi" setting wrote Portuguese down as English nonsense (19 Dec 2026). */
 export function relayTwiml(host: string, callId: string, spokenLang: Language): string {
   const id = encodeURIComponent(callId)
-  const languages = [...new Set<Language>([spokenLang, 'en-GB'])]
-    .map((code) => {
-      const { provider, voice } = VOICES[code]
+  // All of them, so that the call can change to any other language.
+  const languages = Object.entries(VOICES)
+    .map(([code, { provider, voice }]) => {
       return `<Language code="${code}" ttsProvider="${provider}" voice="${voice}" transcriptionProvider="Deepgram" />`
     })
     .join('')
-  const hints = HINTS[spokenLang]
   return (
     `<?xml version="1.0" encoding="UTF-8"?><Response>` +
     `<Connect action="${escapeXml(`https://${host}/twilio/connect-ended/${id}`)}">` +
     `<ConversationRelay url="${escapeXml(`wss://${host}/twilio/relay/${id}`)}"` +
-    ` transcriptionLanguage="multi" transcriptionProvider="Deepgram" ttsLanguage="${spokenLang}"` +
+    ` transcriptionLanguage="${spokenLang}" transcriptionProvider="Deepgram" ttsLanguage="${spokenLang}"` +
     ` interruptible="speech" ignoreBackchannel="true" reportInputDuringAgentSpeech="speech"` +
-    ` partialPrompts="true" dtmfDetection="true" events="speaker-events"${hints ? ` hints="${hints}"` : ''}>${languages}</ConversationRelay>` +
+    ` partialPrompts="true" dtmfDetection="true" events="speaker-events" hints="${HINTS[spokenLang]}">${languages}</ConversationRelay>` +
     `</Connect></Response>`
   )
 }
@@ -104,6 +107,10 @@ export async function createCall(env: Env, callId: string, to: string): Promise<
     ['StatusCallbackEvent', 'ringing'],
     ['StatusCallbackEvent', 'answered'],
     ['StatusCallbackEvent', 'completed'],
+    // Asynchronous, because otherwise nobody would hear us until Twilio has made up its mind.
+    ['MachineDetection', 'Enable'],
+    ['AsyncAmd', 'true'],
+    ['AsyncAmdStatusCallback', `${base}/amd/${id}`],
     // Twilio itself cuts the call off at this length, even if our code has failed.
     ['TimeLimit', env.MAX_CALL_SECONDS],
   ])) as { sid: string }

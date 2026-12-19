@@ -1,6 +1,7 @@
 // Twilio webhooks, the ConversationRelay WebSocket, and developer-only test routes.
 import type { Env } from '../env'
 import { CallPlanSchema } from './agent'
+import { robotTwiml } from './robot'
 import { askSession } from './session'
 import { testPage } from './test-page'
 import { isFromTwilio } from './twilio'
@@ -11,7 +12,7 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
   const url = new URL(request.url)
   if (url.pathname.startsWith('/dev/')) return handleDev(request, env, url)
 
-  const [, action, callId] = /^\/twilio\/(voice|status|connect-ended|relay)\/([\w-]{1,64})$/.exec(url.pathname) ?? []
+  const [, action, callId] = /^\/twilio\/(voice|status|amd|connect-ended|relay|robot)\/([\w-]{1,64})$/.exec(url.pathname) ?? []
   if (!action || !callId) return notFound()
 
   const signature = request.headers.get('X-Twilio-Signature')
@@ -31,6 +32,11 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
     return new Response('Forbidden', { status: 403 })
   }
 
+  if (action === 'robot') {
+    if (env.DEV_TOOLS_ENABLED !== 'true') return notFound()
+    const [scene = '', line] = callId.split('-')
+    return new Response(robotTwiml(env.APP_HOST, scene, Number(line)), { headers: { 'Content-Type': 'text/xml' } })
+  }
   if (action === 'voice') return askSession(env, callId, 'voice')
   if (action === 'status') {
     return askSession(env, callId, 'status', {
@@ -40,6 +46,12 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
         sequence: Number(fields.SequenceNumber) || 0,
         callSid: fields.CallSid,
       }),
+    })
+  }
+  if (action === 'amd') {
+    return askSession(env, callId, 'amd', {
+      method: 'POST',
+      body: JSON.stringify({ answeredBy: fields.AnsweredBy ?? 'unknown', callSid: fields.CallSid }),
     })
   }
   // connect-ended: the conversation is over, so hang up.
@@ -63,9 +75,10 @@ async function handleDev(request: Request, env: Env, url: URL): Promise<Response
     const plan = CallPlanSchema.safeParse(await request.json().catch(() => null))
     if (!plan.success) return new Response('Choose at least one question', { status: 400 })
     const callId = crypto.randomUUID()
+    const to = url.searchParams.has('robot') ? `app:${env.DEV_ROBOT_APP ?? ''}` : env.DEV_CALL_NUMBER
     return askSession(env, callId, 'start', {
       method: 'POST',
-      body: JSON.stringify({ callId, to: env.DEV_CALL_NUMBER, plan: plan.data }),
+      body: JSON.stringify({ callId, kind: 'test', to, timeZone: 'Europe/Lisbon', plan: plan.data }),
     })
   }
   const [, callId, action = 'state'] = /^\/dev\/calls\/([\w-]{1,64})(?:\/(events|messages|end))?$/.exec(url.pathname) ?? []

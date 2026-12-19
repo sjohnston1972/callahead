@@ -79,6 +79,6 @@ it('tries again when the database was down at the end of the call', async () => 
 
 it('never rings anyone while calls are switched off', async () => {
   const env = { REAL_CALLS_ENABLED: 'false' } as Env
-  const call = { callId: 'c1', kind: 'real', to: '+447700900123', plan: testPlan } as const
+  const call = { callId: 'c1', kind: 'real', to: '+447700900123', timeZone: 'Europe/Lisbon', plan: testPlan } as const
   expect(await startCall(env, call)).toEqual({ ok: false, reason: 'calls_disabled' })
 })

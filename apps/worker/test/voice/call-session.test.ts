@@ -208,7 +208,7 @@ describe('placing a call', () => {
     ['failed', 'failed'],
   ])('a call that is %s never claims anything about the restaurant', async (twilioWord, state) => {
     const call = fakeCall()
-    await call.start()
+    await call.start({ kind: 'test' }) // rung only once
     await call.status(twilioWord, 2)
     expect(await call.state()).toMatchObject({ state, findings: [] })
   })
@@ -294,7 +294,7 @@ describe('the conversation', () => {
     const { status } = (await (await call.followUp('Do you use a separate fryer?')).json()) as { status: string }
     expect(status).toBe('accepted')
     await call.staffSay('Only the satay.')
-    expect(lastRequest()).toContain('Ask it in this turn: [F1]')
+    expect(lastRequest()).toContain('Ask it in this turn, in British English: [F1]')
     expect(call.spoken()).toContain('Thank you. Do you use a separate fryer?')
     expect(call.spoken()).not.toContain('F1')
     // Claude has written it, but nobody has heard it yet.
@@ -310,7 +310,7 @@ describe('the conversation', () => {
     await call.staffSay('Only the satay.')
     await call.relay({ type: 'interrupt', utteranceUntilInterrupt: 'Thank you. Do' })
     await call.staffSay('Sorry, what?')
-    expect(lastRequest()).toContain('Ask it in this turn: [F1]')
+    expect(lastRequest()).toContain('Ask it in this turn, in British English: [F1]')
     await call.staffSay('No.')
     expect((await call.state()).followUps[0]?.status).toBe('spoken')
   })
@@ -786,7 +786,7 @@ describe('live events', () => {
 
   it('closes the stream after the last event', async () => {
     const call = fakeCall()
-    await call.start()
+    await call.start({ kind: 'test' })
     const live = (await call.ask('events')).text()
     await call.status('busy', 2)
     expect(await live).toMatch(/"state":"busy"[^\n]*\n\n$/)
