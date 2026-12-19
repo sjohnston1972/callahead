@@ -14,6 +14,8 @@ import {
   PhoneNumberSchema,
 } from '@callahead/contract'
 import { z } from 'zod'
+import { recordCall } from '../api/call-store'
+import type { LiveCall } from '../call-port'
 import type { Env } from '../env'
 import {
   callInstructions,
@@ -53,6 +55,8 @@ const LAST_WORDS_MS = 2_000
 const NO_NEWS_MS = 60_000
 /** Ringing time and some spare, on top of the longest call. Then we clean up, whatever happened. */
 const SPARE_MS = 180_000
+/** If D1 could not be told how the call ended. */
+const REPORT_AGAIN_MS = 30_000
 const WRAP_UP_BEFORE_END_MS = 60_000
 const MAX_FOLLOW_UPS = 10
 const MAX_REVIEW_ATTEMPTS = 3
@@ -74,6 +78,10 @@ type StoredCall = {
   lastSeq: number
   revision: number
   connectedAt?: number
+  endedAt?: number
+  statusDetail?: string
+  /** True while D1 has not heard about the latest change of state. */
+  unreported?: boolean
   /** Why the conversation ended. Missing while it is still going. */
   outcome?: 'completed' | 'declined' | 'staff_ended' | 'failed' | 'user_ended'
   /** How many times Claude was told that it cannot end the call yet. */
@@ -190,6 +198,8 @@ export class CallSession implements DurableObject {
         return this.addFollowUp(call, await request.json().catch(() => null))
       case '/end':
         return this.endByUser(call)
+      case '/snapshot':
+        return Response.json(await this.snapshot(call))
       case '/state':
         return Response.json({
           state: call.state,
@@ -241,13 +251,13 @@ export class CallSession implements DurableObject {
       this.save()
       // The user may have pressed "end" while we were waiting.
       if (call.outcome === 'user_ended') await hangUp(this.env, call.twilioCallSid).catch(() => undefined)
-      return Response.json({ callId }, { status: 201 })
+      return Response.json({ callId, state: call.state }, { status: 201 })
     } catch (error) {
       const reason = error instanceof TwilioRefusal ? error.message : errorName(error)
       console.error('Could not place call:', reason)
       // No clear "no" from Twilio: the phone may well ring, so the user must be able to follow and end
       // this call. If Twilio never mentions it, the alarm marks it as failed.
-      if (!(error instanceof TwilioRefusal)) return Response.json({ callId }, { status: 201 })
+      if (!(error instanceof TwilioRefusal)) return Response.json({ callId, state: call.state }, { status: 201 })
       call.twilioStatus = 'failed'
       await this.finish(call)
       return Response.json({ error: reason }, { status: 502 })
@@ -314,7 +324,7 @@ export class CallSession implements DurableObject {
     }
     const reasons: Record<string, CallState> = { busy: 'busy', 'no-answer': 'no_answer', canceled: 'cancelled' }
     this.setState(call.outcome === 'user_ended' ? 'cancelled' : (reasons[call.twilioStatus] ?? 'failed'))
-    await this.ctx.storage.setAlarm(call.deleteAt)
+    await this.ctx.storage.setAlarm(Date.now() + LAST_WORDS_MS) // makes sure that D1 knows, then waits 30 days
   }
 
   /** Runs during the call, in case Twilio goes quiet. Then to check the answers. Then, 30 days later, to delete everything. */
@@ -329,6 +339,10 @@ export class CallSession implements DurableObject {
     }
     if (call?.state === 'summarising' && !(await this.review(call))) {
       return this.ctx.storage.setAlarm(Date.now() + 2_000)
+    }
+    await this.reporting // it may still be on its way
+    if (call?.unreported && Date.now() < call.deleteAt && !(await this.report(call))) {
+      return this.ctx.storage.setAlarm(Date.now() + REPORT_AGAIN_MS)
     }
     if (call && Date.now() < call.deleteAt) return this.ctx.storage.setAlarm(call.deleteAt)
     this.events.closeAll()
@@ -420,8 +434,57 @@ export class CallSession implements DurableObject {
   private setState(state: CallState, statusDetail?: string): void {
     if (!this.call || this.call.state === state) return
     this.call.state = state
+    if (statusDetail) this.call.statusDetail = statusDetail
+    else delete this.call.statusDetail
+    if (state === 'summarising' || isTerminalState(state)) this.call.endedAt ??= Date.now()
+    this.call.unreported = true
     this.emit({ type: 'state', state, ...(statusDetail ? { statusDetail } : {}) })
+    this.reporting = this.report(this.call)
+    this.ctx.waitUntil(this.reporting)
     if (isTerminalState(state)) this.events.closeAll() // this was the last event
+  }
+
+  /** Tells D1 about the latest state. Returns false if that failed, and the alarm tries again. */
+  private reporting: Promise<boolean> | undefined
+  private async report(call: StoredCall): Promise<boolean> {
+    const { callId, lastSeq, revision, state, twilioCallSid } = call
+    const { startedAt, endedAt, findings, followUps, summaryText } = await this.snapshot(call)
+    try {
+      await recordCall(this.env, {
+        callId,
+        lastSeq,
+        revision,
+        state,
+        attempt: 1,
+        ...(twilioCallSid ? { twilioCallSid } : {}),
+        ...(startedAt ? { startedAt } : {}),
+        ...(endedAt ? { endedAt } : {}),
+        ...(isTerminalState(state) ? { result: { findings, followUps, ...(summaryText ? { summaryText } : {}) } } : {}),
+      })
+      if (call.state === state) call.unreported = false
+      this.save()
+      return true
+    } catch (error) {
+      console.error('Could not record the call:', errorName(error))
+      return false
+    }
+  }
+
+  private async snapshot(call: StoredCall): Promise<LiveCall> {
+    const { state, lastSeq, revision, statusDetail, summaryText, connectedAt, endedAt } = call
+    const time = (at: number) => new Date(at).toISOString()
+    return {
+      state,
+      lastSeq,
+      revision,
+      captions: await this.events.captions(),
+      findings: Object.values(call.findings),
+      followUps: call.followUps.map(({ messageId, clientMessageId, text, status }) => ({ messageId, clientMessageId, text, status })),
+      ...(statusDetail ? { statusDetail } : {}),
+      ...(summaryText ? { summaryText } : {}),
+      ...(connectedAt ? { startedAt: time(connectedAt) } : {}),
+      ...(endedAt ? { endedAt: time(endedAt), captionsExpireAt: time(call.deleteAt) } : {}),
+    }
   }
 
   /** Captions that are not final are sent but not saved. V3 adds translation. */

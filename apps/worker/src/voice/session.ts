@@ -1,0 +1,54 @@
+// How the API talks to a call. The types and rules are in src/call-port.ts.
+// The API must check that the user owns the call BEFORE it uses any of these.
+import type { CallState, FollowUpRequest, FollowUpResponse } from '@callahead/contract'
+import type { LiveCall, NewCall, StartResult } from '../call-port'
+import type { Env } from '../env'
+
+/** Sends a request to the one CallSession that owns this call. */
+export function askSession(env: Env, callId: string, action: string, init?: RequestInit): Promise<Response> {
+  const session = env.CALL_SESSION.get(env.CALL_SESSION.idFromName(callId))
+  return session.fetch(`https://call-session/${action}`, init)
+}
+
+const post = (env: Env, callId: string, action: string, body: unknown) =>
+  askSession(env, callId, action, { method: 'POST', body: JSON.stringify(body) })
+
+/** Takes up to 5 seconds when there is a custom question, because that is checked first. */
+export async function startCall(env: Env, call: NewCall): Promise<StartResult> {
+  // Calls to restaurants and judges have one main switch. Developer test calls do not come through here.
+  if (env.REAL_CALLS_ENABLED !== 'true') return { ok: false, reason: 'calls_disabled' }
+  const reply = await post(env, call.callId, 'start', call)
+  if (reply.ok) return { ok: true, ...(await reply.json<{ state: CallState; scheduledFor?: string }>()) }
+  return { ok: false, reason: reply.status === 400 ? 'unfit_question' : 'refused' }
+}
+
+/** Null when the call is unknown, or its text has been deleted after 30 days. Then use what D1 has. */
+export async function readCall(env: Env, callId: string): Promise<LiveCall | null> {
+  const reply = await askSession(env, callId, 'snapshot')
+  return reply.ok ? reply.json<LiveCall>() : null
+}
+
+/** The event stream. Passes on `?after=` and `Last-Event-ID`. 404 when the call is unknown. */
+export function watchCall(env: Env, callId: string, request: Request): Promise<Response> {
+  const last = request.headers.get('Last-Event-ID')
+  return askSession(env, callId, `events${new URL(request.url).search}`, last ? { headers: { 'Last-Event-ID': last } } : {})
+}
+
+/** Safe to repeat with the same clientMessageId. The text is checked first, which takes 2 to 5 seconds. */
+export async function sendFollowUp(
+  env: Env,
+  callId: string,
+  message: FollowUpRequest,
+): Promise<FollowUpResponse | 'not_connected' | 'too_many'> {
+  const reply = await post(env, callId, 'messages', message)
+  if (reply.ok) return reply.json<FollowUpResponse>()
+  if (reply.status === 429) return 'too_many'
+  if (reply.status === 404 || reply.status === 409) return 'not_connected'
+  throw new Error(`Follow-up failed: ${reply.status}`)
+}
+
+/** Asks for the call to end, also while it is waiting or ringing. The final state arrives as an event. */
+export async function endCall(env: Env, callId: string): Promise<CallState | null> {
+  const reply = await post(env, callId, 'end', {})
+  return reply.ok ? (await reply.json<{ state: CallState }>()).state : null
+}
