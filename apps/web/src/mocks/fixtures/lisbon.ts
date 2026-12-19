@@ -18,7 +18,11 @@ export interface MockBranchRecord {
 
 export function createInitialSession(): SessionResponse {
   return {
-    user: null,
+    user: {
+      id: 'user-mock-lisbon',
+      email: 'diner@example.com',
+      isDemo: false,
+    },
     csrfToken: 'mock-csrf-token-lisbon',
     activeCallId: null,
     languages: {
@@ -26,9 +30,13 @@ export function createInitialSession(): SessionResponse {
       reading: ['en-GB', 'pt-PT', 'es-ES', 'fr-FR'],
     },
     calling: {
-      allowed: false,
-      reason: 'sign_in_required',
-      quota: null,
+      allowed: true,
+      quota: {
+        usedToday: 0,
+        dailyLimit: 3,
+        usedThisMonth: 0,
+        monthlyLimit: 10,
+      },
     },
   }
 }

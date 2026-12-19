@@ -506,14 +506,21 @@ describe('Website check screen and app routes', () => {
     expect(within(unanswered).getByText('Sesame')).toBeInTheDocument()
   })
 
-  it('renders placeholder and not-found routes', async () => {
+  it('navigates from Choose questions to Ask the restaurant and keeps W3 placeholders intact', async () => {
     const user = userEvent.setup()
     renderAt('/restaurants/branch-casa-lima')
     await screen.findByText('Casa Lima')
 
     await user.click(screen.getByRole('link', { name: /Choose questions/i }))
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'Ask the restaurant' }),
+      await screen.findByRole('heading', { level: 1, name: /Ask the restaurant/i }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Review call details' })).toBeInTheDocument()
+
+    // W3 placeholder route stays a placeholder.
+    await user.click(screen.getByRole('link', { name: 'Saved' }))
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Saved restaurants' }),
     ).toBeInTheDocument()
     expect(screen.getByText('Not built yet.')).toBeInTheDocument()
   })

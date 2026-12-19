@@ -1,0 +1,347 @@
+import {
+  API_BASE,
+  CallEventSchema,
+  CallSnapshotSchema,
+  CSRF_HEADER,
+  IDEMPOTENCY_HEADER,
+} from '@callahead/contract'
+import { describe, expect, it } from 'vitest'
+import {
+  endCall,
+  EventSourceCallStreamAdapter,
+  getCallSnapshot,
+  getSession,
+  sendFollowUp,
+  startCall,
+} from '../src/api'
+import { buildCallScript, type MockCallScenario } from '../src/mocks/callScripts'
+import { configureMockSession } from '../src/mocks/handlers'
+
+function collectStrings(value: unknown): string[] {
+  if (typeof value === 'string') return [value]
+  if (Array.isArray(value)) return value.flatMap(collectStrings)
+  if (value && typeof value === 'object') {
+    return Object.values(value).flatMap(collectStrings)
+  }
+  return []
+}
+
+describe('Call scripts, contract schemas, and strict call mocks', () => {
+  const ALL_SCENARIOS: readonly MockCallScenario[] = [
+    'casa_lima',
+    'busy',
+    'no_answer',
+    'declined',
+    'failed_partial',
+    'drop_and_resume',
+    'scheduled',
+  ]
+
+  it('validates every scripted event across all scenarios against CallEventSchema with no em-dashes', () => {
+    const nowIso = '2026-12-19T14:00:00Z'
+
+    for (const scenario of ALL_SCENARIOS) {
+      const plan = buildCallScript({
+        scenario,
+        questionIds: [
+          'peanuts',
+          'cross_contact',
+          'allergen_menu',
+          'step_free_route',
+          'accessible_toilet',
+        ],
+        customQuestion: scenario === 'casa_lima' ? 'Are chips cooked separately?' : undefined,
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        nowIso,
+      })
+
+      expect(plan.steps.length).toBeGreaterThan(0)
+
+      let seq = 0
+      for (const step of plan.steps) {
+        seq += 1
+        const fullEvent = {
+          ...step.event,
+          callId: `call-test-${scenario}`,
+          seq,
+          at: nowIso,
+        }
+        expect(() => CallEventSchema.parse(fullEvent)).not.toThrow()
+      }
+
+      // No em-dashes anywhere in scripted call captions, findings, or summaries.
+      for (const text of collectStrings(plan)) {
+        expect(text).not.toContain('\u2014')
+      }
+    }
+  })
+
+  it('gives Casa Lima a ~60s normal duration, a fast test duration, and all required edge-case events', () => {
+    const plan = buildCallScript({
+      scenario: 'casa_lima',
+      questionIds: [
+        'peanuts',
+        'cross_contact',
+        'allergen_menu',
+        'step_free_route',
+        'accessible_toilet',
+      ],
+      spokenLang: 'pt-PT',
+      readingLang: 'en-GB',
+      nowIso: '2026-12-19T14:00:00Z',
+    })
+
+    const normalMs = plan.steps.reduce((sum, s) => sum + s.delayMs, 0)
+    const fastMs = plan.steps.reduce((sum, s) => sum + s.fastDelayMs, 0)
+    expect(normalMs).toBeGreaterThanOrEqual(50_000)
+    expect(normalMs).toBeLessThanOrEqual(75_000)
+    expect(fastMs).toBeLessThan(5_000)
+
+    const events = plan.steps.map((s) => s.event)
+    // Interim caption
+    expect(events.some((e) => e.type === 'caption' && e.final === false)).toBe(true)
+    // Pending then finished translation for the same utteranceId
+    const pendingCaption = events.find(
+      (e) => e.type === 'caption' && e.translationStatus === 'pending',
+    )
+    expect(pendingCaption).toBeDefined()
+    if (pendingCaption && pendingCaption.type === 'caption') {
+      expect(
+        events.some(
+          (e) =>
+            e.type === 'caption' &&
+            e.utteranceId === pendingCaption.utteranceId &&
+            e.translationStatus === 'ok' &&
+            Boolean(e.translated),
+        ),
+      ).toBe(true)
+    }
+    // Uncertain translation
+    expect(events.some((e) => e.type === 'caption' && e.translationStatus === 'uncertain')).toBe(
+      true,
+    )
+    // Already-final caption corrected after interruption (same utteranceId, final twice with different text)
+    const finalCaptionsById = new Map<string, string[]>()
+    for (const e of events) {
+      if (e.type === 'caption' && e.final && e.translationStatus === 'ok') {
+        const list = finalCaptionsById.get(e.utteranceId) ?? []
+        list.push(e.original)
+        finalCaptionsById.set(e.utteranceId, list)
+      }
+    }
+    expect(
+      Array.from(finalCaptionsById.values()).some(
+        (originals) => originals.length >= 2 && new Set(originals).size >= 2,
+      ),
+    ).toBe(true)
+  })
+
+  it('enforces CSRF, sign-in, idempotency, 14-day recent-check confirmation, and daily quota in mocks', async () => {
+    // 1. Missing CSRF -> 403 not_allowed
+    await expect(
+      startCall(
+        {
+          branchId: 'branch-casa-lima',
+          spokenLang: 'pt-PT',
+          readingLang: 'en-GB',
+          questionIds: ['peanuts'],
+        },
+        'key-1',
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'not_allowed' })
+
+    // 2. Establish session (signed in by default in mocks)
+    const session = await getSession()
+    expect(session.user).not.toBeNull()
+    expect(session.calling.allowed).toBe(true)
+
+    // 3. Missing Idempotency-Key -> 400 invalid_request
+    const missingKeyRes = await fetch(`${API_BASE}/calls`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        [CSRF_HEADER]: session.csrfToken,
+      },
+      body: JSON.stringify({
+        branchId: 'branch-casa-lima',
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['peanuts'],
+      }),
+    })
+    expect(missingKeyRes.status).toBe(400)
+
+    // 4. Signed-out user -> 401 sign_in_required
+    configureMockSession({ signedIn: false })
+    await expect(
+      startCall(
+        {
+          branchId: 'branch-casa-lima',
+          spokenLang: 'pt-PT',
+          readingLang: 'en-GB',
+          questionIds: ['peanuts'],
+        },
+        'key-signed-out',
+      ),
+    ).rejects.toMatchObject({ status: 401, code: 'sign_in_required' })
+    configureMockSession({ signedIn: true })
+
+    // 5. Recent phone check within 14 days (Taberna Oliveira) -> 409 without confirmRecentCheck
+    await expect(
+      startCall(
+        {
+          branchId: 'branch-oliveira',
+          spokenLang: 'pt-PT',
+          readingLang: 'en-GB',
+          questionIds: ['cross_contact'],
+        },
+        'key-oliveira-1',
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'recent_check_exists' })
+
+    // 6. Idempotency: calling twice with the same key returns the same callId & uses quota once
+    const first = await startCall(
+      {
+        branchId: 'branch-casa-lima',
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['peanuts'],
+      },
+      'key-idem-1',
+    )
+    const repeat = await startCall(
+      {
+        branchId: 'branch-casa-lima',
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['peanuts'],
+      },
+      'key-idem-1',
+    )
+    expect(repeat.callId).toBe(first.callId)
+
+    const afterOne = await getSession()
+    expect(afterOne.calling.quota?.usedToday).toBe(1)
+
+    // Validate snapshot against schema
+    const snap = await getCallSnapshot(first.callId)
+    expect(() => CallSnapshotSchema.parse(snap)).not.toThrow()
+
+    // 7. Quota limit: 2 more distinct calls reach daily limit of 3, 4th returns 429 quota_reached
+    await startCall(
+      {
+        branchId: 'branch-oliveira',
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['cross_contact'],
+        confirmRecentCheck: true,
+      },
+      'key-quota-2',
+    )
+    await startCall(
+      {
+        branchId: 'branch-tejo',
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['peanuts'],
+      },
+      'key-quota-3',
+    )
+    await expect(
+      startCall(
+        {
+          branchId: 'branch-chiado',
+          spokenLang: 'pt-PT',
+          readingLang: 'en-GB',
+          questionIds: ['peanuts'],
+        },
+        'key-quota-4',
+      ),
+    ).rejects.toMatchObject({ status: 429, code: 'quota_reached' })
+
+    // Retrying an earlier idempotency key still returns its original 201 response
+    const stillSame = await startCall(
+      {
+        branchId: 'branch-casa-lima',
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['peanuts'],
+      },
+      'key-idem-1',
+    )
+    expect(stillSame.callId).toBe(first.callId)
+
+    // 8. End call idempotency
+    const end1 = await endCall(first.callId, 'end-key-1')
+    const end2 = await endCall(first.callId, 'end-key-1')
+    expect(end1.state).toBe(end2.state)
+
+    // 9. Follow-up missing idempotency key rejected
+    const badFu = await fetch(`${API_BASE}/calls/${first.callId}/follow-ups`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        [CSRF_HEADER]: session.csrfToken,
+      },
+      body: JSON.stringify({ clientMessageId: 'cm-1', text: 'Test' }),
+    })
+    expect(badFu.status).toBe(400)
+    expect(badFu.headers.get(IDEMPOTENCY_HEADER)).toBeNull()
+  })
+
+  it('streams events via EventSourceCallStreamAdapter and resumes after a drop on Tasca Mouraria', async () => {
+    await getSession()
+    const started = await startCall(
+      {
+        branchId: 'branch-mouraria',
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['step_free_route', 'accessible_toilet'],
+      },
+      'key-mouraria-stream',
+    )
+
+    const adapter = new EventSourceCallStreamAdapter()
+    const receivedSeqs: number[] = []
+    let sawError = false
+    let completed = false
+
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        sub.close()
+        reject(new Error(`Timed out waiting for stream completion; seqs=${receivedSeqs.join(',')}`))
+      }, 6000)
+
+      const sub = adapter.subscribe(started.callId, 0, {
+        onEvent: (event) => {
+          receivedSeqs.push(event.seq)
+          if (event.type === 'state' && event.state === 'complete') {
+            completed = true
+            clearTimeout(timeout)
+            sub.close()
+            resolve()
+          }
+        },
+        onError: () => {
+          sawError = true
+        },
+      })
+    })
+
+    expect(sawError).toBe(true)
+    expect(completed).toBe(true)
+    expect(receivedSeqs.length).toBeGreaterThan(4)
+    // Strictly increasing sequence numbers with no duplicates re-delivered after Last-Event-ID resume.
+    for (let i = 1; i < receivedSeqs.length; i++) {
+      const current = receivedSeqs[i] ?? 0
+      const previous = receivedSeqs[i - 1] ?? 0
+      expect(current).toBeGreaterThan(previous)
+    }
+
+    // Confirm follow-up idempotency when sent twice on a connected call (covered in live tests too)
+    await expect(
+      sendFollowUp(started.callId, { clientMessageId: 'cm-late', text: 'Late?' }, 'cm-late'),
+    ).rejects.toMatchObject({ status: 409 })
+  })
+})

@@ -1,3 +1,4 @@
+export { endCall, getCallSnapshot, sendFollowUp, startCall } from './calls'
 export {
   ApiError,
   apiRequest,
@@ -9,4 +10,10 @@ export {
 export { queryKeys } from './queryKeys'
 export { getRestaurant, photoUrl, searchRestaurants, startWebsiteCheck } from './restaurants'
 export { getSession, useSessionQuery } from './session'
-export type { CallStreamAdapter, CallStreamSubscription } from './stream'
+export {
+  defaultCallStreamAdapter,
+  EventSourceCallStreamAdapter,
+  type CallStreamAdapter,
+  type CallStreamHandlers,
+  type CallStreamSubscription,
+} from './stream'

@@ -6,4 +6,5 @@ export const queryKeys = {
     ['restaurants', 'search', locale, params] as const,
   restaurantDetail: (locale: string, id: string) =>
     ['restaurants', 'detail', locale, id] as const,
+  callSnapshot: (callId: string) => ['calls', 'detail', callId] as const,
 } as const

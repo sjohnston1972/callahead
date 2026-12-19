@@ -58,6 +58,7 @@
     font-size: 100%;
     line-height: 1.5;
     -webkit-text-size-adjust: 100%;
+    scroll-padding-top: 6rem;
   }
 
   body {
@@ -102,9 +103,18 @@
     border-radius: 6px;
   }
 
-  /* Prevent long URLs or words from causing horizontal scroll at 320px */
-  p, li, dd, dt, a, span, h1, h2, h3 {
-    overflow-wrap: break-word;
+  /* Prevent long URLs, words, fieldsets, or selects from causing horizontal scroll at 320px / 200% text */
+  p, li, dd, dt, a, span, h1, h2, h3, legend, label, button {
+    overflow-wrap: anywhere;
+  }
+
+  fieldset {
+    min-width: 0;
+  }
+
+  select, input, textarea {
+    min-width: 0;
+    max-width: 100%;
   }
 }
 
