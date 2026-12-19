@@ -237,6 +237,21 @@ idempotency_keys (
   key TEXT PRIMARY KEY, user_id TEXT, route TEXT,
   response_json TEXT, created_at TEXT
 )
+
+sessions (                     -- guests have a session too, with user_id empty
+  id_hash TEXT PRIMARY KEY,    -- only a hash is stored, never the cookie value
+  user_id TEXT, csrf_token TEXT, created_at TEXT, expires_at TEXT
+)
+
+sign_in_tokens (               -- magic links: single use, 15 minutes
+  token_hash TEXT PRIMARY KEY, email TEXT, return_to TEXT,
+  expires_at TEXT, used_at TEXT
+)
+
+rate_limits (
+  key TEXT, window_start TEXT, count INTEGER,
+  PRIMARY KEY (key, window_start)
+)
 ```
 
 **Privacy rules**

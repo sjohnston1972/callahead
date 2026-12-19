@@ -12,6 +12,7 @@ run_worker_first = ["/api/*", "/twilio/*", "/dev/*"]
 
 [vars]
 APP_HOST = "callahead.clydeford.net"
+MAIL_FROM = "CallAhead <signin@clydeford.net>"
 REAL_CALLS_ENABLED = "false"
 DEV_TOOLS_ENABLED = "false"
 CALL_MODEL = "claude-haiku-5-5"

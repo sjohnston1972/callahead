@@ -2,6 +2,7 @@
 export interface Env {
   // Settings (all text; see wrangler.toml)
   APP_HOST: string
+  MAIL_FROM: string
   REAL_CALLS_ENABLED: string
   DEV_TOOLS_ENABLED: string
   CALL_MODEL: string
