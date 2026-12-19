@@ -17,6 +17,7 @@
   "devDependencies": {
     "@callahead/web": "workspace:*",
     "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^24.19.5",
     "wrangler": "^4.176.0"
   }
 }

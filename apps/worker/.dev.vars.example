@@ -7,3 +7,6 @@ GOOGLE_PLACES_API_KEY=
 RESEND_API_KEY=
 SESSION_SECRET=
 DEMO_ACCESS_CODE=
+# For test calls only. DEV_CALL_NUMBER is the one phone they can ring.
+DEV_TOOLS_KEY=
+DEV_CALL_NUMBER=

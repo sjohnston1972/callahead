@@ -1,0 +1,96 @@
+// Everything that speaks Twilio's own formats: signatures, TwiML and the REST API.
+import type { Language } from '@callahead/contract'
+import type { Env } from '../env'
+
+const encoder = new TextEncoder()
+
+/**
+ * Checks that a request really came from Twilio. Twilio signs the full address
+ * plus the form fields (sorted by name) with our auth token.
+ */
+export async function isFromTwilio(
+  authToken: string,
+  signature: string | null,
+  url: string,
+  fields: Record<string, string> = {},
+): Promise<boolean> {
+  if (!authToken || !signature) return false
+  let signatureBytes: Uint8Array<ArrayBuffer>
+  try {
+    signatureBytes = Uint8Array.from(atob(signature), (c) => c.charCodeAt(0))
+  } catch {
+    return false
+  }
+  const signed = Object.keys(fields)
+    .sort()
+    .reduce((text, name) => text + name + fields[name], url)
+  const key = await crypto.subtle.importKey('raw', encoder.encode(authToken), { name: 'HMAC', hash: 'SHA-1' }, false, [
+    'verify',
+  ])
+  // verify() compares in constant time, so timing gives nothing away.
+  return crypto.subtle.verify('HMAC', key, signatureBytes, encoder.encode(signed))
+}
+
+const escapeXml = (text: string) =>
+  text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+
+/** The voice used for each language. ElevenLabs has no default voice for pt-PT, so Google speaks it. */
+const VOICES: Record<Language, { provider: string; voice: string }> = {
+  'pt-PT': { provider: 'Google', voice: 'pt-PT-Wavenet-E' },
+  'es-ES': { provider: 'Google', voice: 'es-ES-Chirp3-HD-Aoede' },
+  'fr-FR': { provider: 'Google', voice: 'fr-FR-Chirp3-HD-Aoede' },
+  'en-GB': { provider: 'Google', voice: 'en-GB-Chirp3-HD-Aoede' },
+}
+
+/** Tells Twilio to connect the answered call to our ConversationRelay WebSocket. */
+export function relayTwiml(host: string, callId: string, spokenLang: Language): string {
+  const id = encodeURIComponent(callId)
+  const languages = [...new Set<Language>([spokenLang, 'en-GB'])]
+    .map((code) => {
+      const { provider, voice } = VOICES[code]
+      return `<Language code="${code}" ttsProvider="${provider}" voice="${voice}" transcriptionProvider="Deepgram" />`
+    })
+    .join('')
+  return (
+    `<?xml version="1.0" encoding="UTF-8"?><Response>` +
+    `<Connect action="${escapeXml(`https://${host}/twilio/connect-ended/${id}`)}">` +
+    `<ConversationRelay url="${escapeXml(`wss://${host}/twilio/relay/${id}`)}"` +
+    ` transcriptionLanguage="multi" transcriptionProvider="Deepgram" ttsLanguage="${spokenLang}"` +
+    ` interruptible="speech" dtmfDetection="true">${languages}</ConversationRelay>` +
+    `</Connect></Response>`
+  )
+}
+
+async function twilioPost(env: Env, path: string, fields: [string, string][]): Promise<unknown> {
+  const response = await fetch(
+    `https://api.twilio.com/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}${path}`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Basic ${btoa(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`)}` },
+      body: new URLSearchParams(fields),
+    },
+  )
+  const body = (await response.json().catch(() => ({}))) as { code?: number }
+  // Report only Twilio's error number. Its message can contain the phone number.
+  if (!response.ok) throw new Error(`Twilio error ${response.status}/${body.code ?? 'unknown'}`)
+  return body
+}
+
+/** Places the call and returns Twilio's ID for it. */
+export async function createCall(env: Env, callId: string, to: string): Promise<string> {
+  const base = `https://${env.APP_HOST}/twilio`
+  const id = encodeURIComponent(callId)
+  const result = (await twilioPost(env, '/Calls.json', [
+    ['To', to],
+    ['From', env.TWILIO_FROM_NUMBER],
+    ['Url', `${base}/voice/${id}`],
+    ['StatusCallback', `${base}/status/${id}`],
+    ['StatusCallbackEvent', 'initiated'],
+    ['StatusCallbackEvent', 'ringing'],
+    ['StatusCallbackEvent', 'answered'],
+    ['StatusCallbackEvent', 'completed'],
+    // Twilio itself cuts the call off at this length, even if our code has failed.
+    ['TimeLimit', env.MAX_CALL_SECONDS],
+  ])) as { sid: string }
+  return result.sid
+}
