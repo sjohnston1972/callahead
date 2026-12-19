@@ -133,7 +133,8 @@ function forModel(questions: QuestionToCheck[], transcript: TranscriptLine[]) {
 const REVIEW_INSTRUCTIONS = `You check the results of a phone call that an automated assistant made to a restaurant for a customer who may have a severe allergy or use a wheelchair. A wrong answer can harm them, so be strict.
 
 For every question you are given, return one answer with the same key:
-- status "answered" only if staff gave a clear answer. "unsure" if staff were not sure, contradicted themselves or were vague. "no_answer" if it was asked but staff gave no answer. "not_asked" if it was never asked.
+- status "answered" only if staff gave a clear answer. "unsure" if staff were not sure, contradicted themselves, or said something that does not make sense. "no_answer" if it was asked but staff gave no answer. "not_asked" if it was never asked.
+- A plain "yes" or "no" is a clear answer to everything in the question just before it. Do not use "unsure" only because an answer is short, or because one word was plainly misheard ("dashes" for "dishes"). If staff gave no detail, say so in caveats. If the question had two parts and another answer throws doubt on one of them, use "partial".
 - value says whether the need of the customer is met, using the meaning given for that question. Use "partial" when it is met only for some dishes or with conditions. It must be "unknown" unless the status is "answered".
 ${KNOWN_PROBLEM_RULE}
 - text: one or two plain sentences with exactly what staff said. If staff did not say it, leave it out. Never write that food is safe or free from something unless staff said exactly that, and then write "Staff said".

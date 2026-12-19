@@ -33,6 +33,7 @@ export function testPage(): Response {
   .columns .card { margin: 0 }
   #status { font-weight: 700; font-size: 1.15rem }
   #captions, #findings, #messages { list-style: none; margin: 0; padding: 0 }
+  #captions { max-height: 55vh; overflow-y: auto }
   #captions li, #findings li { padding: 8px 12px; margin: 8px 0; border-radius: 12px; background: #f6efe4 }
   #captions li.staff { background: #e0f2ec } #captions li.live { opacity: .7 }
   .who { display: block; font-size: .85rem; font-weight: 700 }
@@ -54,17 +55,17 @@ export function testPage(): Response {
 
 <p id="status" role="status">Not started</p>
 
-<div class="columns">
-  <section class="card"><h2>Live captions</h2><ul id="captions"></ul></section>
-  <section class="card"><h2>Answers</h2><ul id="findings"></ul><p id="summary"></p></section>
-</div>
-
-<form id="ask" class="card">
-  <label for="question">Type a question for the agent to ask</label>
+<form id="ask" class="card" hidden>
+  <label for="question">Type a question now, and the agent will ask it</label>
   <input type="text" id="question" maxlength="300" autocomplete="off" placeholder="Do you use a separate fryer?">
   <div class="row"><button id="send" disabled>Send question</button><button type="button" id="end" class="stop" disabled>End call</button></div>
   <ul id="messages"></ul>
 </form>
+
+<div class="columns">
+  <section class="card"><h2>Live captions</h2><ul id="captions"></ul></section>
+  <section class="card"><h2>Answers</h2><ul id="findings"></ul><p id="summary"></p></section>
+</div>
 
 <script type="module" nonce="${nonce}">
 const labels = ${JSON.stringify(Object.fromEntries(Object.entries(TOPICS).map(([id, { label }]) => [id, label])))}
@@ -101,10 +102,11 @@ function show(event) {
     const live = event.state === 'connected'
     $('send').disabled = !live
     $('end').disabled = !(live || event.state === 'queued' || event.state === 'ringing')
-    if (done.includes(event.state)) { finished = true; $('start').disabled = false; showSummary() }
+    if (done.includes(event.state)) { finished = true; $('start').disabled = false; $('setup').hidden = false; showSummary() }
   } else if (event.type === 'caption') {
     row($('captions'), 'c-' + event.utteranceId, event.speaker + (event.final ? '' : ' live'),
-      event.speaker === 'staff' ? 'Restaurant' : 'CallAhead', event.original).scrollIntoView({ block: 'nearest' })
+      event.speaker === 'staff' ? 'Restaurant' : 'CallAhead', event.original)
+    $('captions').scrollTop = $('captions').scrollHeight // moves the list only, never the page
   } else if (event.type === 'finding') {
     showFinding(event.finding)
   } else if (event.type === 'message') {
@@ -168,6 +170,8 @@ $('setup').addEventListener('submit', async (submit) => {
     return
   }
   for (const id of ['captions', 'findings', 'messages', 'summary']) $(id).replaceChildren()
+  // During the call, the question box takes the place of the form, so it is always in view.
+  $('setup').hidden = true; $('ask').hidden = false
   callId = (await reply.json()).callId; lastSeq = 0; finished = false
   follow()
 })
