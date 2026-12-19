@@ -7,7 +7,7 @@ import {
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   DEMO_BRANCH_ID,
   getCallSnapshot,
@@ -774,7 +774,9 @@ describe('Codex W3 review regression tests (Findings 1-18)', () => {
       body: JSON.stringify({ email: 'rate@example.com', returnTo: '/calls' }),
     })
     expect(fourth.status).toBe(429)
-    expect(fourth.headers.get('retry-after')).toBe('900')
+    const retryAfterSec = Number.parseInt(fourth.headers.get('retry-after') ?? '0', 10)
+    expect(retryAfterSec).toBeGreaterThanOrEqual(1)
+    expect(retryAfterSec).toBeLessThanOrEqual(900)
 
     // GET /auth/verify returns 200 HTML without consuming the token; cross-origin POST returns 403; same-origin POST returns 303
     const token = getLatestMockMagicLinkToken()
@@ -890,5 +892,420 @@ describe('Codex W3 review regression tests (Findings 1-18)', () => {
       }),
     })
     expect(fuRes.status).toBe(202)
+  })
+})
+
+describe('Second round recheck fixes (Outstanding problems 1-8)', () => {
+  it('Problem 1: switching identity resets Ask review and Demo phone/consent, while a normal CSRF refresh preserves them', async () => {
+    const user = userEvent.setup()
+
+    // 1A. Ask screen: select Peanuts, advance to Review, then verify normal CSRF refresh keeps Review intact,
+    // while an actual account switch resets Ask cleanly to Step 1 with nothing ticked.
+    let activeUserId = 'user-mock-lisbon'
+    let activeEmail = 'diner@example.com'
+    let activeCsrf = 'csrf-round2-initial'
+
+    server.use(
+      http.get(`${API_BASE}/session`, () =>
+        HttpResponse.json({
+          user: { id: activeUserId, email: activeEmail, isDemo: false },
+          csrfToken: activeCsrf,
+          activeCallId: null,
+          languages: { spoken: ['pt-PT', 'en-GB'], reading: ['en-GB', 'pt-PT'] },
+          calling: {
+            allowed: true,
+            quota: { usedToday: 0, dailyLimit: 3, usedThisMonth: 0, monthlyLimit: 10 },
+          },
+        }),
+      ),
+    )
+
+    const askRender = renderAt('/restaurants/branch-casa-lima/ask')
+    await user.click(await screen.findByLabelText(/^Peanuts/i))
+    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Review before calling' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Peanuts:/i)).toBeInTheDocument()
+
+    // Normal CSRF token refresh for the SAME user must NOT reset Review!
+    activeCsrf = 'csrf-round2-refreshed'
+    fireEvent(window, new Event('focus'))
+    await new Promise<void>((resolve) => setTimeout(resolve, 60))
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Review before calling' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Peanuts:/i)).toBeInTheDocument()
+
+    // Actual account switch (another user signed in in another tab) MUST remount Ask from scratch!
+    activeUserId = 'user-second-tab'
+    activeEmail = 'second-tab@example.com'
+    activeCsrf = 'csrf-round2-second-user'
+    fireEvent(window, new Event('focus'))
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('heading', { level: 2, name: 'Review before calling' }),
+      ).not.toBeInTheDocument()
+    })
+    expect(await screen.findByLabelText(/^Peanuts/i)).not.toBeChecked()
+    askRender.unmount()
+
+    // 1B. Demo screen: fill phone number + check consent, then switch to another demo session via tab focus -> resets!
+    let demoCsrf = 'demo-csrf-session-1'
+    let demoIsDemo = true
+    server.use(
+      http.get(`${API_BASE}/session`, () =>
+        HttpResponse.json({
+          user: demoIsDemo
+            ? { id: 'user-mock-demo', email: null, isDemo: true }
+            : { id: 'user-other', email: 'other@example.com', isDemo: false },
+          csrfToken: demoCsrf,
+          activeCallId: null,
+          languages: { spoken: ['pt-PT', 'en-GB'], reading: ['en-GB', 'pt-PT'] },
+          calling: {
+            allowed: true,
+            quota: { usedToday: 0, dailyLimit: 50, usedThisMonth: 0, monthlyLimit: 1500 },
+          },
+        }),
+      ),
+    )
+
+    const demoRender = renderAt('/demo')
+    const phoneInput = await screen.findByLabelText('Phone number')
+    await user.type(phoneInput, '07700 900123')
+    const consentBox = screen.getByLabelText('I agree to receive one automated call to this number')
+    await user.click(consentBox)
+    expect(phoneInput).toHaveValue('07700 900123')
+    expect(consentBox).toBeChecked()
+
+    // Ordinary /session refetch with the SAME demo session preserves phone & consent
+    fireEvent(window, new Event('focus'))
+    await new Promise<void>((resolve) => setTimeout(resolve, 60))
+    expect(screen.getByLabelText('Phone number')).toHaveValue('07700 900123')
+    expect(
+      screen.getByLabelText('I agree to receive one automated call to this number'),
+    ).toBeChecked()
+
+    // Switching to a NEW demo session in another tab wipes phone and consent completely!
+    demoCsrf = 'demo-csrf-session-2'
+    demoIsDemo = true
+    fireEvent(window, new Event('focus'))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Phone number')).toHaveValue('')
+      expect(
+        screen.getByLabelText('I agree to receive one automated call to this number'),
+      ).not.toBeChecked()
+    })
+    demoRender.unmount()
+  })
+
+  it('Problem 2: Ask disables "confirm recent check" during Review so it cannot be unticked without returning to editing', async () => {
+    const user = userEvent.setup()
+
+    // Taberna Oliveira has a recent phone check within 14 days in the Lisbon fixtures.
+    renderAt('/restaurants/branch-oliveira/ask')
+
+    const recentCheckbox = await screen.findByLabelText(
+      /I have read the recent report and still want to call this restaurant/i,
+    )
+    expect(recentCheckbox).toBeEnabled()
+    expect(recentCheckbox).not.toBeChecked()
+
+    await user.click(recentCheckbox)
+    await user.click(screen.getByLabelText(/^Peanuts/i))
+    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Review before calling' }),
+    ).toBeInTheDocument()
+
+    // During review, confirmRecentCheck checkbox is locked (disabled) and stays checked
+    const lockedCheckbox = screen.getByLabelText(
+      /I have read the recent report and still want to call this restaurant/i,
+    )
+    expect(lockedCheckbox).toBeDisabled()
+    expect(lockedCheckbox).toBeChecked()
+
+    // Returning to editing re-enables the checkbox; unticking blocks advancing to Review again
+    await user.click(screen.getByRole('button', { name: 'Edit questions' }))
+    const editableCheckbox = await screen.findByLabelText(
+      /I have read the recent report and still want to call this restaurant/i,
+    )
+    expect(editableCheckbox).toBeEnabled()
+    await user.click(editableCheckbox)
+    expect(editableCheckbox).not.toBeChecked()
+
+    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    expect(
+      await screen.findByText(/Confirm that you have seen the recent phone report/i),
+    ).toBeInTheDocument()
+  })
+
+  it('Problems 3 & 8: signing out during a slow demo start removes the pending mutation immediately and late resolution cannot alter guest session, cache, or route', async () => {
+    const user = userEvent.setup()
+    const client = createAppQueryClient()
+
+    configureMockSession({
+      signedIn: true,
+      userId: 'user-mock-demo',
+      email: null,
+      isDemo: true,
+    })
+
+    const slowDemoResolvers: Array<(res: Response) => void> = []
+    server.use(
+      http.post(`${API_BASE}/demo/calls`, () => {
+        return new Promise<Response>((resolve) => {
+          slowDemoResolvers.push(resolve)
+        })
+      }),
+    )
+
+    try {
+      renderAt('/demo', client)
+      await user.type(await screen.findByLabelText('Phone number'), '07700 900777')
+      await user.click(screen.getByLabelText('I agree to receive one automated call to this number'))
+      await user.click(screen.getByRole('button', { name: 'Start demo call' }))
+
+      // Confirm slow mutation is currently PENDING in MutationCache holding the phone number
+      await waitFor(() => {
+        expect(slowDemoResolvers.length).toBeGreaterThan(0)
+        const pendingMutations = client
+          .getMutationCache()
+          .getAll()
+          .filter((m) => m.state.status === 'pending')
+        expect(pendingMutations.length).toBeGreaterThan(0)
+        expect(JSON.stringify(pendingMutations[0]?.state.variables)).toContain('7700900777')
+      })
+
+      // Sign out WHILE the demo call start request is still pending!
+      await user.click(
+        within(screen.getByTestId('header-account')).getByRole('button', { name: 'Sign out' }),
+      )
+
+      // Returns to Explore as guest and EVERY mutation (including the pending demo start!) is removed!
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { level: 1, name: 'Explore' })).toBeInTheDocument()
+        expect(
+          within(screen.getByTestId('header-account')).getByText('Not signed in'),
+        ).toBeInTheDocument()
+        expect(client.getMutationCache().getAll()).toHaveLength(0)
+      })
+
+      // Now the slow pre-logout demo start finishes with 201!
+      await act(async () => {
+        while (slowDemoResolvers.length > 0) {
+          slowDemoResolvers.shift()?.(
+            HttpResponse.json(
+              { callId: 'call-after-logout-1', state: 'queued', kind: 'demo' },
+              { status: 201 },
+            ),
+          )
+        }
+      })
+      await new Promise<void>((resolve) => setTimeout(resolve, 60))
+
+      // MUST stay on Explore, MUST keep guest session with activeCallId: null, and MUST NOT touch private caches!
+      expect(screen.getByRole('heading', { level: 1, name: 'Explore' })).toBeInTheDocument()
+      expect(
+        screen.queryByRole('heading', { level: 1, name: /Live call/i }),
+      ).not.toBeInTheDocument()
+      const sessionData = client.getQueryData<{ user: unknown; activeCallId: string | null }>([
+        'session',
+      ])
+      expect(sessionData?.user).toBeNull()
+      expect(sessionData?.activeCallId).toBeNull()
+      expect(client.getQueriesData({ queryKey: ['calls'] })).toHaveLength(0)
+      expect(client.getMutationCache().getAll()).toHaveLength(0)
+    } finally {
+      while (slowDemoResolvers.length > 0) {
+        slowDemoResolvers.shift()?.(
+          HttpResponse.json({ error: { code: 'not_allowed', message: 'cleanup' } }, { status: 403 }),
+        )
+      }
+    }
+  })
+
+  it('Problem 4: rejects NANP 700/710 (+17002345678, +17102345678) and Irish 700 (+35370012345) matching worker numbers.ts', async () => {
+    expect(isValidDemoPhoneNumber('+17002345678')).toBe(false)
+    expect(isValidDemoPhoneNumber('+17102345678')).toBe(false)
+    expect(isValidDemoPhoneNumber('+35370012345')).toBe(false)
+    // Valid Irish & US numbers remain accepted
+    expect(isValidDemoPhoneNumber('+353851234567')).toBe(true)
+    expect(isValidDemoPhoneNumber('+14155550199')).toBe(true)
+
+    configureMockSession({ signedIn: false })
+    await getSession()
+    await submitDemoCode({ code: MOCK_DEMO_ACCESS_CODE })
+    const session = await getSession()
+
+    for (const rejected of ['+17002345678', '+35370012345']) {
+      const res = await fetch(`${API_BASE}/demo/calls`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [CSRF_HEADER]: session.csrfToken,
+          [IDEMPOTENCY_HEADER]: `idem-rej-${rejected}`,
+        },
+        body: JSON.stringify({
+          branchId: DEMO_BRANCH_ID,
+          phoneNumber: rejected,
+          answerLang: 'en-GB',
+          readingLang: 'en-GB',
+          questionIds: ['peanuts'],
+          consent: true,
+        }),
+      })
+      expect(res.status).toBe(400)
+    }
+  })
+
+  it('Problem 5: Demo shows the server refusal for an unfit custom question next to the question field, never blaming the phone number', async () => {
+    const user = userEvent.setup()
+    configureMockSession({
+      signedIn: true,
+      userId: 'user-mock-demo',
+      email: null,
+      isDemo: true,
+    })
+
+    renderAt('/demo')
+    await user.selectOptions(await screen.findByLabelText('Country'), '+44')
+    await user.type(screen.getByLabelText('Phone number'), '07700 900123')
+    const customQuestionBox = screen.getByLabelText('Add a short question in your own words')
+    await user.type(customQuestionBox, 'Ask chef@casalima.pt about peanuts')
+    await user.click(screen.getByLabelText('I agree to receive one automated call to this number'))
+    await user.click(screen.getByRole('button', { name: 'Start demo call' }))
+
+    // Error appears directly attached to the custom question field, NOT blaming the phone!
+    const questionError = await screen.findByText(
+      'Your question must not contain names or contact details.',
+    )
+    expect(questionError).toBeInTheDocument()
+    expect(customQuestionBox).toHaveAttribute('aria-invalid', 'true')
+    expect(customQuestionBox).toHaveAccessibleDescription(
+      /Your question must not contain names or contact details\./i,
+    )
+    expect(customQuestionBox).toHaveFocus()
+    expect(screen.queryByText(/Enter a valid phone number/i)).not.toBeInTheDocument()
+  })
+
+  it('Problem 6: mock auth rate limits expire after 900 seconds and count successful demo logins without resetting', async () => {
+    let fakeNow = Date.UTC(2026, 11, 19, 12, 0, 10)
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow)
+
+    try {
+      configureMockSession({ signedIn: false })
+      let session = await getSession()
+
+      // 3 magic-link requests succeed; 4th is rate-limited in the same 900s window
+      for (let i = 0; i < 3; i += 1) {
+        const res = await fetch(`${API_BASE}/auth/magic-link`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: session.csrfToken },
+          body: JSON.stringify({ email: 'window@example.com', returnTo: '/' }),
+        })
+        expect(res.status).toBe(202)
+      }
+      const blockedMagic = await fetch(`${API_BASE}/auth/magic-link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: session.csrfToken },
+        body: JSON.stringify({ email: 'window@example.com', returnTo: '/' }),
+      })
+      expect(blockedMagic.status).toBe(429)
+
+      // Advancing 900 seconds opens a new fixed window -> magic-link succeeds again!
+      fakeNow += 900 * 1000
+      const afterWindowMagic = await fetch(`${API_BASE}/auth/magic-link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: session.csrfToken },
+        body: JSON.stringify({ email: 'window@example.com', returnTo: '/' }),
+      })
+      expect(afterWindowMagic.status).toBe(202)
+
+      // Demo code: 5 SUCCESSFUL attempts still exhaust the 5-per-900s limit (never reset on success!)
+      for (let i = 0; i < 5; i += 1) {
+        session = await getSession()
+        const okRes = await fetch(`${API_BASE}/auth/demo-code`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: session.csrfToken },
+          body: JSON.stringify({ code: MOCK_DEMO_ACCESS_CODE }),
+        })
+        expect(okRes.status).toBe(204)
+      }
+
+      session = await getSession()
+      const sixthDemo = await fetch(`${API_BASE}/auth/demo-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: session.csrfToken },
+        body: JSON.stringify({ code: MOCK_DEMO_ACCESS_CODE }),
+      })
+      expect(sixthDemo.status).toBe(429)
+
+      // Advancing 900 seconds allows demo login again!
+      fakeNow += 900 * 1000
+      const afterWindowDemo = await fetch(`${API_BASE}/auth/demo-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: session.csrfToken },
+        body: JSON.stringify({ code: MOCK_DEMO_ACCESS_CODE }),
+      })
+      expect(afterWindowDemo.status).toBe(204)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('Problem 7: mock report screening allows legitimate dates (2026-12-19, 19/12/2026) and screens text/caveats individually', async () => {
+    const session = await getSession()
+
+    seedMockCall({
+      id: 'call-dates-ok-1',
+      kind: 'real',
+      branch: {
+        id: 'branch-casa-lima',
+        name: 'Casa Lima',
+        address: 'Rua de São Miguel 18',
+        timeZone: 'Europe/Lisbon',
+      },
+      state: 'complete',
+      createdAt: '2026-12-19T14:00:00Z',
+      endedAt: '2026-12-19T14:02:00Z',
+      sharing: { status: 'private' },
+      spokenLang: 'pt-PT',
+      readingLang: 'en-GB',
+      questionIds: ['peanuts'],
+      lastSeq: 3,
+      revision: 1,
+      captions: [],
+      findings: [
+        {
+          id: 'f-dates-ok',
+          questionId: 'peanuts',
+          topic: 'peanuts',
+          status: 'answered',
+          value: 'yes',
+          // Ends with 4 digits; caveat starts with 3 digits -> combined would be 7 digits,
+          // but individually neither has 7 digits, and ISO/slash dates are removed before digit checks.
+          text: 'Kitchen confirmed 1234',
+          caveats: ['567 dishes checked on 2026-12-19 and 19/12/2026.'],
+          source: 'staff',
+          observedAt: '2026-12-19T14:01:00Z',
+          eligibleForSharing: true,
+        },
+      ],
+      followUps: [],
+    })
+
+    const res = await fetch(`${API_BASE}/calls/call-dates-ok-1/preview`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        [CSRF_HEADER]: session.csrfToken,
+      },
+      body: JSON.stringify({ findingIds: ['f-dates-ok'], revision: 1 }),
+    })
+    expect(res.status).toBe(200)
   })
 })

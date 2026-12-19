@@ -11,6 +11,9 @@ import { useNavigate } from 'react-router'
 import {
   ApiError,
   DEMO_BRANCH_ID,
+  getAuthEpoch,
+  getCsrfToken,
+  getSessionScope,
   queryKeys,
   refreshSession,
   startDemoCall,
@@ -42,12 +45,62 @@ function isExactDemoPreset(topics: readonly Topic[]): boolean {
   return DEMO_SUGGESTED_TOPICS.every((topic) => topics.includes(topic))
 }
 
+/**
+ * Outer wrapper keyed by authenticated identity scope so switching accounts
+ * (guest, a different demo session, or a normal user) resets phone number,
+ * consent, custom question, and idempotency state from scratch, while an
+ * ordinary CSRF refresh for the same identity preserves form state.
+ */
 export function DemoScreen() {
+  const { t } = useTranslation()
+  const sessionQuery = useSessionQuery()
+  const sessionScope = getSessionScope(sessionQuery.data)
+  const previousScopeRef = useRef<string | null>(null)
+  const focusStep2OnMount =
+    previousScopeRef.current !== null &&
+    previousScopeRef.current !== sessionScope &&
+    Boolean(sessionQuery.data?.user?.isDemo)
+
+  useEffect(() => {
+    if (!sessionQuery.isPending) {
+      previousScopeRef.current = sessionScope
+    }
+  }, [sessionQuery.isPending, sessionScope])
+
+  if (sessionQuery.isPending) {
+    return (
+      <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+        <h1 tabIndex={-1} data-route-loading="true" className="m-0">
+          {t('demo.heading')}
+        </h1>
+        <p className="mt-2 mb-0 text-base text-ink-secondary">{t('demo.subheading')}</p>
+        <p className="mt-6 text-base text-ink-secondary">{t('common.loading')}</p>
+      </div>
+    )
+  }
+
+  return (
+    <DemoScreenContent
+      key={sessionScope}
+      session={sessionQuery.data}
+      isSessionSuccess={sessionQuery.isSuccess}
+      focusStep2OnMount={focusStep2OnMount}
+    />
+  )
+}
+
+function DemoScreenContent({
+  session,
+  isSessionSuccess,
+  focusStep2OnMount,
+}: {
+  session: SessionResponse | undefined
+  isSessionSuccess: boolean
+  focusStep2OnMount: boolean
+}) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const sessionQuery = useSessionQuery()
-  const session = sessionQuery.data
 
   // Step 1: access code
   const [accessCode, setAccessCode] = useState('')
@@ -61,6 +114,7 @@ export function DemoScreen() {
   // Pre-tick the five Lisbon demo questions from the start so a judge can begin at once.
   const [selectedTopics, setSelectedTopics] = useState<Topic[]>(() => [...DEMO_SUGGESTED_TOPICS])
   const [customQuestion, setCustomQuestion] = useState('')
+  const [customQuestionError, setCustomQuestionError] = useState<string | null>(null)
   const [consent, setConsent] = useState(false)
   const [formValidationError, setFormValidationError] = useState<string | null>(null)
   const [formValidationFocusCount, setFormValidationFocusCount] = useState(0)
@@ -69,9 +123,9 @@ export function DemoScreen() {
   const formHeadingRef = useRef<HTMLHeadingElement>(null)
   const validationRef = useRef<HTMLDivElement>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
+  const customQuestionInputRef = useRef<HTMLTextAreaElement>(null)
   const isStartingRef = useRef(false)
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null)
-  const previousIsDemoRef = useRef(false)
   const previousDestinationRef = useRef('')
 
   const isDemoSignedIn = Boolean(session?.user?.isDemo)
@@ -87,11 +141,10 @@ export function DemoScreen() {
   }, [normalizedPhone])
 
   useEffect(() => {
-    if (isDemoSignedIn && !previousIsDemoRef.current) {
+    if (focusStep2OnMount && isDemoSignedIn) {
       formHeadingRef.current?.focus()
     }
-    previousIsDemoRef.current = isDemoSignedIn
-  }, [isDemoSignedIn])
+  }, [focusStep2OnMount, isDemoSignedIn])
 
   useEffect(() => {
     if (formValidationError && formValidationFocusCount > 0) {
@@ -102,24 +155,27 @@ export function DemoScreen() {
   const codeMutation = useMutation({
     networkMode: 'always',
     retry: false,
-    mutationFn: async (code: string) => {
+    mutationFn: async (vars: { code: string; startedEpoch: number }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new Error('offline')
       }
-      await submitDemoCode({ code })
+      await submitDemoCode({ code: vars.code })
+      if (getAuthEpoch() !== vars.startedEpoch) return null
       const freshSession = await refreshSession()
       return freshSession
     },
     onMutate: () => {
       setCodeError(null)
     },
-    onSuccess: (freshSession) => {
+    onSuccess: (freshSession, vars) => {
+      if (!freshSession || getAuthEpoch() !== vars.startedEpoch) return
       setAccessCode('')
       // AccountTransitionMonitor clears all private queries, filters, drafts, and mutation records
       // as soon as the new demo session scope is stored.
       queryClient.setQueryData(queryKeys.session(), freshSession)
     },
-    onError: (error) => {
+    onError: (error, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       if (error instanceof Error && error.message === 'offline') {
         setCodeError(t('demo.offlineError'))
         return
@@ -151,7 +207,11 @@ export function DemoScreen() {
   const demoCallMutation = useMutation({
     networkMode: 'always',
     retry: false,
-    mutationFn: async (vars: { payload: StartDemoCallRequest; key: string }) => {
+    mutationFn: async (vars: {
+      payload: StartDemoCallRequest
+      key: string
+      startedEpoch: number
+    }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new Error('offline')
       }
@@ -159,8 +219,11 @@ export function DemoScreen() {
     },
     onMutate: () => {
       setCallError(null)
+      setCustomQuestionError(null)
     },
-    onSuccess: (response) => {
+    onSuccess: (response, vars) => {
+      // Never mutate session, cache, or navigate if the user signed out or switched accounts in flight.
+      if (getAuthEpoch() !== vars.startedEpoch) return
       // Clear sensitive phone number from state before navigating away.
       setLocalPhone('')
       setConsent(false)
@@ -171,7 +234,8 @@ export function DemoScreen() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
       void navigate(`/calls/${response.callId}/live`)
     },
-    onError: (error) => {
+    onError: (error, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       if (error instanceof Error && error.message === 'offline') {
         setCallError(t('demo.offlineError'))
         return
@@ -191,6 +255,15 @@ export function DemoScreen() {
           return
         }
         if (error.code === 'invalid_request') {
+          const isQuestionRejection =
+            Boolean(vars.payload.customQuestion) &&
+            (/question|contact|name/i.test(error.message) ||
+              (isValidDemoPhoneNumber(vars.payload.phoneNumber) &&
+                error.message !== 'Invalid request'))
+          if (isQuestionRejection) {
+            setCustomQuestionError(error.message)
+            return
+          }
           setCallError(t('demo.invalidPhoneError'))
           return
         }
@@ -221,6 +294,13 @@ export function DemoScreen() {
     },
   })
 
+  // Focus the custom question textarea once the mutation settles and the textarea is re-enabled.
+  useEffect(() => {
+    if (customQuestionError && !demoCallMutation.isPending) {
+      customQuestionInputRef.current?.focus()
+    }
+  }, [customQuestionError, demoCallMutation.isPending])
+
   async function handleSubmitCode(event: React.FormEvent) {
     event.preventDefault()
     setCodeError(null)
@@ -231,21 +311,24 @@ export function DemoScreen() {
       return
     }
 
-    if (!sessionQuery.isSuccess) {
-      const refreshed = await sessionQuery.refetch()
-      if (!refreshed.isSuccess) {
+    if (!isSessionSuccess || !getCsrfToken()) {
+      try {
+        const fresh = await refreshSession()
+        queryClient.setQueryData(queryKeys.session(), fresh)
+      } catch {
         setCodeError(t('errors.sessionInitFailed'))
         return
       }
     }
 
-    codeMutation.mutate(trimmed)
+    codeMutation.mutate({ code: trimmed, startedEpoch: getAuthEpoch() })
   }
 
   function handleStartDemoCall(event: React.FormEvent) {
     event.preventDefault()
     if (isStartingRef.current || demoCallMutation.isPending) return
     setFormValidationError(null)
+    setCustomQuestionError(null)
     setCallError(null)
 
     if (!isPhoneValid) {
@@ -286,7 +369,11 @@ export function DemoScreen() {
     }
 
     isStartingRef.current = true
-    demoCallMutation.mutate({ payload, key: idempotencyRef.current.key })
+    demoCallMutation.mutate({
+      payload,
+      key: idempotencyRef.current.key,
+      startedEpoch: getAuthEpoch(),
+    })
   }
 
   const readingLanguages: readonly Language[] = session?.languages.reading ?? [
@@ -328,9 +415,7 @@ export function DemoScreen() {
         </p>
       </section>
 
-      {sessionQuery.isPending ? (
-        <p className="mt-6 text-base text-ink-secondary">{t('common.loading')}</p>
-      ) : !isDemoSignedIn ? (
+      {!isDemoSignedIn ? (
         /* Step 1: Demo access code */
         <section
           aria-labelledby="demo-code-heading"
@@ -530,6 +615,8 @@ export function DemoScreen() {
             idPrefix="demo"
             selectedTopics={selectedTopics}
             customQuestion={customQuestion}
+            customQuestionError={customQuestionError}
+            customQuestionInputRef={customQuestionInputRef}
             disabled={demoCallMutation.isPending}
             onToggleTopic={(topic) => {
               setFormValidationError(null)
@@ -539,6 +626,7 @@ export function DemoScreen() {
             }}
             onCustomQuestionChange={(value) => {
               setFormValidationError(null)
+              setCustomQuestionError(null)
               setCustomQuestion(value)
             }}
           />

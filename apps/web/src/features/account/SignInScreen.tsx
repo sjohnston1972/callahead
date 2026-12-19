@@ -5,9 +5,11 @@ import { useTranslation } from 'react-i18next'
 import { useNavigate, useSearchParams } from 'react-router'
 import {
   ApiError,
+  getCsrfToken,
   getSession,
   parseReturnTo,
   queryKeys,
+  refreshSession,
   requestMagicLink,
   useSessionQuery,
 } from '../../api'
@@ -164,9 +166,11 @@ export function SignInScreen() {
       return
     }
 
-    if (!sessionQuery.isSuccess) {
-      const refreshed = await sessionQuery.refetch()
-      if (!refreshed.isSuccess) {
+    if (!sessionQuery.isSuccess || !getCsrfToken()) {
+      try {
+        const fresh = await refreshSession()
+        queryClient.setQueryData(queryKeys.session(), fresh)
+      } catch {
         setSubmitError(t('errors.sessionInitFailed'))
         return
       }

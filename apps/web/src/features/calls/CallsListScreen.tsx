@@ -6,6 +6,7 @@ import {
   ApiError,
   buildSignInPath,
   endCall,
+  getAuthEpoch,
   getSessionScope,
   listCalls,
   queryKeys,
@@ -55,17 +56,18 @@ export function CallsListScreen() {
   const withdrawMutation = useMutation({
     networkMode: 'always',
     retry: false,
-    mutationFn: async (reportId: string) => {
+    mutationFn: async (vars: { reportId: string; startedEpoch: number }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new Error('offline')
       }
-      await withdrawReport(reportId)
+      await withdrawReport(vars.reportId)
     },
     onMutate: () => {
       setActionError(null)
       setStatusMessage(null)
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       const branchName = withdrawTarget?.branch.name ?? ''
       setWithdrawTarget(null)
       setStatusMessage(t('calls.withdrawSuccess', { branch: branchName }))
@@ -73,7 +75,8 @@ export function CallsListScreen() {
       void queryClient.invalidateQueries({ queryKey: ['calls'] })
       void queryClient.invalidateQueries({ queryKey: ['restaurants'] })
     },
-    onError: (error) => {
+    onError: (error, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       setWithdrawTarget(null)
       if (error instanceof Error && error.message === 'offline') {
         setActionError(t('calls.offlineError'))
@@ -90,20 +93,21 @@ export function CallsListScreen() {
   const cancelMutation = useMutation({
     networkMode: 'always',
     retry: false,
-    mutationFn: async (callId: string) => {
+    mutationFn: async (vars: { callId: string; startedEpoch: number }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new Error('offline')
       }
-      if (!cancelKeyRef.current || cancelKeyRef.current.callId !== callId) {
-        cancelKeyRef.current = { callId, key: generateClientId('cancel') }
+      if (!cancelKeyRef.current || cancelKeyRef.current.callId !== vars.callId) {
+        cancelKeyRef.current = { callId: vars.callId, key: generateClientId('cancel') }
       }
-      return endCall(callId, cancelKeyRef.current.key)
+      return endCall(vars.callId, cancelKeyRef.current.key)
     },
     onMutate: () => {
       setActionError(null)
       setStatusMessage(null)
     },
-    onSuccess: (response) => {
+    onSuccess: (response, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       const branchName = cancelTarget?.branch.name ?? ''
       setCancelTarget(null)
       cancelKeyRef.current = null
@@ -125,7 +129,8 @@ export function CallsListScreen() {
       void queryClient.invalidateQueries({ queryKey: ['calls'] })
       void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
     },
-    onError: (error) => {
+    onError: (error, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       setCancelTarget(null)
       if (error instanceof Error && error.message === 'offline') {
         setActionError(t('calls.offlineError'))
@@ -432,7 +437,7 @@ export function CallsListScreen() {
               onClick={() => {
                 const reportId = withdrawTarget?.sharing.reportId
                 if (reportId) {
-                  withdrawMutation.mutate(reportId)
+                  withdrawMutation.mutate({ reportId, startedEpoch: getAuthEpoch() })
                 }
               }}
             >
@@ -472,7 +477,7 @@ export function CallsListScreen() {
               disabled={cancelMutation.isPending}
               onClick={() => {
                 if (cancelTarget) {
-                  cancelMutation.mutate(cancelTarget.id)
+                  cancelMutation.mutate({ callId: cancelTarget.id, startedEpoch: getAuthEpoch() })
                 }
               }}
             >

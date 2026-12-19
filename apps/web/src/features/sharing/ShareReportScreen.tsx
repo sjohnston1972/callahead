@@ -13,6 +13,7 @@ import {
   ApiError,
   buildSignInPath,
   createReportPreview,
+  getAuthEpoch,
   getCallSnapshot,
   getSessionScope,
   publishReport,
@@ -112,17 +113,21 @@ export function ShareReportScreen() {
   const previewMutation = useMutation({
     networkMode: 'always',
     retry: false,
-    mutationFn: async (vars: { findingIds: string[]; revision: number }) => {
+    mutationFn: async (vars: { findingIds: string[]; revision: number; startedEpoch: number }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new Error('offline')
       }
-      return createReportPreview(callId, vars)
+      return createReportPreview(callId, {
+        findingIds: vars.findingIds,
+        revision: vars.revision,
+      })
     },
     onMutate: () => {
       setActionError(null)
       setValidationError(null)
     },
-    onSuccess: (nextPreview) => {
+    onSuccess: (nextPreview, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       setPreview(nextPreview)
       setConfirmedPublish(false)
       publishKeyRef.current = {
@@ -130,7 +135,8 @@ export function ShareReportScreen() {
         key: generateClientId('publish'),
       }
     },
-    onError: (error) => {
+    onError: (error, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       if (error instanceof Error && error.message === 'offline') {
         setActionError({ message: t('share.offlineError'), requiresSignIn: false })
         return
@@ -165,6 +171,7 @@ export function ShareReportScreen() {
   })
 
   async function refreshSnapshotAndPreview() {
+    const startedEpoch = getAuthEpoch()
     setPreview(null)
     setConfirmedPublish(false)
     publishKeyRef.current = null
@@ -172,6 +179,7 @@ export function ShareReportScreen() {
 
     try {
       const fresh = await getCallSnapshot(callId)
+      if (getAuthEpoch() !== startedEpoch) return
       queryClient.setQueryData(queryKeys.callSnapshot(sessionScope, callId), fresh)
 
       if (fresh.sharing.status === 'published' || fresh.kind !== 'real') {
@@ -194,6 +202,7 @@ export function ShareReportScreen() {
         findingIds: stillEligibleSelected,
         revision: fresh.revision,
       })
+      if (getAuthEpoch() !== startedEpoch) return
       setPreview(nextPreview)
       setConfirmedPublish(false)
       publishKeyRef.current = {
@@ -202,6 +211,7 @@ export function ShareReportScreen() {
       }
       setStaleNotice(t('share.stalePreviewUpdated'))
     } catch (error) {
+      if (getAuthEpoch() !== startedEpoch) return
       if (error instanceof ApiError && (error.status === 401 || error.code === 'sign_in_required')) {
         setActionError({ message: t('errors.signInRequired'), requiresSignIn: true })
       } else {
@@ -213,7 +223,11 @@ export function ShareReportScreen() {
   const publishMutation = useMutation({
     networkMode: 'always',
     retry: false,
-    mutationFn: async (vars: { previewId: string; idempotencyKey: string }) => {
+    mutationFn: async (vars: {
+      previewId: string
+      idempotencyKey: string
+      startedEpoch: number
+    }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new Error('offline')
       }
@@ -223,14 +237,16 @@ export function ShareReportScreen() {
       setActionError(null)
       setValidationError(null)
     },
-    onSuccess: (response) => {
+    onSuccess: (response, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       setPublishedReportId(response.reportId)
       setStaleNotice(null)
       // Refresh both the branch page (and Explore filters) and the calls list / snapshot.
       void queryClient.invalidateQueries({ queryKey: ['restaurants'] })
       void queryClient.invalidateQueries({ queryKey: ['calls'] })
     },
-    onError: (error) => {
+    onError: (error, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       if (error instanceof Error && error.message === 'offline') {
         setActionError({ message: t('share.offlineError'), requiresSignIn: false })
         return
@@ -468,6 +484,7 @@ export function ShareReportScreen() {
     previewMutation.mutate({
       findingIds: selectedIds,
       revision: snapshot.revision,
+      startedEpoch: getAuthEpoch(),
     })
   }
 
@@ -500,6 +517,7 @@ export function ShareReportScreen() {
     publishMutation.mutate({
       previewId: preview.previewId,
       idempotencyKey: publishKeyRef.current.key,
+      startedEpoch: getAuthEpoch(),
     })
   }
 

@@ -11,9 +11,20 @@ import type { z } from 'zod'
 
 let cachedCsrfToken: string | null = null
 let inFlightSessionRefresh: Promise<SessionResponse> | null = null
+let authEpoch = 0
 
 type SessionListener = (session: SessionResponse) => void
 const sessionListeners = new Set<SessionListener>()
+
+export function getAuthEpoch(): number {
+  return authEpoch
+}
+
+export function bumpAuthEpoch(): number {
+  authEpoch += 1
+  inFlightSessionRefresh = null
+  return authEpoch
+}
 
 export function setCsrfToken(token: string | null): void {
   cachedCsrfToken = token
@@ -85,14 +96,17 @@ export interface VoidRequestOptions {
 }
 
 export async function fetchSession(signal?: AbortSignal): Promise<SessionResponse> {
+  const epoch = authEpoch
   const session = await apiRequest('/session', {
     method: 'GET',
     schema: SessionResponseSchema,
     signal,
     allowSessionRefresh: false,
   })
-  setCsrfToken(session.csrfToken)
-  notifySessionListeners(session)
+  if (epoch === authEpoch) {
+    setCsrfToken(session.csrfToken)
+    notifySessionListeners(session)
+  }
   return session
 }
 
@@ -102,10 +116,17 @@ export async function fetchSession(signal?: AbortSignal): Promise<SessionRespons
  */
 export async function refreshSession(): Promise<SessionResponse> {
   if (!inFlightSessionRefresh) {
+    const epoch = authEpoch
     setCsrfToken(null)
-    inFlightSessionRefresh = fetchSession().finally(() => {
-      inFlightSessionRefresh = null
+    const pending = fetchSession().finally(() => {
+      if (inFlightSessionRefresh === pending) {
+        inFlightSessionRefresh = null
+      }
     })
+    if (epoch === authEpoch) {
+      inFlightSessionRefresh = pending
+    }
+    return pending
   }
   return inFlightSessionRefresh
 }
@@ -123,6 +144,7 @@ export async function apiRequest<TResponse>(
     headers.set('Content-Type', 'application/json')
   }
 
+  const requestEpoch = authEpoch
   const hadCsrfToken = cachedCsrfToken !== null
   if (method !== 'GET' && cachedCsrfToken) {
     headers.set(CSRF_HEADER, cachedCsrfToken)
@@ -165,7 +187,9 @@ export async function apiRequest<TResponse>(
 
     // If a write failed with 403 after a session was established, refresh /session once.
     // Only read-only search is retried once; mutations never replay automatically.
+    // Never refresh if authEpoch advanced (e.g. user signed out while this request was in flight).
     const canRefreshSession =
+      requestEpoch === authEpoch &&
       method !== 'GET' &&
       response.status === 403 &&
       hadCsrfToken &&
@@ -217,6 +241,7 @@ export async function apiRequestVoid(
     headers.set('Content-Type', 'application/json')
   }
 
+  const requestEpoch = authEpoch
   const hadCsrfToken = cachedCsrfToken !== null
   if (cachedCsrfToken) {
     headers.set(CSRF_HEADER, cachedCsrfToken)
@@ -258,7 +283,10 @@ export async function apiRequestVoid(
       : parsedHeaderRetry
 
     const canRefreshSession =
-      response.status === 403 && hadCsrfToken && options.allowSessionRefresh !== false
+      requestEpoch === authEpoch &&
+      response.status === 403 &&
+      hadCsrfToken &&
+      options.allowSessionRefresh !== false
 
     if (canRefreshSession) {
       const previousToken = cachedCsrfToken

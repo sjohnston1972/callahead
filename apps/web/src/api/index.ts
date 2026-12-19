@@ -24,6 +24,8 @@ export {
   ApiError,
   apiRequest,
   apiRequestVoid,
+  bumpAuthEpoch,
+  getAuthEpoch,
   getCsrfToken,
   refreshSession,
   setCsrfToken,

@@ -14,8 +14,10 @@ import { Link, useNavigate, useParams } from 'react-router'
 import {
   ApiError,
   buildSignInPath,
+  getAuthEpoch,
   getRestaurant,
   getSession,
+  getSessionScope,
   queryKeys,
   startCall,
   useSessionQuery,
@@ -171,8 +173,50 @@ function getBlockingReasons(
   return reasons
 }
 
+/**
+ * Outer wrapper keyed by authenticated identity scope + branch ID so switching
+ * accounts (guest, demo, or another user) resets the Ask form cleanly, while an
+ * ordinary CSRF token refresh for the same user preserves half-filled form state.
+ */
 export function AskRestaurantScreen() {
   const { id = '' } = useParams()
+  const { t } = useTranslation()
+  const sessionQuery = useSessionQuery()
+
+  // Always check /session on mount so navigating away/returning or reloading detects an active call.
+  const { refetch: refetchSession } = sessionQuery
+  useEffect(() => {
+    void refetchSession()
+  }, [id, refetchSession])
+
+  if (sessionQuery.isPending) {
+    return (
+      <div className="mx-auto max-w-[680px] px-5 pt-5">
+        <h1 tabIndex={-1} data-route-loading="true" className="m-0">
+          {t('ask.heading')}
+        </h1>
+        <p className="mt-4 text-base text-ink-secondary">{t('ask.loading')}</p>
+      </div>
+    )
+  }
+
+  const sessionScope = getSessionScope(sessionQuery.data)
+  return (
+    <AskRestaurantScreenContent
+      key={`${sessionScope}:${id}`}
+      id={id}
+      sessionQuery={sessionQuery}
+    />
+  )
+}
+
+function AskRestaurantScreenContent({
+  id,
+  sessionQuery,
+}: {
+  id: string
+  sessionQuery: ReturnType<typeof useSessionQuery>
+}) {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -223,6 +267,7 @@ export function AskRestaurantScreen() {
   }, [draft.step, savedNeeds])
   const [validationError, setValidationError] = useState<string | null>(null)
   const [validationFocusCount, setValidationFocusCount] = useState(0)
+  const [customQuestionError, setCustomQuestionError] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<{
     message: string
     requiresSignIn: boolean
@@ -232,22 +277,16 @@ export function AskRestaurantScreen() {
 
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null)
   const validationRef = useRef<HTMLDivElement>(null)
+  const customQuestionInputRef = useRef<HTMLTextAreaElement>(null)
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null)
   // Synchronous guard against double-taps before React Query's isPending updates.
   const isStartingRef = useRef(false)
 
-  const sessionQuery = useSessionQuery()
   const branchQuery = useQuery({
     queryKey: queryKeys.restaurantDetail(i18n.language, id),
     queryFn: ({ signal }) => getRestaurant(id, signal),
     enabled: Boolean(id),
   })
-
-  // Always check /session on mount so navigating away/returning or reloading detects an active call.
-  const { refetch: refetchSession } = sessionQuery
-  useEffect(() => {
-    void refetchSession()
-  }, [id, refetchSession])
 
   const session = sessionQuery.data
   const branch = branchQuery.data
@@ -352,9 +391,11 @@ export function AskRestaurantScreen() {
     key: string
     payload: StartCallRequest
   }) {
+    const startedEpoch = getAuthEpoch()
     setCheckingActiveCall(true)
     try {
       const freshSession = await getSession()
+      if (getAuthEpoch() !== startedEpoch) return
       queryClient.setQueryData(queryKeys.session(), freshSession)
       if (freshSession.activeCallId) {
         setUnresolvedStart(null)
@@ -363,9 +404,12 @@ export function AskRestaurantScreen() {
         setUnresolvedStart({ ...intent, sessionCheckFailed: false })
       }
     } catch {
+      if (getAuthEpoch() !== startedEpoch) return
       setUnresolvedStart({ ...intent, sessionCheckFailed: true })
     } finally {
-      setCheckingActiveCall(false)
+      if (getAuthEpoch() === startedEpoch) {
+        setCheckingActiveCall(false)
+      }
     }
   }
 
@@ -373,7 +417,12 @@ export function AskRestaurantScreen() {
     // Never queue outbound call starts for automatic replay when connectivity returns (Finding 5).
     networkMode: 'always',
     retry: false,
-    mutationFn: async (vars: { payload: StartCallRequest; key: string; branchName: string }) => {
+    mutationFn: async (vars: {
+      payload: StartCallRequest
+      key: string
+      branchName: string
+      startedEpoch: number
+    }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new OfflineMutationError()
       }
@@ -381,8 +430,10 @@ export function AskRestaurantScreen() {
     },
     onMutate: () => {
       setSubmitError(null)
+      setCustomQuestionError(null)
     },
-    onSuccess: (response) => {
+    onSuccess: (response, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       setUnresolvedStart(null)
       queryClient.setQueryData<SessionResponse>(queryKeys.session(), (current) => {
         if (!current) return current
@@ -395,6 +446,7 @@ export function AskRestaurantScreen() {
       void navigate(`/calls/${response.callId}/live`)
     },
     onError: (error, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       if (error instanceof OfflineMutationError) {
         setSubmitError({ message: t('ask.startOffline'), requiresSignIn: false })
         return
@@ -422,6 +474,15 @@ export function AskRestaurantScreen() {
             setServerRequiredRecentConfirm(true)
             dispatch({ type: 'back_to_form' })
             setSubmitError({ message: t('ask.startConflictRecent'), requiresSignIn: false })
+            return
+          }
+          if (
+            error.code === 'invalid_request' &&
+            vars.payload.customQuestion &&
+            /question|contact|name/i.test(error.message)
+          ) {
+            dispatch({ type: 'back_to_form' })
+            setCustomQuestionError(error.message)
             return
           }
           if (error.code === 'quota_reached') {
@@ -461,6 +522,12 @@ export function AskRestaurantScreen() {
       isStartingRef.current = false
     },
   })
+
+  useEffect(() => {
+    if (customQuestionError && draft.step === 'form' && !startCallMutation.isPending) {
+      customQuestionInputRef.current?.focus()
+    }
+  }, [customQuestionError, draft.step, startCallMutation.isPending])
 
   if (branchQuery.isPending || sessionQuery.isPending) {
     return (
@@ -567,13 +634,18 @@ export function AskRestaurantScreen() {
 
   function handleStartCall() {
     if (!branch || !canCall || isStartingRef.current || startCallMutation.isPending) return
+    const payload = draft.reviewedPayload
+    if (!payload) return
     isStartingRef.current = true
-    const payload =
-      draft.reviewedPayload ?? buildStartCallPayload(draft, branch.id, recentCheckWithin14Days)
     const resolved = resolveIdempotencyKey(idempotencyRef.current, payload)
     idempotencyRef.current = { fingerprint: resolved.fingerprint, key: resolved.key }
     dispatch({ type: 'set_idempotency', fingerprint: resolved.fingerprint, key: resolved.key })
-    startCallMutation.mutate({ payload, key: resolved.key, branchName: branch.name })
+    startCallMutation.mutate({
+      payload,
+      key: resolved.key,
+      branchName: branch.name,
+      startedEpoch: getAuthEpoch(),
+    })
   }
 
   function handleRetryUnresolvedStart() {
@@ -591,6 +663,7 @@ export function AskRestaurantScreen() {
       payload: unresolvedStart.payload,
       key: unresolvedStart.key,
       branchName: unresolvedStart.branchName,
+      startedEpoch: getAuthEpoch(),
     })
   }
 
@@ -866,12 +939,17 @@ export function AskRestaurantScreen() {
           <CheckboxRow
             id="confirm-recent-check"
             label={t('ask.recentCheckConfirm')}
-            checked={draft.confirmRecentCheck}
+            checked={
+              draft.step === 'review'
+                ? Boolean(draft.reviewedPayload?.confirmRecentCheck)
+                : draft.confirmRecentCheck
+            }
             onChange={(checked) => {
+              if (draft.step === 'review') return
               setValidationError(null)
               dispatch({ type: 'set_confirm_recent_check', confirmed: checked })
             }}
-            disabled={!canCall}
+            disabled={!canCall || draft.step === 'review'}
           />
         </section>
       ) : null}
@@ -1071,6 +1149,8 @@ export function AskRestaurantScreen() {
             idPrefix="ask"
             selectedTopics={draft.selectedTopics}
             customQuestion={draft.customQuestion}
+            customQuestionError={customQuestionError}
+            customQuestionInputRef={customQuestionInputRef}
             disabled={!canCall}
             onToggleTopic={(topic) => {
               topicsTouchedRef.current = true
@@ -1080,6 +1160,7 @@ export function AskRestaurantScreen() {
             onCustomQuestionChange={(value) => {
               topicsTouchedRef.current = true
               setValidationError(null)
+              setCustomQuestionError(null)
               dispatch({ type: 'set_custom_question', value })
             }}
           />

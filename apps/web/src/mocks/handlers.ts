@@ -58,16 +58,29 @@ import { renderMockPhotoSvg } from './photos'
 
 const DEFAULT_PREVIEW_TTL_MS = 10 * 60 * 1000
 const MAGIC_LINK_TTL_MS = 15 * 60 * 1000
+const AUTH_RATE_WINDOW_SECONDS = 900
 const MAGIC_LINK_EMAIL_LIMIT = 3
+const MAGIC_LINK_IP_LIMIT = 10
 const DEMO_PER_NUMBER_DAILY_LIMIT = 5
 const DEMO_TOTAL_DAILY_LIMIT = 50
 const DEMO_CODE_MAX_ATTEMPTS = 5
-// Matches apps/worker/src/api/reports.ts contact-info screening regex.
-const PUBLIC_CONTACT_INFO_RE =
-  /@|https?:|www\.|:\/\/|[\p{L}\d-]+[.。]\p{L}{2,}|(?:\p{Nd}[\s().+\p{Pd}/]*){7}/iu
 
+/**
+ * Matches apps/worker/src/api/common.ts screenContact(..., 'report') verbatim:
+ * strips invisible format characters, removes legitimate dates before checking
+ * for 7+ digit phone numbers, and screens each text field individually.
+ */
 function containsContactInfo(text: string): boolean {
-  return PUBLIC_CONTACT_INFO_RE.test(text.normalize('NFKC').replace(/\p{Cf}/gu, ''))
+  const normalized = text.normalize('NFKC').replace(/\p{Cf}/gu, '')
+  const withoutDates = normalized.replace(
+    /\b(?:\d{4}-\d\d-\d\d|\d{1,2}[/.-]\d{1,2}[/.-](?:\d{4}|\d\d))\b/g,
+    ' ',
+  )
+  return (
+    /@|https?:|www\.|:\/\//iu.test(normalized) ||
+    /[\p{L}\d-]+[.。]\p{L}{2,}/u.test(normalized) ||
+    /(?:\p{Nd}[\s().+\p{Pd}/]*){7}/u.test(withoutDates)
+  )
 }
 
 function preferencesKeyForOwner(owner: MockCallOwner): string {
@@ -108,11 +121,31 @@ let sessionSequence = 0
 let browserSessionId = 'mock-browser-session-1'
 let previewTtlMs = DEFAULT_PREVIEW_TTL_MS
 let expectedDemoCode = MOCK_DEMO_ACCESS_CODE
-let demoCodeFailedAttempts = 0
 let demoTotalCallsToday = 0
 const demoCallsPerNumber = new Map<string, number>()
-const magicLinkEmailCounts = new Map<string, number>()
+const rateLimitWindows = new Map<string, number>()
 const magicLinks = new Map<string, MockMagicLinkRecord>()
+
+/**
+ * Matches apps/worker/src/api/common.ts limit() fixed-window rate limiter.
+ * Returns null if allowed, or retryAfterSeconds if the window limit is exceeded.
+ */
+function consumeRateLimitWindow(
+  scope: string,
+  identity: string,
+  max: number,
+  windowSeconds: number,
+): number | null {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const windowStart = nowSec - (nowSec % windowSeconds)
+  const key = `${scope}:${identity}:${windowStart}`
+  const count = (rateLimitWindows.get(key) ?? 0) + 1
+  rateLimitWindows.set(key, count)
+  if (count > max) {
+    return Math.max(1, windowStart + windowSeconds - nowSec)
+  }
+  return null
+}
 let latestMagicLinkToken: string | null = null
 const userPreferences = new Map<string, Preferences>()
 const previews = new Map<string, MockPreviewRecord>()
@@ -188,10 +221,9 @@ export function resetMockState(): void {
   browserSessionId = 'mock-browser-session-1'
   previewTtlMs = DEFAULT_PREVIEW_TTL_MS
   expectedDemoCode = MOCK_DEMO_ACCESS_CODE
-  demoCodeFailedAttempts = 0
   demoTotalCallsToday = 0
   demoCallsPerNumber.clear()
-  magicLinkEmailCounts.clear()
+  rateLimitWindows.clear()
   magicLinks.clear()
   latestMagicLinkToken = null
   userPreferences.clear()
@@ -221,7 +253,11 @@ export function configureMockDemo(options: {
 }): void {
   if (options.code !== undefined) expectedDemoCode = options.code
   if (options.totalCallsToday !== undefined) demoTotalCallsToday = options.totalCallsToday
-  if (options.failedCodeAttempts !== undefined) demoCodeFailedAttempts = options.failedCodeAttempts
+  if (options.failedCodeAttempts !== undefined) {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const windowStart = nowSec - (nowSec % AUTH_RATE_WINDOW_SECONDS)
+    rateLimitWindows.set(`demo:mock-ip:${windowStart}`, options.failedCodeAttempts)
+  }
   if (options.perNumberCounts) {
     demoCallsPerNumber.clear()
     for (const [phone, count] of Object.entries(options.perNumberCounts)) {
@@ -460,18 +496,41 @@ export const handlers = [
     }
 
     const normalizedEmail = parsed.data.email.trim().toLowerCase()
-    const emailAttempts = (magicLinkEmailCounts.get(normalizedEmail) ?? 0) + 1
-    magicLinkEmailCounts.set(normalizedEmail, emailAttempts)
-    if (emailAttempts > MAGIC_LINK_EMAIL_LIMIT) {
+    const ipRetry = consumeRateLimitWindow(
+      'magic-ip',
+      'mock-ip',
+      MAGIC_LINK_IP_LIMIT,
+      AUTH_RATE_WINDOW_SECONDS,
+    )
+    if (ipRetry !== null) {
       return HttpResponse.json(
         {
           error: {
             code: 'rate_limited',
             message: 'Too many sign-in emails requested. Please wait before trying again.',
-            retryAfterSeconds: 900,
+            retryAfterSeconds: ipRetry,
           },
         },
-        { status: 429, headers: { 'Retry-After': '900' } },
+        { status: 429, headers: { 'Retry-After': String(ipRetry) } },
+      )
+    }
+
+    const emailRetry = consumeRateLimitWindow(
+      'magic-email',
+      normalizedEmail,
+      MAGIC_LINK_EMAIL_LIMIT,
+      AUTH_RATE_WINDOW_SECONDS,
+    )
+    if (emailRetry !== null) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'rate_limited',
+            message: 'Too many sign-in emails requested. Please wait before trying again.',
+            retryAfterSeconds: emailRetry,
+          },
+        },
+        { status: 429, headers: { 'Retry-After': String(emailRetry) } },
       )
     }
 
@@ -599,16 +658,23 @@ export const handlers = [
       )
     }
 
-    if (demoCodeFailedAttempts >= DEMO_CODE_MAX_ATTEMPTS) {
+    // Match worker auth.ts: count EVERY demo code attempt in a 900-second window (never reset on success).
+    const demoRetry = consumeRateLimitWindow(
+      'demo',
+      'mock-ip',
+      DEMO_CODE_MAX_ATTEMPTS,
+      AUTH_RATE_WINDOW_SECONDS,
+    )
+    if (demoRetry !== null) {
       return HttpResponse.json(
         {
           error: {
             code: 'rate_limited',
             message: 'Too many demo code attempts. Please try again later.',
-            retryAfterSeconds: 900,
+            retryAfterSeconds: demoRetry,
           },
         },
-        { status: 429, headers: { 'Retry-After': '900' } },
+        { status: 429, headers: { 'Retry-After': String(demoRetry) } },
       )
     }
 
@@ -622,14 +688,12 @@ export const handlers = [
     }
 
     if (parsed.data.code.trim().toUpperCase() !== expectedDemoCode.trim().toUpperCase()) {
-      demoCodeFailedAttempts += 1
       return HttpResponse.json(
         { error: { code: 'not_allowed', message: 'That demo access code is not recognised.' } },
         { status: 403 },
       )
     }
 
-    demoCodeFailedAttempts = 0
     sessionOverrides = {
       ...sessionOverrides,
       signedIn: true,
@@ -1007,6 +1071,18 @@ export const handlers = [
       )
     }
 
+    if (parsed.data.customQuestion && containsContactInfo(parsed.data.customQuestion)) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Your question must not contain names or contact details.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
     // Check idempotency BEFORE active-call/quota/recent-check so retries of an already-created call return 201!
     const existingResponse = getExistingStartCallResponse(keyOrError, owner.userId)
     if (existingResponse) {
@@ -1140,6 +1216,18 @@ export const handlers = [
           error: {
             code: 'invalid_request',
             message: 'Enter a valid phone number in a supported country.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    if (parsed.data.customQuestion && containsContactInfo(parsed.data.customQuestion)) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Your question must not contain names or contact details.',
           },
         },
         { status: 400 },
@@ -1490,7 +1578,8 @@ export const handlers = [
           { status: 400 },
         )
       }
-      if (containsContactInfo([f.text, ...f.caveats].join(' '))) {
+      // Screen each text field individually, matching worker reports.ts:21 + common.ts:130-140.
+      if ([f.text, ...f.caveats].some((field) => containsContactInfo(field))) {
         return HttpResponse.json(
           {
             error: {

@@ -639,6 +639,17 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
     composerSectionRef.current?.scrollIntoView({ block: 'center', behavior: 'auto' })
   }, [])
 
+  // In 320px/200%-text compact mode, the composer sits below Answers so far in normal flow;
+  // if new answers expand above it while the user is actively focused in the composer, keep it in view.
+  const findingsCount = call?.findings.length ?? 0
+  useLayoutEffect(() => {
+    if (!compactActionBarMode) return
+    const input = followUpTextareaRef.current
+    if (input && document.activeElement === input) {
+      input.scrollIntoView({ block: 'center', behavior: 'auto' })
+    }
+  }, [compactActionBarMode, findingsCount])
+
   const followUpMutation = useMutation({
     // Never queue follow-ups for silent offline replay (Finding 5).
     networkMode: 'always',

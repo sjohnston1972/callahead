@@ -1,4 +1,5 @@
 import { TOPICS, type Topic } from '@callahead/contract'
+import type { RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { hasSevereAllergyTopic, topicsByGroup } from '../../lib/format'
 import { CheckboxRow, InfoIcon } from '../../ui'
@@ -9,6 +10,8 @@ export interface QuestionSelectorProps {
   idPrefix: string
   selectedTopics: readonly Topic[]
   customQuestion: string
+  customQuestionError?: string | null
+  customQuestionInputRef?: RefObject<HTMLTextAreaElement | null>
   disabled?: boolean
   onToggleTopic: (topic: Topic) => void
   onCustomQuestionChange: (value: string) => void
@@ -22,6 +25,8 @@ export function QuestionSelector({
   idPrefix,
   selectedTopics,
   customQuestion,
+  customQuestionError = null,
+  customQuestionInputRef,
   disabled = false,
   onToggleTopic,
   onCustomQuestionChange,
@@ -36,6 +41,11 @@ export function QuestionSelector({
     idPrefix === 'ask' ? 'custom-question-input' : `${idPrefix}-custom-question-input`
   const customHintId = `${idPrefix}-custom-question-hint`
   const customCountId = `${idPrefix}-custom-question-count`
+  const customErrorId = `${idPrefix}-custom-question-error`
+
+  const customDescribedBy = customQuestionError
+    ? `${customErrorId} ${customHintId} ${customCountId}`
+    : `${customHintId} ${customCountId}`
 
   return (
     <div className="space-y-6">
@@ -95,16 +105,29 @@ export function QuestionSelector({
           {t('ask.customQuestionLabel')}
         </label>
         <textarea
+          ref={customQuestionInputRef}
           id={customInputId}
           rows={3}
           maxLength={CUSTOM_QUESTION_MAX}
           disabled={disabled}
           value={customQuestion}
           placeholder={t('ask.customQuestionPlaceholder')}
-          aria-describedby={`${customHintId} ${customCountId}`}
+          aria-invalid={customQuestionError ? 'true' : undefined}
+          aria-describedby={customDescribedBy}
           onChange={(e) => onCustomQuestionChange(e.target.value.slice(0, CUSTOM_QUESTION_MAX))}
-          className="w-full rounded-xl border border-border-control bg-canvas px-3.5 py-2.5 text-base text-ink placeholder:text-ink-secondary disabled:opacity-60"
+          className={`w-full rounded-xl border bg-canvas px-3.5 py-2.5 text-base text-ink placeholder:text-ink-secondary disabled:opacity-60 ${
+            customQuestionError ? 'border-2 border-destructive' : 'border-border-control'
+          }`}
         />
+        {customQuestionError ? (
+          <p
+            id={customErrorId}
+            role="alert"
+            className="m-0 text-sm font-bold text-destructive"
+          >
+            {customQuestionError}
+          </p>
+        ) : null}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
           <span id={customHintId}>
             {t('ask.customQuestionHint', { max: CUSTOM_QUESTION_MAX })}

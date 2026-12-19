@@ -323,12 +323,49 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
     await page.getByRole('link', { name: /Casa Lima/i }).click()
     const branchResponse = await branchResponsePromise
     const branchJson = (await branchResponse.json()) as {
-      reports: Array<{ findings: Array<{ topic: string; text: string; caveats: string[] }> }>
+      reports: Array<{
+        id: string
+        branchId: string
+        source: string
+        observedAt: string
+        publishedAt: string
+        findings: Array<{
+          topic: string
+          status: string
+          value: string
+          text: string
+          caveats: string[]
+        }>
+      }>
     }
     expect(branchJson.reports).toHaveLength(1)
-    expect(branchJson.reports[0]?.findings.map((f) => f.topic)).toEqual([
-      'step_free_route',
-      'accessible_toilet',
+    const publishedReport = branchJson.reports[0]
+    expect(publishedReport).toBeDefined()
+    expect(Object.keys(publishedReport ?? {}).sort()).toEqual([
+      'branchId',
+      'findings',
+      'id',
+      'observedAt',
+      'publishedAt',
+      'source',
+    ])
+    expect(publishedReport?.branchId).toBe('branch-casa-lima')
+    expect(publishedReport?.source).toBe('staff')
+    expect(publishedReport?.findings).toEqual([
+      {
+        topic: 'step_free_route',
+        status: 'answered',
+        value: 'yes',
+        text: 'Step-free route from the street directly to ground-floor dining tables.',
+        caveats: ['Narrow cobblestone pavement outside the front door.'],
+      },
+      {
+        topic: 'accessible_toilet',
+        status: 'answered',
+        value: 'no',
+        text: 'No wheelchair-accessible toilet on site.',
+        caveats: [],
+      },
     ])
     const serializedReports = JSON.stringify(branchJson.reports).toLowerCase()
     for (const privateTerm of [
@@ -337,6 +374,7 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
       'allergen_menu',
       'tree_nuts',
       'separate fryer',
+      'casa lima, good afternoon.',
       'boa tarde',
       'diner@example.com',
     ]) {
@@ -350,13 +388,14 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
     await expect(staffSection.getByText(/Step-free route from the street/i)).toBeVisible()
     await expect(staffSection.getByText(/Narrow cobblestone pavement/i)).toBeVisible()
     await expect(staffSection.getByText(/No wheelchair-accessible toilet on site/i)).toBeVisible()
-    // Zero unticked or private data appears in the public staff report UI
+    // Zero unticked or private data (including seeded translated captions) appears in the public staff report UI
     const staffText = (await staffSection.innerText()).toLowerCase()
     for (const forbidden of [
       'peanuts',
       'shared equipment',
       'allergen menu',
       'separate fryer',
+      'casa lima, good afternoon.',
       'diner@example.com',
       'boa tarde',
     ]) {

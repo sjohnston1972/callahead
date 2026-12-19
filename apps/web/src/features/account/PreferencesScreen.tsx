@@ -11,6 +11,7 @@ import {
   ApiError,
   buildSignInPath,
   DEFAULT_PREFERENCES,
+  getAuthEpoch,
   getSessionScope,
   savePreferences,
   useSessionQuery,
@@ -68,24 +69,26 @@ export function PreferencesScreen() {
   const saveMutation = useMutation({
     networkMode: 'always',
     retry: false,
-    mutationFn: async (nextPrefs: Preferences) => {
+    mutationFn: async (vars: { nextPrefs: Preferences; startedEpoch: number }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new Error('offline')
       }
-      return savePreferences(nextPrefs)
+      return savePreferences(vars.nextPrefs)
     },
     onMutate: () => {
       setSaveError(null)
       setStatusMessage(null)
     },
-    onSuccess: (saved) => {
+    onSuccess: (saved, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       setServerPreferencesCache(saved)
       setNeeds([...saved.needs])
       setSpokenLang(saved.spokenLang)
       setReadingLang(saved.readingLang)
       setStatusMessage(t('preferences.savedSuccess'))
     },
-    onError: (error) => {
+    onError: (error, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
       if (error instanceof Error && error.message === 'offline') {
         setSaveError({ message: t('preferences.offlineError'), requiresSignIn: false })
         return
@@ -107,21 +110,23 @@ export function PreferencesScreen() {
   const clearMutation = useMutation({
     networkMode: 'always',
     retry: false,
-    mutationFn: async () => {
+    mutationFn: async (startedEpoch: number) => {
       if (!user) {
         resetDisplayPrefs()
-        return null
+        return { cleared: null as Preferences | null, startedEpoch }
       }
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new Error('offline')
       }
-      return savePreferences(DEFAULT_PREFERENCES)
+      const cleared = await savePreferences(DEFAULT_PREFERENCES)
+      return { cleared, startedEpoch }
     },
     onMutate: () => {
       setSaveError(null)
       setStatusMessage(null)
     },
-    onSuccess: (cleared) => {
+    onSuccess: ({ cleared, startedEpoch }) => {
+      if (getAuthEpoch() !== startedEpoch) return
       setClearDialogOpen(false)
       if (cleared) {
         setServerPreferencesCache(cleared)
@@ -133,7 +138,8 @@ export function PreferencesScreen() {
         setStatusMessage(t('preferences.guestClearedSuccess'))
       }
     },
-    onError: (error) => {
+    onError: (error, startedEpoch) => {
+      if (getAuthEpoch() !== startedEpoch) return
       setClearDialogOpen(false)
       if (error instanceof Error && error.message === 'offline') {
         setSaveError({ message: t('preferences.offlineError'), requiresSignIn: false })
@@ -151,11 +157,14 @@ export function PreferencesScreen() {
     event.preventDefault()
     if (!user || saveMutation.isPending) return
     saveMutation.mutate({
-      needs,
-      spokenLang,
-      readingLang,
-      textSize: displayPrefs.textSize,
-      contrast: displayPrefs.contrast,
+      nextPrefs: {
+        needs,
+        spokenLang,
+        readingLang,
+        textSize: displayPrefs.textSize,
+        contrast: displayPrefs.contrast,
+      },
+      startedEpoch: getAuthEpoch(),
     })
   }
 
@@ -509,7 +518,7 @@ export function PreferencesScreen() {
             <Button
               variant="destructive"
               disabled={clearMutation.isPending}
-              onClick={() => clearMutation.mutate()}
+              onClick={() => clearMutation.mutate(getAuthEpoch())}
             >
               {clearMutation.isPending
                 ? t('preferences.clearingButton')
