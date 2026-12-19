@@ -269,14 +269,13 @@ test.describe('W2 core user journeys', () => {
       'cross_contact',
     ])
 
-    // Go back to Call summary and verify Review before sharing goes to W3 placeholder
+    // Go back to Call summary and verify simulated calls explain they cannot be shared
     await page.goBack()
     await expect(page.getByRole('heading', { level: 1, name: /Call summary/i })).toBeVisible()
-    const shareLink = page.getByRole('link', { name: /Review before sharing/i })
-    await expect(shareLink).toBeVisible()
-    await shareLink.click()
-    await expect(page.getByRole('heading', { level: 1, name: 'Share report' })).toBeVisible()
-    await expect(page.getByText('Not built yet.')).toBeVisible()
+    await expect(page.getByRole('link', { name: /Review before sharing/i })).toHaveCount(0)
+    await expect(
+      page.getByText('Simulated calls can never be shared as public reports.'),
+    ).toBeVisible()
 
     await expectNoPrivateDataInBrowserSurfaces(page, consoleMessages, visitedUrls, [
       'separate fryer',

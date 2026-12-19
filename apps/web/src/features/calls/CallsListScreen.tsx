@@ -1,0 +1,449 @@
+import { isTerminalState, type CallListItem } from '@callahead/contract'
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  ApiError,
+  buildSignInPath,
+  endCall,
+  listCalls,
+  queryKeys,
+  useSessionQuery,
+  withdrawReport,
+} from '../../api'
+import { formatLocalDateTime, generateClientId } from '../../lib/format'
+import {
+  Button,
+  Dialog,
+  EmptyState,
+  ErrorNotice,
+  LinkButton,
+  StatusBadge,
+} from '../../ui'
+
+export function CallsListScreen() {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const sessionQuery = useSessionQuery()
+  const user = sessionQuery.data?.user ?? null
+
+  const [withdrawTarget, setWithdrawTarget] = useState<CallListItem | null>(null)
+  const [cancelTarget, setCancelTarget] = useState<CallListItem | null>(null)
+  const [statusMessage, setStatusMessage] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const cancelKeyRef = useRef<{ callId: string; key: string } | null>(null)
+
+  const callsQuery = useInfiniteQuery({
+    queryKey: user ? queryKeys.callsList(user.id) : ['guest', 'calls-disabled'],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => listCalls(pageParam, signal),
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    enabled: Boolean(user),
+    staleTime: 15_000,
+  })
+
+  const withdrawMutation = useMutation({
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async (reportId: string) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('offline')
+      }
+      await withdrawReport(reportId)
+    },
+    onMutate: () => {
+      setActionError(null)
+      setStatusMessage(null)
+    },
+    onSuccess: () => {
+      const branchName = withdrawTarget?.branch.name ?? ''
+      setWithdrawTarget(null)
+      setStatusMessage(t('calls.withdrawSuccess', { branch: branchName }))
+      void queryClient.invalidateQueries({ queryKey: ['calls'] })
+      void queryClient.invalidateQueries({ queryKey: ['restaurants'] })
+    },
+    onError: (error) => {
+      setWithdrawTarget(null)
+      if (error instanceof Error && error.message === 'offline') {
+        setActionError(t('calls.offlineError'))
+        return
+      }
+      if (error instanceof ApiError && error.status === 403 && error.sessionRefreshed) {
+        setActionError(t('errors.sessionRefreshedRetry'))
+        return
+      }
+      setActionError(t('calls.withdrawError'))
+    },
+  })
+
+  const cancelMutation = useMutation({
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async (callId: string) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('offline')
+      }
+      if (!cancelKeyRef.current || cancelKeyRef.current.callId !== callId) {
+        cancelKeyRef.current = { callId, key: generateClientId('cancel') }
+      }
+      return endCall(callId, cancelKeyRef.current.key)
+    },
+    onMutate: () => {
+      setActionError(null)
+      setStatusMessage(null)
+    },
+    onSuccess: () => {
+      const branchName = cancelTarget?.branch.name ?? ''
+      setCancelTarget(null)
+      cancelKeyRef.current = null
+      setStatusMessage(t('calls.cancelSuccess', { branch: branchName }))
+      void queryClient.invalidateQueries({ queryKey: ['calls'] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
+    },
+    onError: (error) => {
+      setCancelTarget(null)
+      if (error instanceof Error && error.message === 'offline') {
+        setActionError(t('calls.offlineError'))
+        return
+      }
+      if (error instanceof ApiError && error.status === 403 && error.sessionRefreshed) {
+        setActionError(t('errors.sessionRefreshedRetry'))
+        return
+      }
+      setActionError(t('calls.cancelError'))
+    },
+  })
+
+  const allCalls = useMemo(() => {
+    const seen = new Set<string>()
+    const merged: CallListItem[] = []
+    for (const page of callsQuery.data?.pages ?? []) {
+      for (const item of page.calls) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id)
+          merged.push(item)
+        }
+      }
+    }
+    return merged
+  }, [callsQuery.data?.pages])
+
+  const activeCalls = useMemo(
+    () => allCalls.filter((call) => !isTerminalState(call.state)),
+    [allCalls],
+  )
+  const pastCalls = useMemo(
+    () => allCalls.filter((call) => isTerminalState(call.state)),
+    [allCalls],
+  )
+
+  if (sessionQuery.isPending) {
+    return (
+      <div className="mx-auto max-w-[680px] px-5 pt-5">
+        <h1 tabIndex={-1} data-route-loading="true" className="m-0">
+          {t('calls.heading')}
+        </h1>
+        <p className="mt-4 text-base text-ink-secondary">{t('calls.loading')}</p>
+      </div>
+    )
+  }
+
+  if (sessionQuery.isError) {
+    return (
+      <div className="mx-auto max-w-[680px] px-5 pt-5">
+        <h1 tabIndex={-1} className="m-0">
+          {t('calls.heading')}
+        </h1>
+        <div className="mt-5">
+          <ErrorNotice
+            title={t('calls.errorTitle')}
+            message={t('errors.sessionInitFailed')}
+            onRetry={() => {
+              void sessionQuery.refetch()
+            }}
+          />
+        </div>
+      </div>
+    )
+  }
+
+  if (!user) {
+    return (
+      <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+        <h1 tabIndex={-1} className="m-0">
+          {t('calls.heading')}
+        </h1>
+        <div className="mt-5">
+          <EmptyState
+            title={t('calls.guestTitle')}
+            description={t('calls.guestDescription')}
+            action={
+              <LinkButton to={buildSignInPath('/calls')} variant="primary">
+                {t('common.signIn')}
+              </LinkButton>
+            }
+          />
+        </div>
+      </div>
+    )
+  }
+
+  function renderCallCard(call: CallListItem) {
+    const isActive = !isTerminalState(call.state)
+    const isScheduled = call.state === 'queued' && Boolean(call.scheduledFor)
+    const displayTimestamp = call.endedAt ?? call.startedAt ?? call.createdAt
+    const formattedDateTime = formatLocalDateTime(displayTimestamp, call.branch.timeZone)
+    const kindLabel =
+      call.kind === 'demo'
+        ? t('callKind.demo')
+        : call.kind === 'simulated'
+          ? t('callKind.simulated')
+          : null
+
+    const visibilityLabel =
+      call.sharing.status === 'published'
+        ? t('calls.visibilityPublished')
+        : call.sharing.status === 'withdrawn'
+          ? t('calls.visibilityWithdrawn')
+          : t('calls.visibilityPrivate')
+
+    return (
+      <article
+        key={call.id}
+        data-call-id={call.id}
+        className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h3 className="m-0 text-lg font-bold text-ink">{call.branch.name}</h3>
+            <p className="mt-0.5 mb-0 text-sm text-ink-secondary">{call.branch.address}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {kindLabel ? <StatusBadge label={kindLabel} tone="selected" icon="info" /> : null}
+            <StatusBadge
+              label={visibilityLabel}
+              tone={call.sharing.status === 'published' ? 'positive' : 'neutral'}
+              icon={call.sharing.status === 'published' ? 'check' : 'none'}
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1 text-sm">
+          <p className="m-0 font-semibold text-ink">
+            <span>{t(`callState.${call.state}`)}</span>
+            {call.statusDetail ? (
+              <span className="font-normal text-ink-secondary"> ({call.statusDetail})</span>
+            ) : null}
+          </p>
+          {isScheduled && call.scheduledFor ? (
+            <p className="m-0 font-semibold text-selected-text">
+              {t('callState.scheduledFor', {
+                time: formatLocalDateTime(call.scheduledFor, call.branch.timeZone),
+              })}
+            </p>
+          ) : null}
+          <p className="m-0 text-ink-secondary">{formattedDateTime}</p>
+        </div>
+
+        <div className="flex flex-wrap gap-2.5 pt-1">
+          {isActive ? (
+            <>
+              <LinkButton to={`/calls/${call.id}/live`} variant="primary">
+                {t('activeCall.returnLink')}
+              </LinkButton>
+              {isScheduled ? (
+                <Button
+                  variant="secondary"
+                  disabled={cancelMutation.isPending}
+                  onClick={() => setCancelTarget(call)}
+                >
+                  {t('common.cancel')}
+                </Button>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <LinkButton to={`/calls/${call.id}`} variant="secondary">
+                {t('calls.openSummary')}
+              </LinkButton>
+              {call.sharing.status === 'published' && call.sharing.reportId ? (
+                <Button
+                  variant="destructive"
+                  disabled={withdrawMutation.isPending}
+                  onClick={() => setWithdrawTarget(call)}
+                >
+                  {t('calls.withdrawButton')}
+                </Button>
+              ) : null}
+            </>
+          )}
+        </div>
+      </article>
+    )
+  }
+
+  return (
+    <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+      <h1 tabIndex={-1} className="m-0">
+        {t('calls.heading')}
+      </h1>
+
+      {statusMessage ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="ca-card mt-4 rounded-2xl border border-action/40 bg-surface p-3.5 text-sm font-semibold text-ink"
+        >
+          {statusMessage}
+        </div>
+      ) : null}
+
+      {actionError ? (
+        <div className="mt-4">
+          <ErrorNotice title={t('calls.actionErrorTitle')} message={actionError} />
+        </div>
+      ) : null}
+
+      {callsQuery.isPending ? (
+        <p className="mt-5 text-base text-ink-secondary">{t('calls.loading')}</p>
+      ) : callsQuery.isError ? (
+        (() => {
+          const isUnauthorized =
+            callsQuery.error instanceof ApiError &&
+            (callsQuery.error.status === 401 || callsQuery.error.code === 'sign_in_required')
+          return (
+            <div className="mt-5">
+              <ErrorNotice
+                title={t('calls.errorTitle')}
+                message={isUnauthorized ? t('errors.signInRequired') : t('calls.errorBody')}
+                action={
+                  isUnauthorized ? (
+                    <LinkButton to={buildSignInPath('/calls')} variant="primary">
+                      {t('common.signIn')}
+                    </LinkButton>
+                  ) : undefined
+                }
+                onRetry={() => {
+                  void callsQuery.refetch()
+                }}
+              />
+            </div>
+          )
+        })()
+      ) : allCalls.length === 0 ? (
+        <div className="mt-5">
+          <EmptyState
+            title={t('calls.emptyTitle')}
+            description={t('calls.emptyDescription')}
+            action={
+              <LinkButton to="/" variant="primary">
+                {t('placeholders.backToExplore')}
+              </LinkButton>
+            }
+          />
+        </div>
+      ) : (
+        <div className="mt-5 space-y-6">
+          {activeCalls.length > 0 ? (
+            <section aria-labelledby="active-calls-heading" className="space-y-3">
+              <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+                <h2 id="active-calls-heading" className="m-0">
+                  {t('calls.activeHeading')}
+                </h2>
+              </div>
+              <div className="space-y-3">{activeCalls.map(renderCallCard)}</div>
+            </section>
+          ) : null}
+
+          {pastCalls.length > 0 ? (
+            <section aria-labelledby="past-calls-heading" className="space-y-3">
+              <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+                <h2 id="past-calls-heading" className="m-0">
+                  {t('calls.pastHeading')}
+                </h2>
+              </div>
+              <div className="space-y-3">{pastCalls.map(renderCallCard)}</div>
+            </section>
+          ) : null}
+
+          {callsQuery.hasNextPage ? (
+            <div className="flex justify-center pt-2">
+              <Button
+                variant="secondary"
+                disabled={callsQuery.isFetchingNextPage}
+                onClick={() => void callsQuery.fetchNextPage()}
+              >
+                {callsQuery.isFetchingNextPage ? t('calls.loadingMore') : t('calls.loadMore')}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      {/* Withdraw confirmation dialog */}
+      <Dialog
+        open={withdrawTarget !== null}
+        title={t('calls.withdrawDialogTitle')}
+        onClose={() => setWithdrawTarget(null)}
+        footer={
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-end">
+            <Button variant="secondary" onClick={() => setWithdrawTarget(null)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={withdrawMutation.isPending}
+              onClick={() => {
+                const reportId = withdrawTarget?.sharing.reportId
+                if (reportId) {
+                  withdrawMutation.mutate(reportId)
+                }
+              }}
+            >
+              {withdrawMutation.isPending
+                ? t('calls.withdrawingButton')
+                : t('calls.withdrawConfirmButton')}
+            </Button>
+          </div>
+        }
+      >
+        <p className="m-0 text-base text-ink">
+          {t('calls.withdrawDialogBody', { branch: withdrawTarget?.branch.name ?? '' })}
+        </p>
+      </Dialog>
+
+      {/* Cancel scheduled call confirmation dialog */}
+      <Dialog
+        open={cancelTarget !== null}
+        title={t('calls.cancelDialogTitle')}
+        onClose={() => setCancelTarget(null)}
+        footer={
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-end">
+            <Button variant="secondary" onClick={() => setCancelTarget(null)}>
+              {t('calls.cancelDialogKeep')}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={cancelMutation.isPending}
+              onClick={() => {
+                if (cancelTarget) {
+                  cancelMutation.mutate(cancelTarget.id)
+                }
+              }}
+            >
+              {cancelMutation.isPending
+                ? t('calls.cancellingButton')
+                : t('calls.cancelConfirmButton')}
+            </Button>
+          </div>
+        }
+      >
+        <p className="m-0 text-base text-ink">
+          {t('calls.cancelDialogBody', { branch: cancelTarget?.branch.name ?? '' })}
+        </p>
+      </Dialog>
+    </div>
+  )
+}
+
+export default CallsListScreen

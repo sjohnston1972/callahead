@@ -1,10 +1,13 @@
 import {
   CallEventSchema,
+  CallListItemSchema,
   CallSnapshotSchema,
   isTerminalState,
   type BranchDetail,
   type CallEvent,
   type CallKind,
+  type CallListItem,
+  type CallListResponse,
   type CallSnapshot,
   type CallState,
   type Caption,
@@ -14,6 +17,7 @@ import {
   type FollowUpStatus,
   type StartCallRequest,
   type StartCallResponse,
+  type StartDemoCallRequest,
 } from '@callahead/contract'
 import { generateClientId } from '../lib/format'
 import {
@@ -23,6 +27,16 @@ import {
   type CallScriptPlan,
   type MockCallScenario,
 } from './callScripts'
+import {
+  createInitialSeedCalls,
+  DEFAULT_MOCK_USER_ID,
+} from './fixtures/lisbon'
+
+export interface MockCallOwner {
+  userId: string
+  isDemo: boolean
+  sessionId: string
+}
 
 export type MockCallSpeed = 'normal' | 'fast'
 
@@ -45,6 +59,8 @@ interface SseSubscriber {
 
 interface MockCallRecord {
   id: string
+  ownerUserId: string
+  ownerSessionId?: string
   kind: CallKind
   branch: CallSnapshot['branch']
   spokenLang: CallSnapshot['spokenLang']
@@ -86,6 +102,22 @@ const startCallIdempotency = new Map<string, StartCallResponse>()
 let forcedSpeed: MockCallSpeed | null = null
 let forcedScenarioOverride: MockCallScenario | null = null
 let followUpBehaviorOverride: MockFollowUpBehavior = {}
+let defaultCallsPageSize = 10
+
+function isOwnedBy(call: MockCallRecord, owner?: MockCallOwner): boolean {
+  if (!owner) return true
+  if (call.ownerUserId !== owner.userId) return false
+  if (owner.isDemo && call.ownerSessionId && call.ownerSessionId !== owner.sessionId) {
+    return false
+  }
+  return true
+}
+
+function seedDefaultCalls(): void {
+  for (const entry of createInitialSeedCalls()) {
+    seedMockCall(entry.snapshot, entry.ownerUserId)
+  }
+}
 
 function nowIsoUtc(): string {
   return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
@@ -117,6 +149,10 @@ export function configureMockFollowUpBehavior(behavior: MockFollowUpBehavior): v
   followUpBehaviorOverride = { ...followUpBehaviorOverride, ...behavior }
 }
 
+export function setMockCallsPageSize(size: number): void {
+  defaultCallsPageSize = Math.max(1, size)
+}
+
 export function resetMockCalls(): void {
   for (const call of calls.values()) {
     clearCallTimers(call)
@@ -130,6 +166,8 @@ export function resetMockCalls(): void {
   forcedSpeed = null
   forcedScenarioOverride = null
   followUpBehaviorOverride = {}
+  defaultCallsPageSize = 10
+  seedDefaultCalls()
 }
 
 function clearCallTimers(call: MockCallRecord): void {
@@ -143,9 +181,10 @@ function clearCallTimers(call: MockCallRecord): void {
   call.pendingFollowUpTimers.clear()
 }
 
-export function getActiveMockCallId(): string | null {
+export function getActiveMockCallId(owner?: MockCallOwner): string | null {
   let latestActive: MockCallRecord | null = null
   for (const call of calls.values()) {
+    if (!isOwnedBy(call, owner)) continue
     if (!isTerminalState(call.state)) {
       latestActive = call
     }
@@ -153,9 +192,12 @@ export function getActiveMockCallId(): string | null {
   return latestActive?.id ?? null
 }
 
-export function getMockCallSnapshot(callId: string): CallSnapshot | null {
+export function getMockCallSnapshot(
+  callId: string,
+  owner?: MockCallOwner,
+): CallSnapshot | null {
   const call = calls.get(callId)
-  if (!call) return null
+  if (!call || !isOwnedBy(call, owner)) return null
   const snapshot: CallSnapshot = {
     id: call.id,
     kind: call.kind,
@@ -182,14 +224,79 @@ export function getMockCallSnapshot(callId: string): CallSnapshot | null {
   return CallSnapshotSchema.parse(snapshot)
 }
 
+export function listMockCalls(
+  owner: MockCallOwner,
+  cursor?: string | null,
+): CallListResponse | null {
+  const owned = Array.from(calls.values()).filter((call) => isOwnedBy(call, owner))
+  // Active calls first, then past calls newest first.
+  owned.sort((a, b) => {
+    const aActive = !isTerminalState(a.state)
+    const bActive = !isTerminalState(b.state)
+    if (aActive !== bActive) return aActive ? -1 : 1
+    return Date.parse(b.createdAt) - Date.parse(a.createdAt)
+  })
+
+  let offset = 0
+  if (cursor) {
+    const match = /^calls-offset-(\d+)$/.exec(cursor)
+    if (!match) return null
+    offset = Number.parseInt(match[1] ?? '0', 10)
+    if (!Number.isFinite(offset) || offset < 0) return null
+  }
+
+  const page = owned.slice(offset, offset + defaultCallsPageSize)
+  const items: CallListItem[] = page.map((call) =>
+    CallListItemSchema.parse({
+      id: call.id,
+      kind: call.kind,
+      branch: call.branch,
+      state: call.state,
+      ...(call.statusDetail !== undefined ? { statusDetail: call.statusDetail } : {}),
+      ...(call.scheduledFor !== undefined ? { scheduledFor: call.scheduledFor } : {}),
+      createdAt: call.createdAt,
+      ...(call.startedAt !== undefined ? { startedAt: call.startedAt } : {}),
+      ...(call.endedAt !== undefined ? { endedAt: call.endedAt } : {}),
+      sharing: call.sharing,
+    }),
+  )
+
+  const nextOffset = offset + page.length
+  const nextCursor = nextOffset < owned.length ? `calls-offset-${nextOffset}` : null
+  return { calls: items, nextCursor }
+}
+
+export function updateMockCallSharing(
+  callId: string,
+  sharing: CallSnapshot['sharing'],
+): void {
+  const call = calls.get(callId)
+  if (!call) return
+  call.sharing = sharing
+}
+
+/** Increments a call's revision to simulate updated findings invalidating an existing preview. */
+export function bumpMockCallRevision(callId: string): number | null {
+  const call = calls.get(callId)
+  if (!call) return null
+  call.revision += 1
+  return call.revision
+}
+
 /**
  * Seeds a pre-built snapshot directly into the mock call store (useful for testing
  * specific call kinds, expired captions, or terminal states).
  */
-export function seedMockCall(snapshot: CallSnapshot): void {
+export function seedMockCall(
+  snapshot: CallSnapshot,
+  ownerUserId: string = DEFAULT_MOCK_USER_ID,
+  ownerSessionId?: string,
+): void {
   const validated = CallSnapshotSchema.parse(snapshot)
   const record: MockCallRecord = {
     id: validated.id,
+    ownerUserId,
+    ownerSessionId,
     kind: validated.kind,
     branch: validated.branch,
     spokenLang: validated.spokenLang,
@@ -366,16 +473,22 @@ function scheduleNextStep(call: MockCallRecord): void {
   }, delayMs)
 }
 
-export function getExistingStartCallResponse(idempotencyKey: string): StartCallResponse | null {
-  return startCallIdempotency.get(idempotencyKey) ?? null
+export function getExistingStartCallResponse(
+  idempotencyKey: string,
+  ownerUserId: string = DEFAULT_MOCK_USER_ID,
+): StartCallResponse | null {
+  return startCallIdempotency.get(`${ownerUserId}:${idempotencyKey}`) ?? null
 }
 
 export function createMockCall(
   branch: BranchDetail,
   request: StartCallRequest,
   idempotencyKey: string,
+  owner?: MockCallOwner,
 ): { response: StartCallResponse; created: boolean } {
-  const existing = startCallIdempotency.get(idempotencyKey)
+  const ownerUserId = owner?.userId ?? DEFAULT_MOCK_USER_ID
+  const scopedKey = `${ownerUserId}:${idempotencyKey}`
+  const existing = startCallIdempotency.get(scopedKey)
   if (existing) {
     return { response: existing, created: false }
   }
@@ -395,6 +508,8 @@ export function createMockCall(
 
   const record: MockCallRecord = {
     id: callId,
+    ownerUserId,
+    ownerSessionId: owner?.sessionId,
     kind: 'simulated',
     branch: {
       id: branch.id,
@@ -435,7 +550,78 @@ export function createMockCall(
     state: record.state,
     ...(record.scheduledFor ? { scheduledFor: record.scheduledFor } : {}),
   }
-  startCallIdempotency.set(idempotencyKey, response)
+  startCallIdempotency.set(scopedKey, response)
+
+  scheduleNextStep(record)
+  return { response, created: true }
+}
+
+export function createMockDemoCall(
+  branch: BranchDetail,
+  request: StartDemoCallRequest,
+  idempotencyKey: string,
+  owner: MockCallOwner,
+): { response: StartCallResponse; created: boolean } {
+  const scopedKey = `${owner.userId}:${owner.sessionId}:${idempotencyKey}`
+  const existing = startCallIdempotency.get(scopedKey)
+  if (existing) {
+    return { response: existing, created: false }
+  }
+
+  const callId = generateClientId('call-demo')
+  const createdAt = nowIsoUtc()
+  const script = buildCallScript({
+    scenario: forcedScenarioOverride ?? 'casa_lima',
+    questionIds: request.questionIds,
+    customQuestion: request.customQuestion,
+    spokenLang: request.answerLang,
+    readingLang: request.readingLang,
+    nowIso: createdAt,
+  })
+
+  const record: MockCallRecord = {
+    id: callId,
+    ownerUserId: owner.userId,
+    ownerSessionId: owner.sessionId,
+    kind: 'demo',
+    branch: {
+      id: branch.id,
+      name: branch.name,
+      address: branch.address,
+      timeZone: branch.timeZone,
+    },
+    spokenLang: request.answerLang,
+    readingLang: request.readingLang,
+    questionIds: [...request.questionIds],
+    customQuestion: request.customQuestion,
+    state: 'queued',
+    statusDetail: 'Dialling',
+    createdAt,
+    sharing: { status: 'private' },
+    lastSeq: 0,
+    revision: 0,
+    persistedEvents: [],
+    captions: [],
+    findings: [],
+    followUps: [],
+    script,
+    stepIndex: 0,
+    timer: null,
+    dropTriggered: false,
+    subscribers: new Set(),
+    pendingFollowUpTimers: new Set(),
+    followUpInFlightCount: 0,
+    followUpIdempotency: new Map(),
+    endIdempotency: new Map(),
+  }
+
+  calls.set(callId, record)
+
+  const response: StartCallResponse = {
+    callId,
+    state: record.state,
+  }
+  startCallIdempotency.set(scopedKey, response)
 
   scheduleNextStep(record)
   return { response, created: true }
@@ -472,12 +658,13 @@ export async function addMockFollowUp(
   clientMessageId: string,
   text: string,
   idempotencyKey: string,
+  owner?: MockCallOwner,
 ): Promise<{
   status: number
   body: FollowUpResponse | { error: { code: string; message: string } }
 }> {
   const call = calls.get(callId)
-  if (!call) {
+  if (!call || !isOwnedBy(call, owner)) {
     return { status: 404, body: { error: { code: 'not_found', message: 'Call not found.' } } }
   }
 
@@ -692,9 +879,10 @@ export async function addMockFollowUp(
 export function requestEndMockCall(
   callId: string,
   idempotencyKey: string,
+  owner?: MockCallOwner,
 ): { status: number; body: { state: CallState } | { error: { code: string; message: string } } } {
   const call = calls.get(callId)
-  if (!call) {
+  if (!call || !isOwnedBy(call, owner)) {
     return { status: 404, body: { error: { code: 'not_found', message: 'Call not found.' } } }
   }
 
@@ -791,3 +979,6 @@ export function requestEndMockCall(
   call.endIdempotency.set(idempotencyKey, res)
   return { status: 202, body: res }
 }
+
+// Seed initial realistic calls (all terminal, so session.activeCallId stays null by default).
+seedDefaultCalls()

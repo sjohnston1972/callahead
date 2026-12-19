@@ -1,7 +1,28 @@
-export { endCall, getCallSnapshot, sendFollowUp, startCall } from './calls'
+export {
+  buildSignInPath,
+  DEFAULT_PREFERENCES,
+  getPreferences,
+  logout,
+  parseReturnTo,
+  requestMagicLink,
+  savePreferences,
+  submitDemoCode,
+} from './account'
+export {
+  createReportPreview,
+  endCall,
+  getCallSnapshot,
+  listCalls,
+  publishReport,
+  sendFollowUp,
+  startCall,
+  startDemoCall,
+  withdrawReport,
+} from './calls'
 export {
   ApiError,
   apiRequest,
+  apiRequestVoid,
   getCsrfToken,
   refreshSession,
   setCsrfToken,

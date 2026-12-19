@@ -5,6 +5,7 @@ import { queryKeys, subscribeSessionUpdates } from '../api'
 import '../i18n'
 import { CallSessionMemoryProvider } from './CallSessionMemoryContext'
 import { ExploreStateProvider } from './ExploreStateContext'
+import { PreferencesProvider } from './PreferencesContext'
 import { AppRoutes } from './router'
 import { SavedBranchesProvider } from './SavedBranchesContext'
 
@@ -42,13 +43,15 @@ export function App({ queryClient: externalQueryClient, initialEntries }: AppPro
 
   const content = (
     <QueryClientProvider client={client}>
-      <SavedBranchesProvider>
-        <ExploreStateProvider>
-          <CallSessionMemoryProvider>
-            <AppRoutes />
-          </CallSessionMemoryProvider>
-        </ExploreStateProvider>
-      </SavedBranchesProvider>
+      <PreferencesProvider>
+        <SavedBranchesProvider>
+          <ExploreStateProvider>
+            <CallSessionMemoryProvider>
+              <AppRoutes />
+            </CallSessionMemoryProvider>
+          </ExploreStateProvider>
+        </SavedBranchesProvider>
+      </PreferencesProvider>
     </QueryClientProvider>
   )
 

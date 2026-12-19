@@ -393,7 +393,10 @@ describe('Website check screen and app routes', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/Sign in to continue/i)
-    expect(within(alert).getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/sign-in')
+    expect(within(alert).getByRole('link', { name: 'Sign in' })).toHaveAttribute(
+      'href',
+      '/sign-in?returnTo=%2Frestaurants%2Fbranch-casa-lima',
+    )
     first.unmount()
 
     // Branch checked 40 days ago triggers automatic website check once after session is ready.
@@ -506,7 +509,7 @@ describe('Website check screen and app routes', () => {
     expect(within(unanswered).getByText('Sesame')).toBeInTheDocument()
   })
 
-  it('navigates from Choose questions to Ask the restaurant and keeps W3 placeholders intact', async () => {
+  it('navigates from Choose questions to Ask the restaurant and opens Saved restaurants', async () => {
     const user = userEvent.setup()
     renderAt('/restaurants/branch-casa-lima')
     await screen.findByText('Casa Lima')
@@ -517,12 +520,12 @@ describe('Website check screen and app routes', () => {
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Review call details' })).toBeInTheDocument()
 
-    // W3 placeholder route stays a placeholder.
+    // Saved route is now implemented.
     await user.click(screen.getByRole('link', { name: 'Saved' }))
     expect(
       await screen.findByRole('heading', { level: 1, name: 'Saved restaurants' }),
     ).toBeInTheDocument()
-    expect(screen.getByText('Not built yet.')).toBeInTheDocument()
+    expect(screen.getByText(/Saved restaurants are kept on this device only/i)).toBeInTheDocument()
   })
 
   it('renders not-found screen for unknown paths', () => {

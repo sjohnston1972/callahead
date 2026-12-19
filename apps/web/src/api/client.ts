@@ -76,6 +76,14 @@ export interface RequestOptions<TResponse> {
   allowSessionRefresh?: boolean
 }
 
+export interface VoidRequestOptions {
+  method: 'POST' | 'PUT' | 'DELETE'
+  body?: unknown
+  signal?: AbortSignal
+  idempotencyKey?: string
+  allowSessionRefresh?: boolean
+}
+
 export async function fetchSession(signal?: AbortSignal): Promise<SessionResponse> {
   const session = await apiRequest('/session', {
     method: 'GET',
@@ -164,15 +172,18 @@ export async function apiRequest<TResponse>(
       options.allowSessionRefresh !== false
 
     if (canRefreshSession) {
-      let refreshed = false
+      const previousToken = cachedCsrfToken
+      let refreshSucceeded = false
+      let tokenChanged = false
       try {
-        await refreshSession()
-        refreshed = true
+        const freshSession = await refreshSession()
+        refreshSucceeded = true
+        tokenChanged = freshSession.csrfToken !== previousToken
       } catch {
-        // Keep refreshed as false when session refresh fails.
+        // Keep flags false when session refresh fails.
       }
 
-      if (refreshed && options.retryOnceOnStaleSession) {
+      if (refreshSucceeded && options.retryOnceOnStaleSession) {
         return apiRequest(path, {
           ...options,
           retryOnceOnStaleSession: false,
@@ -180,7 +191,7 @@ export async function apiRequest<TResponse>(
         })
       }
 
-      throw new ApiError(response.status, errorCode, errorMessage, retryAfter, refreshed)
+      throw new ApiError(response.status, errorCode, errorMessage, retryAfter, tokenChanged)
     }
 
     throw new ApiError(response.status, errorCode, errorMessage, retryAfter, false)
@@ -188,4 +199,79 @@ export async function apiRequest<TResponse>(
 
   const json: unknown = await response.json()
   return options.schema.parse(json)
+}
+
+/**
+ * Executes a protected write request whose 2xx response may be empty (202/204)
+ * or a minimal acknowledgement body, applying the exact same CSRF and error handling.
+ */
+export async function apiRequestVoid(
+  path: string,
+  options: VoidRequestOptions,
+): Promise<void> {
+  const headers = new Headers({
+    Accept: 'application/json',
+  })
+
+  if (options.body !== undefined) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  const hadCsrfToken = cachedCsrfToken !== null
+  if (cachedCsrfToken) {
+    headers.set(CSRF_HEADER, cachedCsrfToken)
+  }
+
+  if (options.idempotencyKey) {
+    headers.set(IDEMPOTENCY_HEADER, options.idempotencyKey)
+  }
+
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: options.method,
+    headers,
+    credentials: 'same-origin',
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
+  })
+
+  if (!response.ok) {
+    const retryAfterHeader = response.headers.get('Retry-After')
+    const parsedHeaderRetry =
+      retryAfterHeader && /^\d+$/.test(retryAfterHeader)
+        ? Number.parseInt(retryAfterHeader, 10)
+        : undefined
+
+    let rawError: unknown
+    try {
+      rawError = await response.json()
+    } catch {
+      rawError = null
+    }
+
+    const parsedError = ErrorResponseSchema.safeParse(rawError)
+    const errorCode: ErrorCode = parsedError.success ? parsedError.data.error.code : 'internal'
+    const errorMessage = parsedError.success
+      ? parsedError.data.error.message
+      : `Request failed with status ${response.status}`
+    const retryAfter = parsedError.success
+      ? (parsedError.data.error.retryAfterSeconds ?? parsedHeaderRetry)
+      : parsedHeaderRetry
+
+    const canRefreshSession =
+      response.status === 403 && hadCsrfToken && options.allowSessionRefresh !== false
+
+    if (canRefreshSession) {
+      const previousToken = cachedCsrfToken
+      let refreshed = false
+      try {
+        const freshSession = await refreshSession()
+        refreshed = freshSession.csrfToken !== previousToken
+      } catch {
+        // Keep refreshed as false when session refresh fails.
+      }
+      throw new ApiError(response.status, errorCode, errorMessage, retryAfter, refreshed)
+    }
+
+    throw new ApiError(response.status, errorCode, errorMessage, retryAfter, false)
+  }
 }

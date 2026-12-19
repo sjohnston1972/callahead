@@ -1,0 +1,527 @@
+import {
+  TOPICS,
+  type Language,
+  type Preferences,
+  type Topic,
+} from '@callahead/contract'
+import { useMutation } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  ApiError,
+  buildSignInPath,
+  DEFAULT_PREFERENCES,
+  savePreferences,
+  useSessionQuery,
+} from '../../api'
+import { usePreferences } from '../../app/PreferencesContext'
+import { formatLanguageName, hasSevereAllergyTopic, topicsByGroup } from '../../lib/format'
+import { Button, CheckboxRow, Dialog, ErrorNotice, InfoIcon, LinkButton } from '../../ui'
+
+export function PreferencesScreen() {
+  const { t } = useTranslation()
+  const sessionQuery = useSessionQuery()
+  const session = sessionQuery.data
+  const user = session?.user ?? null
+
+  const {
+    displayPrefs,
+    setDisplayPrefs,
+    resetDisplayPrefs,
+    preferences: serverPrefs,
+    isLoadingPreferences,
+    preferencesError,
+    refetchPreferences,
+    setServerPreferencesCache,
+  } = usePreferences()
+
+  const [needs, setNeeds] = useState<Topic[]>([])
+  const [spokenLang, setSpokenLang] = useState<Language | null>(null)
+  const [readingLang, setReadingLang] = useState<Language>('en-GB')
+  const [hydratedUserId, setHydratedUserId] = useState<string | null>(null)
+  const [clearDialogOpen, setClearDialogOpen] = useState(false)
+  const [statusMessage, setStatusMessage] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<{
+    message: string
+    requiresSignIn: boolean
+  } | null>(null)
+
+  // Hydrate account form state when server preferences load for the signed-in user.
+  useEffect(() => {
+    if (!user) {
+      setNeeds([])
+      setSpokenLang(null)
+      setReadingLang('en-GB')
+      setHydratedUserId(null)
+      return
+    }
+    if (!serverPrefs) return
+    if (hydratedUserId === user.id) return
+    setNeeds([...serverPrefs.needs])
+    setSpokenLang(serverPrefs.spokenLang)
+    setReadingLang(serverPrefs.readingLang)
+    setHydratedUserId(user.id)
+  }, [hydratedUserId, serverPrefs, user])
+
+  const saveMutation = useMutation({
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async (nextPrefs: Preferences) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('offline')
+      }
+      return savePreferences(nextPrefs)
+    },
+    onMutate: () => {
+      setSaveError(null)
+      setStatusMessage(null)
+    },
+    onSuccess: (saved) => {
+      setServerPreferencesCache(saved)
+      setNeeds([...saved.needs])
+      setSpokenLang(saved.spokenLang)
+      setReadingLang(saved.readingLang)
+      setStatusMessage(t('preferences.savedSuccess'))
+    },
+    onError: (error) => {
+      if (error instanceof Error && error.message === 'offline') {
+        setSaveError({ message: t('preferences.offlineError'), requiresSignIn: false })
+        return
+      }
+      if (error instanceof ApiError) {
+        if (error.status === 401 || error.code === 'sign_in_required') {
+          setSaveError({ message: t('errors.signInRequired'), requiresSignIn: true })
+          return
+        }
+        if (error.status === 403 && error.sessionRefreshed) {
+          setSaveError({ message: t('errors.sessionRefreshedRetry'), requiresSignIn: false })
+          return
+        }
+      }
+      setSaveError({ message: t('preferences.saveError'), requiresSignIn: false })
+    },
+  })
+
+  const clearMutation = useMutation({
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async () => {
+      if (!user) {
+        resetDisplayPrefs()
+        return null
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('offline')
+      }
+      return savePreferences(DEFAULT_PREFERENCES)
+    },
+    onMutate: () => {
+      setSaveError(null)
+      setStatusMessage(null)
+    },
+    onSuccess: (cleared) => {
+      setClearDialogOpen(false)
+      if (cleared) {
+        setServerPreferencesCache(cleared)
+        setNeeds([])
+        setSpokenLang(null)
+        setReadingLang('en-GB')
+        setStatusMessage(t('preferences.clearedSuccess'))
+      } else {
+        setStatusMessage(t('preferences.guestClearedSuccess'))
+      }
+    },
+    onError: (error) => {
+      setClearDialogOpen(false)
+      if (error instanceof Error && error.message === 'offline') {
+        setSaveError({ message: t('preferences.offlineError'), requiresSignIn: false })
+        return
+      }
+      if (error instanceof ApiError && (error.status === 401 || error.code === 'sign_in_required')) {
+        setSaveError({ message: t('errors.signInRequired'), requiresSignIn: true })
+        return
+      }
+      setSaveError({ message: t('preferences.saveError'), requiresSignIn: false })
+    },
+  })
+
+  function handleSaveAccountPreferences(event: React.FormEvent) {
+    event.preventDefault()
+    if (!user || saveMutation.isPending) return
+    saveMutation.mutate({
+      needs,
+      spokenLang,
+      readingLang,
+      textSize: displayPrefs.textSize,
+      contrast: displayPrefs.contrast,
+    })
+  }
+
+  function handleTextSizeChange(textSize: Preferences['textSize']) {
+    setDisplayPrefs({ textSize })
+    setStatusMessage(t('preferences.displayAppliedNotice'))
+  }
+
+  function handleContrastChange(contrast: Preferences['contrast']) {
+    setDisplayPrefs({ contrast })
+    setStatusMessage(t('preferences.displayAppliedNotice'))
+  }
+
+  const groupedTopics = topicsByGroup()
+  const severeAllergySelected = hasSevereAllergyTopic(needs)
+  const spokenLanguages: readonly Language[] = session?.languages.spoken ?? [
+    'pt-PT',
+    'es-ES',
+    'fr-FR',
+    'en-GB',
+  ]
+  const readingLanguages: readonly Language[] = session?.languages.reading ?? [
+    'en-GB',
+    'pt-PT',
+    'es-ES',
+    'fr-FR',
+  ]
+
+  return (
+    <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+      <h1 tabIndex={-1} className="m-0">
+        {t('preferences.heading')}
+      </h1>
+
+      {/* Plain explanation of what is told to restaurant staff */}
+      <aside
+        aria-label={t('preferences.staffSharingHeading')}
+        className="ca-card mt-4 flex items-start gap-2.5 rounded-2xl border border-border-subtle bg-surface p-4 text-sm text-ink-secondary"
+      >
+        <InfoIcon size={18} className="mt-0.5 shrink-0 text-ink" />
+        <div className="space-y-1">
+          <p className="m-0 font-bold text-ink">{t('preferences.staffSharingHeading')}</p>
+          <p className="m-0">{t('preferences.staffSharingBody')}</p>
+        </div>
+      </aside>
+
+      {statusMessage ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="ca-card mt-4 rounded-2xl border border-action/40 bg-surface px-4 py-3 text-sm font-semibold text-ink"
+        >
+          {statusMessage}
+        </div>
+      ) : null}
+
+      {saveError ? (
+        <div className="mt-4">
+          <ErrorNotice
+            title={t('preferences.errorTitle')}
+            message={saveError.message}
+            action={
+              saveError.requiresSignIn ? (
+                <LinkButton to={buildSignInPath('/preferences')} variant="primary">
+                  {t('common.signIn')}
+                </LinkButton>
+              ) : undefined
+            }
+          />
+        </div>
+      ) : null}
+
+      {/* Display settings: available to BOTH guests and signed-in users, applied immediately everywhere */}
+      <section aria-labelledby="display-settings-heading" className="mt-6 space-y-4">
+        <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+          <h2 id="display-settings-heading" className="m-0">
+            {t('preferences.displayHeading')}
+          </h2>
+        </div>
+
+        <p className="m-0 text-sm text-ink-secondary">
+          {user ? t('preferences.displaySignedInHint') : t('preferences.displayGuestHint')}
+        </p>
+
+        {/* Text size */}
+        <fieldset className="ca-card m-0 space-y-2.5 rounded-2xl border border-border-subtle bg-surface p-4">
+          <legend className="px-1 text-base font-bold text-ink">
+            {t('preferences.textSizeHeading')}
+          </legend>
+          {(
+            [
+              { value: 'standard', label: t('preferences.textSizeStandard') },
+              { value: 'large', label: t('preferences.textSizeLarge') },
+              { value: 'extra_large', label: t('preferences.textSizeExtraLarge') },
+            ] as const
+          ).map((option) => {
+            const checked = displayPrefs.textSize === option.value
+            return (
+              <label
+                key={option.value}
+                htmlFor={`pref-text-size-${option.value}`}
+                className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors ${
+                  checked
+                    ? 'ca-selected border-selected-text/40 bg-selected text-selected-text'
+                    : 'border-border-subtle bg-canvas text-ink hover:bg-surface-subtle'
+                }`}
+              >
+                <input
+                  id={`pref-text-size-${option.value}`}
+                  type="radio"
+                  name="textSize"
+                  value={option.value}
+                  checked={checked}
+                  onChange={() => handleTextSizeChange(option.value)}
+                  className="h-5 w-5 shrink-0 accent-action"
+                />
+                <span className="text-base font-semibold">{option.label}</span>
+              </label>
+            )
+          })}
+        </fieldset>
+
+        {/* Contrast */}
+        <fieldset className="ca-card m-0 space-y-2.5 rounded-2xl border border-border-subtle bg-surface p-4">
+          <legend className="px-1 text-base font-bold text-ink">
+            {t('preferences.contrastHeading')}
+          </legend>
+          {(
+            [
+              {
+                value: 'standard',
+                label: t('preferences.contrastStandard'),
+                description: t('preferences.contrastStandardHint'),
+              },
+              {
+                value: 'high',
+                label: t('preferences.contrastHigh'),
+                description: t('preferences.contrastHighHint'),
+              },
+            ] as const
+          ).map((option) => {
+            const checked = displayPrefs.contrast === option.value
+            return (
+              <label
+                key={option.value}
+                htmlFor={`pref-contrast-${option.value}`}
+                className={`flex min-h-12 cursor-pointer items-start gap-3 rounded-xl border px-3.5 py-2.5 transition-colors ${
+                  checked
+                    ? 'ca-selected border-selected-text/40 bg-selected text-selected-text'
+                    : 'border-border-subtle bg-canvas text-ink hover:bg-surface-subtle'
+                }`}
+              >
+                <input
+                  id={`pref-contrast-${option.value}`}
+                  type="radio"
+                  name="contrast"
+                  value={option.value}
+                  checked={checked}
+                  onChange={() => handleContrastChange(option.value)}
+                  className="mt-1 h-5 w-5 shrink-0 accent-action"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-base font-semibold">{option.label}</span>
+                  <span className="block text-sm opacity-90">{option.description}</span>
+                </span>
+              </label>
+            )
+          })}
+        </fieldset>
+      </section>
+
+      {/* Account preferences (needs & languages) */}
+      <section aria-labelledby="account-prefs-heading" className="mt-6 space-y-4">
+        <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+          <h2 id="account-prefs-heading" className="m-0">
+            {t('preferences.accountHeading')}
+          </h2>
+        </div>
+
+        {sessionQuery.isPending || isLoadingPreferences ? (
+          <p className="text-base text-ink-secondary">{t('common.loading')}</p>
+        ) : !user ? (
+          <div className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-5">
+            <p className="m-0 text-base font-semibold text-ink">
+              {t('preferences.guestNeedsTitle')}
+            </p>
+            <p className="m-0 text-sm text-ink-secondary">{t('preferences.guestNeedsBody')}</p>
+            <div>
+              <LinkButton to={buildSignInPath('/preferences')} variant="primary">
+                {t('common.signIn')}
+              </LinkButton>
+            </div>
+          </div>
+        ) : preferencesError ? (
+          <ErrorNotice
+            title={t('preferences.loadErrorTitle')}
+            message={t('preferences.loadErrorBody')}
+            onRetry={() => {
+              void refetchPreferences()
+            }}
+          />
+        ) : (
+          <form onSubmit={handleSaveAccountPreferences} noValidate className="space-y-6">
+            {/* Languages */}
+            <div className="ca-card space-y-4 rounded-2xl border border-border-subtle bg-surface p-4">
+              <h3 className="m-0 text-base font-bold text-ink">
+                {t('preferences.languagesHeading')}
+              </h3>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="pref-spoken-lang"
+                    className="mb-1 block text-sm font-bold text-ink"
+                  >
+                    {t('preferences.spokenLangLabel')}
+                  </label>
+                  <select
+                    id="pref-spoken-lang"
+                    value={spokenLang ?? ''}
+                    onChange={(event) => {
+                      const val = event.target.value
+                      setSpokenLang(val ? (val as Language) : null)
+                    }}
+                    className="min-h-12 w-full rounded-xl border border-border-control bg-canvas px-3 py-2 text-base font-semibold text-ink"
+                  >
+                    <option value="">{t('preferences.spokenLangAuto')}</option>
+                    {spokenLanguages.map((lang) => (
+                      <option key={lang} value={lang}>
+                        {formatLanguageName(lang)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="min-w-0">
+                  <label
+                    htmlFor="pref-reading-lang"
+                    className="mb-1 block text-sm font-bold text-ink"
+                  >
+                    {t('preferences.readingLangLabel')}
+                  </label>
+                  <select
+                    id="pref-reading-lang"
+                    value={readingLang}
+                    onChange={(event) => setReadingLang(event.target.value as Language)}
+                    className="min-h-12 w-full rounded-xl border border-border-control bg-canvas px-3 py-2 text-base font-semibold text-ink"
+                  >
+                    {readingLanguages.map((lang) => (
+                      <option key={lang} value={lang}>
+                        {formatLanguageName(lang)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Saved needs */}
+            <div className="space-y-4">
+              <p className="m-0 text-sm text-ink-secondary">{t('preferences.needsHelper')}</p>
+
+              {severeAllergySelected ? (
+                <aside
+                  aria-label={t('warnings.importantNotice')}
+                  className="ca-card flex items-start gap-3 rounded-2xl border border-unknown-text/35 bg-unknown px-4 py-3 text-unknown-text"
+                >
+                  <InfoIcon size={20} className="mt-0.5 shrink-0" />
+                  <p className="m-0 text-sm font-semibold">{t('warnings.emergencyMedication')}</p>
+                </aside>
+              ) : null}
+
+              <div className="space-y-4">
+                {groupedTopics.map(({ group, topics }) => (
+                  <fieldset
+                    key={group}
+                    className="ca-card m-0 space-y-2 rounded-2xl border border-border-subtle bg-surface p-4"
+                  >
+                    <legend className="px-1 text-base font-bold text-ink">
+                      {t(`topicGroups.${group}`)}
+                    </legend>
+                    <div className="space-y-2">
+                      {topics.map((topic) => (
+                        <CheckboxRow
+                          key={topic}
+                          id={`pref-need-${topic}`}
+                          label={TOPICS[topic].label}
+                          checked={needs.includes(topic)}
+                          onChange={() => {
+                            setStatusMessage(null)
+                            setNeeds((prev) =>
+                              prev.includes(topic)
+                                ? prev.filter((item) => item !== topic)
+                                : [...prev, topic],
+                            )
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </fieldset>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <Button
+                type="submit"
+                variant="primary"
+                fullWidth
+                disabled={saveMutation.isPending}
+              >
+                {saveMutation.isPending
+                  ? t('preferences.savingButton')
+                  : t('preferences.saveButton')}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                fullWidth
+                disabled={saveMutation.isPending || clearMutation.isPending}
+                onClick={() => setClearDialogOpen(true)}
+              >
+                {t('preferences.clearButton')}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {/* Guests can still clear browser display preferences (asks first) */}
+        {!user && !sessionQuery.isPending ? (
+          <div className="pt-2">
+            <Button
+              variant="secondary"
+              disabled={clearMutation.isPending}
+              onClick={() => setClearDialogOpen(true)}
+            >
+              {t('preferences.clearButton')}
+            </Button>
+          </div>
+        ) : null}
+      </section>
+
+      <Dialog
+        open={clearDialogOpen}
+        title={t('preferences.clearDialogTitle')}
+        onClose={() => setClearDialogOpen(false)}
+        footer={
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-end">
+            <Button variant="secondary" onClick={() => setClearDialogOpen(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={clearMutation.isPending}
+              onClick={() => clearMutation.mutate()}
+            >
+              {clearMutation.isPending
+                ? t('preferences.clearingButton')
+                : t('preferences.clearConfirmButton')}
+            </Button>
+          </div>
+        }
+      >
+        <p className="m-0 text-base text-ink">
+          {user ? t('preferences.clearDialogBodySignedIn') : t('preferences.clearDialogBodyGuest')}
+        </p>
+      </Dialog>
+    </div>
+  )
+}
+
+export default PreferencesScreen

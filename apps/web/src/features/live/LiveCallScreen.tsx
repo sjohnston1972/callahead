@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import {
   ApiError,
+  buildSignInPath,
   defaultCallStreamAdapter,
   endCall,
   getCallSnapshot,
@@ -940,7 +941,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
                 message={isUnauthorized ? t('errors.signInRequired') : t('live.errorTitle')}
                 action={
                   isUnauthorized ? (
-                    <LinkButton to="/sign-in" variant="primary">
+                    <LinkButton to={buildSignInPath(`/calls/${callId}/live`)} variant="primary">
                       {t('common.signIn')}
                     </LinkButton>
                   ) : isSessionActiveCall ? (
@@ -1045,7 +1046,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
           aria-label={t('live.heading')}
           className="ca-card rounded-2xl border border-border-subtle bg-surface px-3 py-2 sm:px-4 sm:py-2.5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
             <h1
               tabIndex={-1}
               className="m-0 flex min-w-0 flex-wrap items-baseline gap-x-2 text-lg leading-tight font-bold text-ink sm:text-xl"
@@ -1071,7 +1072,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
             </div>
           </div>
 
-          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge
                 label={t(`callState.${call.state}`)}

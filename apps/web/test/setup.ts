@@ -177,6 +177,8 @@ afterEach(() => {
   resetMockState()
   setCsrfToken(null)
   window.localStorage.clear()
+  delete document.documentElement.dataset.textSize
+  delete document.documentElement.dataset.contrast
 })
 
 afterAll(() => {

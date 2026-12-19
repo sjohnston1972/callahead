@@ -1,42 +1,116 @@
 import {
   API_BASE,
   CSRF_HEADER,
+  DemoCodeRequestSchema,
   FollowUpRequestSchema,
   IDEMPOTENCY_HEADER,
+  isTerminalState,
+  MagicLinkRequestSchema,
+  PreferencesSchema,
+  PreviewRequestSchema,
+  PreviewResponseSchema,
+  PublicFindingSchema,
+  PublicReportSchema,
+  PublishRequestSchema,
+  PublishResponseSchema,
   SearchRequestSchema,
   StartCallRequestSchema,
+  StartDemoCallRequestSchema,
   type BranchCard,
   type BranchDetail,
+  type Preferences,
+  type PreviewResponse,
+  type PublicReport,
+  type PublishResponse,
   type SessionResponse,
   type Topic,
 } from '@callahead/contract'
 import { http, HttpResponse } from 'msw'
-import { isWithin14Days } from '../lib/format'
+import { DEFAULT_PREFERENCES } from '../api/account'
+import { generateClientId, isWithin14Days } from '../lib/format'
 import {
   addMockFollowUp,
   createMockCall,
+  createMockDemoCall,
   getActiveMockCallId,
   getExistingStartCallResponse,
   getMockCallSnapshot,
+  listMockCalls,
   requestEndMockCall,
   resetMockCalls,
   subscribeToMockCall,
+  updateMockCallSharing,
+  type MockCallOwner,
 } from './callEngine'
 import {
+  createDemoBranch,
   createInitialLisbonBranches,
   createInitialSession,
+  DEFAULT_MOCK_USER_EMAIL,
+  DEFAULT_MOCK_USER_ID,
+  DEMO_BRANCH_ID,
+  DEMO_MOCK_USER_ID,
+  MOCK_DEMO_ACCESS_CODE,
   type MockBranchRecord,
 } from './fixtures/lisbon'
 import { renderMockPhotoSvg } from './photos'
 
+const DEFAULT_PREVIEW_TTL_MS = 10 * 60 * 1000
+const MAGIC_LINK_TTL_MS = 15 * 60 * 1000
+const DEMO_PER_NUMBER_DAILY_LIMIT = 5
+const DEMO_TOTAL_DAILY_LIMIT = 50
+const DEMO_CODE_MAX_ATTEMPTS = 5
+
+interface MockMagicLinkRecord {
+  token: string
+  email: string
+  returnTo: string
+  expiresAtMs: number
+  used: boolean
+}
+
+interface MockPreviewRecord {
+  previewId: string
+  callId: string
+  userId: string
+  revision: number
+  expiresAtMs: number
+  response: PreviewResponse
+}
+
+interface MockPublishedReportMeta {
+  reportId: string
+  callId: string
+  branchId: string
+  ownerUserId: string
+  withdrawn: boolean
+}
+
 let branches: MockBranchRecord[] = createInitialLisbonBranches()
+let demoBranch: MockBranchRecord = createDemoBranch()
 const pollCounts = new Map<string, number>()
 let failedOnceTriggered = false
 let activeCsrfToken: string | null = null
 let sessionSequence = 0
+let browserSessionId = 'mock-browser-session-1'
+let previewTtlMs = DEFAULT_PREVIEW_TTL_MS
+let expectedDemoCode = MOCK_DEMO_ACCESS_CODE
+let demoCodeFailedAttempts = 0
+let demoTotalCallsToday = 0
+const demoCallsPerNumber = new Map<string, number>()
+let magicLinkRequestCount = 0
+const magicLinks = new Map<string, MockMagicLinkRecord>()
+let latestMagicLinkToken: string | null = null
+const userPreferences = new Map<string, Preferences>()
+const previews = new Map<string, MockPreviewRecord>()
+const publishIdempotency = new Map<string, PublishResponse>()
+const publishedReports = new Map<string, MockPublishedReportMeta>()
 
 interface MockSessionOverrides {
   signedIn: boolean
+  userId: string
+  email: string | null
+  isDemo: boolean
   usedToday: number
   dailyLimit: number
   usedThisMonth: number
@@ -46,8 +120,12 @@ interface MockSessionOverrides {
 }
 
 function defaultSessionOverrides(): MockSessionOverrides {
+  const g = globalThis as { __CALLAHEAD_MOCK_GUEST__?: boolean }
   return {
-    signedIn: true,
+    signedIn: g.__CALLAHEAD_MOCK_GUEST__ !== true,
+    userId: DEFAULT_MOCK_USER_ID,
+    email: DEFAULT_MOCK_USER_EMAIL,
+    isDemo: false,
     usedToday: 0,
     dailyLimit: 3,
     usedThisMonth: 0,
@@ -59,12 +137,54 @@ function defaultSessionOverrides(): MockSessionOverrides {
 
 let sessionOverrides: MockSessionOverrides = defaultSessionOverrides()
 
+function nowIsoUtc(): string {
+  return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+}
+
+function userIdForEmail(email: string): string {
+  const normalized = email.trim().toLowerCase()
+  if (normalized === DEFAULT_MOCK_USER_EMAIL) {
+    return DEFAULT_MOCK_USER_ID
+  }
+  const slug = normalized.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
+  return `user-${slug || 'diner'}`
+}
+
+function rotateCsrfToken(): string {
+  sessionSequence += 1
+  activeCsrfToken = `mock-csrf-token-${sessionSequence}`
+  return activeCsrfToken
+}
+
+function currentOwner(): MockCallOwner | null {
+  if (!sessionOverrides.signedIn) return null
+  return {
+    userId: sessionOverrides.userId,
+    isDemo: sessionOverrides.isDemo,
+    sessionId: browserSessionId,
+  }
+}
+
 export function resetMockState(): void {
   branches = createInitialLisbonBranches()
+  demoBranch = createDemoBranch()
   pollCounts.clear()
   failedOnceTriggered = false
   activeCsrfToken = null
   sessionSequence = 0
+  browserSessionId = 'mock-browser-session-1'
+  previewTtlMs = DEFAULT_PREVIEW_TTL_MS
+  expectedDemoCode = MOCK_DEMO_ACCESS_CODE
+  demoCodeFailedAttempts = 0
+  demoTotalCallsToday = 0
+  demoCallsPerNumber.clear()
+  magicLinkRequestCount = 0
+  magicLinks.clear()
+  latestMagicLinkToken = null
+  userPreferences.clear()
+  previews.clear()
+  publishIdempotency.clear()
+  publishedReports.clear()
   sessionOverrides = defaultSessionOverrides()
   resetMockCalls()
 }
@@ -79,12 +199,48 @@ export function configureMockSession(patch: Partial<MockSessionOverrides>): void
   sessionOverrides = { ...sessionOverrides, ...patch }
 }
 
+/** Configures mock demo call counters or access code for tests. */
+export function configureMockDemo(options: {
+  code?: string
+  totalCallsToday?: number
+  perNumberCounts?: Record<string, number>
+  failedCodeAttempts?: number
+}): void {
+  if (options.code !== undefined) expectedDemoCode = options.code
+  if (options.totalCallsToday !== undefined) demoTotalCallsToday = options.totalCallsToday
+  if (options.failedCodeAttempts !== undefined) demoCodeFailedAttempts = options.failedCodeAttempts
+  if (options.perNumberCounts) {
+    demoCallsPerNumber.clear()
+    for (const [phone, count] of Object.entries(options.perNumberCounts)) {
+      demoCallsPerNumber.set(phone, count)
+    }
+  }
+}
+
+/** Configures mock preview lifetime (default 10 minutes) for deterministic expiry tests. */
+export function setMockPreviewTtlMs(ms: number): void {
+  previewTtlMs = ms
+}
+
+/** Immediately expires every currently stored mock preview. */
+export function expireAllMockPreviews(): void {
+  const pastMs = Date.now() - 1000
+  for (const preview of previews.values()) {
+    preview.expiresAtMs = pastMs
+  }
+}
+
+/** Returns the most recently generated mock magic-link token for unit tests. */
+export function getLatestMockMagicLinkToken(): string | null {
+  return latestMagicLinkToken
+}
+
 /** Overrides a branch's calling settings in the mock store (for testing unavailable reasons). */
 export function configureMockBranchCalling(
   branchId: string,
   calling: Partial<BranchDetail['calling']>,
 ): void {
-  const record = branches.find((b) => b.detail.id === branchId)
+  const record = findBranchRecord(branchId)
   if (!record) return
   record.detail = {
     ...record.detail,
@@ -95,9 +251,15 @@ export function configureMockBranchCalling(
   }
 }
 
+function findBranchRecord(id: string): MockBranchRecord | undefined {
+  if (id === DEMO_BRANCH_ID) return demoBranch
+  return branches.find((b) => b.detail.id === id)
+}
+
 function buildCurrentSession(): SessionResponse {
   const base = createInitialSession()
-  const activeCallId = getActiveMockCallId()
+  const owner = currentOwner()
+  const activeCallId = owner ? getActiveMockCallId(owner) : null
 
   if (!sessionOverrides.signedIn) {
     return {
@@ -134,6 +296,11 @@ function buildCurrentSession(): SessionResponse {
 
   return {
     ...base,
+    user: {
+      id: sessionOverrides.userId,
+      email: sessionOverrides.email,
+      isDemo: sessionOverrides.isDemo,
+    },
     csrfToken: activeCsrfToken ?? base.csrfToken,
     activeCallId,
     calling,
@@ -166,7 +333,7 @@ function requireSignedIn(): Response | null {
       {
         error: {
           code: 'sign_in_required',
-          message: 'Sign in to place or view calls.',
+          message: 'Sign in to continue.',
         },
       },
       { status: 401 },
@@ -252,13 +419,204 @@ function toCard(
 export const handlers = [
   http.get(`${API_BASE}/session`, () => {
     if (!activeCsrfToken) {
-      sessionSequence += 1
-      activeCsrfToken = `mock-csrf-token-${sessionSequence}`
+      rotateCsrfToken()
     }
     return HttpResponse.json(buildCurrentSession(), {
       headers: { 'Cache-Control': 'no-store' },
     })
   }),
+
+  // ---------- Auth ----------
+
+  http.post(`${API_BASE}/auth/magic-link`, async ({ request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const rawBody: unknown = await request.json().catch(() => null)
+    const parsed = MagicLinkRequestSchema.safeParse(rawBody)
+    if (!parsed.success) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Enter a valid email address.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    magicLinkRequestCount += 1
+    if (magicLinkRequestCount > 10) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'rate_limited',
+            message: 'Too many sign-in emails requested. Please wait before trying again.',
+            retryAfterSeconds: 60,
+          },
+        },
+        { status: 429, headers: { 'Retry-After': '60' } },
+      )
+    }
+
+    const token = generateClientId('ml')
+    magicLinks.set(token, {
+      token,
+      email: parsed.data.email.trim().toLowerCase(),
+      returnTo: parsed.data.returnTo,
+      expiresAtMs: Date.now() + MAGIC_LINK_TTL_MS,
+      used: false,
+    })
+    latestMagicLinkToken = token
+
+    // Always return 202 without revealing whether an account exists.
+    return new HttpResponse(null, { status: 202 })
+  }),
+
+  http.get(`${API_BASE}/auth/verify`, ({ request }) => {
+    const url = new URL(request.url)
+    const mockLatest = url.searchParams.get('mockLatest') === '1'
+    const token = mockLatest ? latestMagicLinkToken : url.searchParams.get('token')
+    const record = token ? magicLinks.get(token) : undefined
+
+    if (!record || record.used || Date.now() >= record.expiresAtMs) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'not_allowed',
+            message: 'This sign-in link has expired or has already been used.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    record.used = true
+    sessionOverrides = {
+      ...sessionOverrides,
+      signedIn: true,
+      userId: userIdForEmail(record.email),
+      email: record.email,
+      isDemo: false,
+    }
+    browserSessionId = generateClientId('sess')
+    rotateCsrfToken()
+
+    return HttpResponse.json(
+      { returnTo: record.returnTo },
+      { status: 200, headers: { 'Cache-Control': 'no-store' } },
+    )
+  }),
+
+  http.post(`${API_BASE}/auth/logout`, ({ request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    sessionOverrides = {
+      ...sessionOverrides,
+      signedIn: false,
+      isDemo: false,
+    }
+    browserSessionId = generateClientId('sess')
+    rotateCsrfToken()
+    return new HttpResponse(null, { status: 204 })
+  }),
+
+  http.post(`${API_BASE}/auth/demo-code`, async ({ request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    if (sessionOverrides.callsDisabled) {
+      return HttpResponse.json(
+        { error: { code: 'calls_disabled', message: 'Demo calls are currently switched off.' } },
+        { status: 503 },
+      )
+    }
+
+    if (demoCodeFailedAttempts >= DEMO_CODE_MAX_ATTEMPTS) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'rate_limited',
+            message: 'Too many demo code attempts. Please try again later.',
+            retryAfterSeconds: 60,
+          },
+        },
+        { status: 429, headers: { 'Retry-After': '60' } },
+      )
+    }
+
+    const rawBody: unknown = await request.json().catch(() => null)
+    const parsed = DemoCodeRequestSchema.safeParse(rawBody)
+    if (!parsed.success) {
+      return HttpResponse.json(
+        { error: { code: 'invalid_request', message: 'Enter the demo access code.' } },
+        { status: 400 },
+      )
+    }
+
+    if (parsed.data.code.trim().toUpperCase() !== expectedDemoCode.trim().toUpperCase()) {
+      demoCodeFailedAttempts += 1
+      return HttpResponse.json(
+        { error: { code: 'not_allowed', message: 'That demo access code is not recognised.' } },
+        { status: 403 },
+      )
+    }
+
+    demoCodeFailedAttempts = 0
+    sessionOverrides = {
+      ...sessionOverrides,
+      signedIn: true,
+      userId: DEMO_MOCK_USER_ID,
+      email: null,
+      isDemo: true,
+    }
+    browserSessionId = generateClientId('demo-sess')
+    rotateCsrfToken()
+    return HttpResponse.json({ ok: true }, { status: 200 })
+  }),
+
+  // ---------- Preferences ----------
+
+  http.get(`${API_BASE}/preferences`, () => {
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const stored = userPreferences.get(sessionOverrides.userId) ?? DEFAULT_PREFERENCES
+    return HttpResponse.json(PreferencesSchema.parse(stored), {
+      headers: { 'Cache-Control': 'no-store' },
+    })
+  }),
+
+  http.put(`${API_BASE}/preferences`, async ({ request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const rawBody: unknown = await request.json().catch(() => null)
+    const parsed = PreferencesSchema.safeParse(rawBody)
+    if (!parsed.success) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Invalid preferences.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    userPreferences.set(sessionOverrides.userId, parsed.data)
+    return HttpResponse.json(parsed.data, {
+      headers: { 'Cache-Control': 'no-store' },
+    })
+  }),
+
+  // ---------- Restaurants ----------
 
   http.post(`${API_BASE}/restaurants/search`, async ({ request }) => {
     const rejected = requireValidSessionAndCsrf(request)
@@ -408,7 +766,7 @@ export const handlers = [
 
   http.get(`${API_BASE}/restaurants/:id`, ({ params }) => {
     const id = String(params.id ?? '')
-    const record = branches.find((b) => b.detail.id === id)
+    const record = findBranchRecord(id)
 
     if (!record) {
       return HttpResponse.json(
@@ -431,7 +789,7 @@ export const handlers = [
           ...record.detail,
           website: {
             status: record.resolvedCheck.status,
-            checkedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+            checkedAt: nowIsoUtc(),
             claims: record.resolvedCheck.claims,
             pdfTexts: record.resolvedCheck.pdfTexts,
           },
@@ -447,7 +805,7 @@ export const handlers = [
     if (rejected) return rejected
 
     const id = String(params.id ?? '')
-    const record = branches.find((b) => b.detail.id === id)
+    const record = findBranchRecord(id)
 
     if (!record) {
       return HttpResponse.json(
@@ -489,12 +847,47 @@ export const handlers = [
     return HttpResponse.json({ status: 'checking' }, { status: 202 })
   }),
 
+  // ---------- Calls ----------
+
+  http.get(`${API_BASE}/calls`, ({ request }) => {
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const owner = currentOwner()
+    if (!owner) {
+      return HttpResponse.json(
+        { error: { code: 'sign_in_required', message: 'Sign in to view calls.' } },
+        { status: 401 },
+      )
+    }
+
+    const url = new URL(request.url)
+    const cursor = url.searchParams.get('cursor')
+    const list = listMockCalls(owner, cursor)
+    if (!list) {
+      return HttpResponse.json(
+        { error: { code: 'invalid_request', message: 'Invalid cursor.' } },
+        { status: 400 },
+      )
+    }
+
+    return HttpResponse.json(list, { headers: { 'Cache-Control': 'no-store' } })
+  }),
+
   http.post(`${API_BASE}/calls`, async ({ request }) => {
     const csrfError = requireValidSessionAndCsrf(request)
     if (csrfError) return csrfError
 
     const authError = requireSignedIn()
     if (authError) return authError
+
+    const owner = currentOwner()
+    if (!owner) {
+      return HttpResponse.json(
+        { error: { code: 'sign_in_required', message: 'Sign in to place calls.' } },
+        { status: 401 },
+      )
+    }
 
     const keyOrError = requireIdempotencyKey(request)
     if (keyOrError instanceof Response) return keyOrError
@@ -513,7 +906,7 @@ export const handlers = [
       )
     }
 
-    const record = branches.find((b) => b.detail.id === parsed.data.branchId)
+    const record = findBranchRecord(parsed.data.branchId)
     if (!record) {
       return HttpResponse.json(
         { error: { code: 'not_found', message: 'Restaurant not found.' } },
@@ -522,7 +915,7 @@ export const handlers = [
     }
 
     // Check idempotency BEFORE quota/recent-check so retries of an already-created call return 201!
-    const existingResponse = getExistingStartCallResponse(keyOrError)
+    const existingResponse = getExistingStartCallResponse(keyOrError, owner.userId)
     if (existingResponse) {
       return HttpResponse.json(existingResponse, { status: 201 })
     }
@@ -578,10 +971,92 @@ export const handlers = [
       )
     }
 
-    const { response, created } = createMockCall(record.detail, parsed.data, keyOrError)
+    const { response, created } = createMockCall(record.detail, parsed.data, keyOrError, owner)
     if (created) {
       sessionOverrides.usedToday += 1
       sessionOverrides.usedThisMonth += 1
+    }
+
+    return HttpResponse.json(response, { status: 201 })
+  }),
+
+  http.post(`${API_BASE}/demo/calls`, async ({ request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const owner = currentOwner()
+    if (!owner || !owner.isDemo) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'not_allowed',
+            message: 'Enter the demo access code before starting a demo call.',
+          },
+        },
+        { status: 403 },
+      )
+    }
+
+    const keyOrError = requireIdempotencyKey(request)
+    if (keyOrError instanceof Response) return keyOrError
+
+    const rawBody: unknown = await request.json().catch(() => null)
+    const parsed = StartDemoCallRequestSchema.safeParse(rawBody)
+    if (!parsed.success) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: parsed.error.issues[0]?.message ?? 'Invalid demo call request.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    const existing = getExistingStartCallResponse(
+      `${owner.sessionId}:${keyOrError}`,
+      owner.userId,
+    )
+    if (existing) {
+      return HttpResponse.json(existing, { status: 201 })
+    }
+
+    if (sessionOverrides.callsDisabled) {
+      return HttpResponse.json(
+        { error: { code: 'calls_disabled', message: 'Demo calls are currently switched off.' } },
+        { status: 503 },
+      )
+    }
+
+    const numberCount = demoCallsPerNumber.get(parsed.data.phoneNumber) ?? 0
+    if (
+      numberCount >= DEMO_PER_NUMBER_DAILY_LIMIT ||
+      demoTotalCallsToday >= DEMO_TOTAL_DAILY_LIMIT
+    ) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'quota_reached',
+            message: 'The daily demo call limit has been reached.',
+          },
+        },
+        { status: 429 },
+      )
+    }
+
+    const { response, created } = createMockDemoCall(
+      demoBranch.detail,
+      parsed.data,
+      keyOrError,
+      owner,
+    )
+    if (created) {
+      demoTotalCallsToday += 1
+      demoCallsPerNumber.set(parsed.data.phoneNumber, numberCount + 1)
     }
 
     return HttpResponse.json(response, { status: 201 })
@@ -591,8 +1066,9 @@ export const handlers = [
     const authError = requireSignedIn()
     if (authError) return authError
 
+    const owner = currentOwner()
     const callId = String(params.id ?? '')
-    const snapshot = getMockCallSnapshot(callId)
+    const snapshot = getMockCallSnapshot(callId, owner ?? undefined)
     if (!snapshot) {
       return HttpResponse.json(
         { error: { code: 'not_found', message: 'Call not found.' } },
@@ -607,6 +1083,7 @@ export const handlers = [
     const authError = requireSignedIn()
     if (authError) return authError
 
+    const owner = currentOwner()
     const callId = String(params.id ?? '')
     const url = new URL(request.url)
     const afterParam = Number.parseInt(url.searchParams.get('after') ?? '0', 10)
@@ -617,7 +1094,7 @@ export const handlers = [
       0,
     )
 
-    if (!getMockCallSnapshot(callId)) {
+    if (!getMockCallSnapshot(callId, owner ?? undefined)) {
       return HttpResponse.json(
         { error: { code: 'not_found', message: 'Call not found.' } },
         { status: 404 },
@@ -630,8 +1107,6 @@ export const handlers = [
 
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        // Send an initial SSE comment and reconnect hint so EventSource fires "open"
-        // immediately and reconnects reliably with Last-Event-ID after a simulated drop.
         controller.enqueue(encoder.encode('retry: 900\n: connected\n\n'))
 
         unsubscribe = subscribeToMockCall(callId, afterSeq, {
@@ -650,8 +1125,6 @@ export const handlers = [
             closed = true
             unsubscribe?.()
             try {
-              // Closing a 200 text/event-stream mid-call triggers W3C EventSource
-              // error + automatic Last-Event-ID reconnect in Chromium and FetchEventSource.
               controller.close()
             } catch {
               // Ignore if controller is already closed.
@@ -715,12 +1188,14 @@ export const handlers = [
       )
     }
 
+    const owner = currentOwner()
     const callId = String(params.id ?? '')
     const result = await addMockFollowUp(
       callId,
       parsed.data.clientMessageId,
       parsed.data.text,
       keyOrError,
+      owner ?? undefined,
     )
     return HttpResponse.json(result.body, { status: result.status })
   }),
@@ -735,10 +1210,311 @@ export const handlers = [
     const keyOrError = requireIdempotencyKey(request)
     if (keyOrError instanceof Response) return keyOrError
 
+    const owner = currentOwner()
     const callId = String(params.id ?? '')
-    const result = requestEndMockCall(callId, keyOrError)
+    const result = requestEndMockCall(callId, keyOrError, owner ?? undefined)
     return HttpResponse.json(result.body, { status: result.status })
   }),
+
+  // ---------- Sharing: Preview, Publish, Withdraw ----------
+
+  http.post(`${API_BASE}/calls/:id/preview`, async ({ params, request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const owner = currentOwner()
+    if (!owner) {
+      return HttpResponse.json(
+        { error: { code: 'sign_in_required', message: 'Sign in to preview a report.' } },
+        { status: 401 },
+      )
+    }
+
+    const rawBody: unknown = await request.json().catch(() => null)
+    const parsed = PreviewRequestSchema.safeParse(rawBody)
+    if (!parsed.success) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Select at least one eligible finding to preview.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    const callId = String(params.id ?? '')
+    const snapshot = getMockCallSnapshot(callId, owner)
+    if (!snapshot) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'Call not found.' } },
+        { status: 404 },
+      )
+    }
+
+    if (snapshot.kind !== 'real') {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'not_allowed',
+            message: 'Demo and simulated calls cannot be shared as public reports.',
+          },
+        },
+        { status: 403 },
+      )
+    }
+
+    if (!isTerminalState(snapshot.state)) {
+      return HttpResponse.json(
+        { error: { code: 'conflict', message: 'Wait until the call has finished before sharing.' } },
+        { status: 409 },
+      )
+    }
+
+    if (snapshot.sharing.status === 'published') {
+      return HttpResponse.json(
+        { error: { code: 'conflict', message: 'A report has already been published for this call.' } },
+        { status: 409 },
+      )
+    }
+
+    if (parsed.data.revision !== snapshot.revision) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'stale_preview',
+            message: 'The call answers have changed. Refresh and preview again.',
+          },
+        },
+        { status: 409 },
+      )
+    }
+
+    const uniqueIds = Array.from(new Set(parsed.data.findingIds))
+    const selectedFindings = uniqueIds.map((fid) => snapshot.findings.find((f) => f.id === fid))
+    if (selectedFindings.some((f) => !f || !f.eligibleForSharing)) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Only eligible staff answers to standard questions can be shared.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    const publicFindings = selectedFindings.map((f) => {
+      if (!f || f.questionId === 'custom' || (f.status !== 'answered' && f.status !== 'unsure')) {
+        throw new Error('Ineligible finding passed filter')
+      }
+      return PublicFindingSchema.parse({
+        topic: f.questionId,
+        status: f.status,
+        value: f.value,
+        text: f.text,
+        caveats: [...f.caveats],
+      })
+    })
+
+    const previewId = generateClientId('prev')
+    const expiresAtMs = Date.now() + previewTtlMs
+    const expiresAt = new Date(expiresAtMs).toISOString().replace(/\.\d{3}Z$/, 'Z')
+    const observedAt = snapshot.endedAt ?? snapshot.startedAt ?? snapshot.createdAt
+
+    const response = PreviewResponseSchema.parse({
+      previewId,
+      expiresAt,
+      revision: snapshot.revision,
+      report: {
+        branchId: snapshot.branch.id,
+        source: 'staff',
+        observedAt,
+        findings: publicFindings,
+      },
+    })
+
+    previews.set(previewId, {
+      previewId,
+      callId: snapshot.id,
+      userId: owner.userId,
+      revision: snapshot.revision,
+      expiresAtMs,
+      response,
+    })
+
+    return HttpResponse.json(response, {
+      status: 200,
+      headers: { 'Cache-Control': 'no-store' },
+    })
+  }),
+
+  http.post(`${API_BASE}/reports`, async ({ request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const owner = currentOwner()
+    if (!owner) {
+      return HttpResponse.json(
+        { error: { code: 'sign_in_required', message: 'Sign in to publish a report.' } },
+        { status: 401 },
+      )
+    }
+
+    const keyOrError = requireIdempotencyKey(request)
+    if (keyOrError instanceof Response) return keyOrError
+
+    const rawBody: unknown = await request.json().catch(() => null)
+    const parsed = PublishRequestSchema.safeParse(rawBody)
+    if (!parsed.success) {
+      return HttpResponse.json(
+        { error: { code: 'invalid_request', message: 'A valid preview ID is required.' } },
+        { status: 400 },
+      )
+    }
+
+    // Check idempotency FIRST so retrying the exact same publish returns the created reportId.
+    const idemKey = `${owner.userId}:${keyOrError}`
+    const existingPublish = publishIdempotency.get(idemKey)
+    if (existingPublish) {
+      return HttpResponse.json(existingPublish, { status: 201 })
+    }
+
+    const preview = previews.get(parsed.data.previewId)
+    if (!preview || preview.userId !== owner.userId) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'Preview not found.' } },
+        { status: 404 },
+      )
+    }
+
+    const snapshot = getMockCallSnapshot(preview.callId, owner)
+    if (!snapshot) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'Call not found.' } },
+        { status: 404 },
+      )
+    }
+
+    if (snapshot.kind !== 'real') {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'not_allowed',
+            message: 'Demo and simulated calls cannot be shared as public reports.',
+          },
+        },
+        { status: 403 },
+      )
+    }
+
+    if (snapshot.sharing.status === 'published') {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'conflict',
+            message: 'A report has already been published for this call.',
+          },
+        },
+        { status: 409 },
+      )
+    }
+
+    if (Date.now() >= preview.expiresAtMs || preview.revision !== snapshot.revision) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'stale_preview',
+            message: 'This preview has expired or the call summary has changed. Create a new preview to review again.',
+          },
+        },
+        { status: 409 },
+      )
+    }
+
+    const branchRecord = findBranchRecord(snapshot.branch.id)
+    if (!branchRecord) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'Restaurant not found.' } },
+        { status: 404 },
+      )
+    }
+
+    const reportId = generateClientId('rep')
+    const publishedAt = nowIsoUtc()
+    const report: PublicReport = PublicReportSchema.parse({
+      id: reportId,
+      branchId: preview.response.report.branchId,
+      source: 'staff',
+      observedAt: preview.response.report.observedAt,
+      publishedAt,
+      findings: preview.response.report.findings,
+    })
+
+    branchRecord.detail = {
+      ...branchRecord.detail,
+      calling: {
+        ...branchRecord.detail.calling,
+        lastPhoneCheckAt: report.observedAt,
+      },
+      reports: [report, ...branchRecord.detail.reports],
+    }
+
+    updateMockCallSharing(snapshot.id, { status: 'published', reportId })
+    publishedReports.set(reportId, {
+      reportId,
+      callId: snapshot.id,
+      branchId: branchRecord.detail.id,
+      ownerUserId: owner.userId,
+      withdrawn: false,
+    })
+
+    const result = PublishResponseSchema.parse({ reportId })
+    publishIdempotency.set(idemKey, result)
+    return HttpResponse.json(result, { status: 201 })
+  }),
+
+  http.delete(`${API_BASE}/reports/:id`, ({ params, request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const owner = currentOwner()
+    const reportId = String(params.id ?? '')
+    const meta = publishedReports.get(reportId)
+
+    if (!owner || !meta || meta.ownerUserId !== owner.userId) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'Published report not found.' } },
+        { status: 404 },
+      )
+    }
+
+    if (!meta.withdrawn) {
+      meta.withdrawn = true
+      const branchRecord = findBranchRecord(meta.branchId)
+      if (branchRecord) {
+        branchRecord.detail = {
+          ...branchRecord.detail,
+          reports: branchRecord.detail.reports.filter((r) => r.id !== reportId),
+        }
+      }
+      updateMockCallSharing(meta.callId, { status: 'withdrawn', reportId })
+    }
+
+    return new HttpResponse(null, { status: 204 })
+  }),
+
+  // ---------- Photos ----------
 
   http.get(`${API_BASE}/photos/:ref`, ({ params }) => {
     const ref = String(params.ref ?? '')

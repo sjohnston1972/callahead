@@ -130,9 +130,9 @@ function makeSummarySnapshot(overrides: Partial<CallSnapshot> = {}): CallSnapsho
 }
 
 describe('Call summary screen (/calls/:id)', () => {
-  it('groups findings under Food allergies, Access and Your questions, shows distinct non-answer statuses, warnings, captions, expiry, and share link', async () => {
+  it('groups findings under Food allergies, Access and Your questions, shows distinct non-answer statuses, warnings, captions, expiry, and share link for real calls', async () => {
     const user = userEvent.setup()
-    seedMockCall(makeSummarySnapshot())
+    seedMockCall(makeSummarySnapshot({ kind: 'real' }))
 
     const { container } = render(
       <App queryClient={createAppQueryClient()} initialEntries={['/calls/call-summary-1']} />,
@@ -142,7 +142,6 @@ describe('Call summary screen (/calls/:id)', () => {
     expect(
       screen.getByRole('heading', { level: 1, name: /Call summary/i }),
     ).toBeInTheDocument()
-    expect(screen.getByText('Simulated call')).toBeInTheDocument()
 
     // Required SPEC section 13 warning word for word
     expect(
@@ -188,7 +187,7 @@ describe('Call summary screen (/calls/:id)', () => {
     expect(screen.getByText(/Casa Lima, boa tarde\./)).toHaveAttribute('lang', 'pt-PT')
     expect(screen.getByText('Uncertain translation')).toBeInTheDocument()
 
-    // Review before sharing button is shown and navigates to W3 placeholder
+    // Review before sharing button is shown for completed real calls with eligible findings
     const shareLink = screen.getByRole('link', { name: /Review before sharing/i })
     expect(shareLink).toHaveAttribute('href', '/calls/call-summary-1/share')
 

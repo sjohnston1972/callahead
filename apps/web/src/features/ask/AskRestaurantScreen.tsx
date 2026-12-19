@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next'
 import { Link, useNavigate, useParams } from 'react-router'
 import {
   ApiError,
+  buildSignInPath,
   getRestaurant,
   getSession,
   queryKeys,
@@ -21,6 +22,7 @@ import {
 } from '../../api'
 import { useCallSessionMemory } from '../../app/CallSessionMemoryContext'
 import { useExploreState } from '../../app/ExploreStateContext'
+import { usePreferences } from '../../app/PreferencesContext'
 import {
   formatLanguageName,
   formatLocalDate,
@@ -28,7 +30,6 @@ import {
   hasSevereAllergyTopic,
   isOlderThan90Days,
   isWithin14Days,
-  topicsByGroup,
 } from '../../lib/format'
 import {
   AlertIcon,
@@ -51,8 +52,7 @@ import {
   resolveIdempotencyKey,
   type IntroduceChoice,
 } from './askReducer'
-
-const CUSTOM_QUESTION_MAX = 300
+import { QuestionSelector } from './QuestionSelector'
 
 class OfflineMutationError extends Error {
   constructor() {
@@ -170,15 +170,21 @@ export function AskRestaurantScreen() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { state: exploreState } = useExploreState()
+  const { preferences: savedPreferences, savedNeeds } = usePreferences()
   const { askPreselect, setAskPreselect, unresolvedStart, setUnresolvedStart } =
     useCallSessionMemory()
 
-  // Read preselected topics from in-memory context only (never from browser history or storage).
-  // useReducer's initializer only uses this value on initial mount.
+  // Read preselected topics from in-memory context (Ask again / sign-in return),
+  // then Explore filters, then saved preference needs (never persisted to storage/URL).
   const initialTopics: Topic[] =
     askPreselect && askPreselect.branchId === id && askPreselect.topics.length > 0
       ? askPreselect.topics
-      : exploreState.topics
+      : exploreState.topics.length > 0
+        ? exploreState.topics
+        : [...savedNeeds]
+
+  const hadInitialTopicsRef = useRef(initialTopics.length > 0)
+  const seededSavedNeedsRef = useRef(false)
 
   // Clear consumed in-memory preselect after initialisation so revisiting later starts fresh.
   useEffect(() => {
@@ -188,6 +194,15 @@ export function AskRestaurantScreen() {
   }, [askPreselect, id, setAskPreselect])
 
   const [draft, dispatch] = useReducer(askDraftReducer, initialTopics, createInitialAskState)
+
+  // If saved preferences arrive asynchronously after mount and nothing was preselected yet,
+  // offer saved needs as a starting selection once (changes stay temporary).
+  useEffect(() => {
+    if (seededSavedNeedsRef.current || hadInitialTopicsRef.current) return
+    if (savedNeeds.length === 0) return
+    seededSavedNeedsRef.current = true
+    dispatch({ type: 'add_topics', topics: savedNeeds })
+  }, [savedNeeds])
   const [validationError, setValidationError] = useState<string | null>(null)
   const [validationFocusCount, setValidationFocusCount] = useState(0)
   const [submitError, setSubmitError] = useState<{
@@ -226,30 +241,37 @@ export function AskRestaurantScreen() {
     }
   }, [session?.activeCallId, unresolvedStart, setUnresolvedStart])
 
-  // Initialise spoken (branch default) and reading (interface language) once data loads.
+  // Initialise spoken (saved preference or branch default) and reading (saved preference or UI language).
   useEffect(() => {
     if (!session || !branch || draft.languagesInitialised) return
     const supportedSpoken = session.languages.spoken
     const supportedReading = session.languages.reading
 
+    const prefSpoken = savedPreferences?.spokenLang ?? null
     const defaultSpoken: Language =
-      branch.defaultSpokenLang && supportedSpoken.includes(branch.defaultSpokenLang)
-        ? branch.defaultSpokenLang
-        : (supportedSpoken[0] ?? 'pt-PT')
+      prefSpoken && supportedSpoken.includes(prefSpoken)
+        ? prefSpoken
+        : branch.defaultSpokenLang && supportedSpoken.includes(branch.defaultSpokenLang)
+          ? branch.defaultSpokenLang
+          : (supportedSpoken[0] ?? 'pt-PT')
 
+    const prefReading = savedPreferences?.readingLang ?? null
     const uiLang = i18n.language as Language
-    const defaultReading: Language = supportedReading.includes(uiLang)
-      ? uiLang
-      : supportedReading.includes('en-GB')
-        ? 'en-GB'
-        : (supportedReading[0] ?? 'en-GB')
+    const defaultReading: Language =
+      prefReading && supportedReading.includes(prefReading)
+        ? prefReading
+        : supportedReading.includes(uiLang)
+          ? uiLang
+          : supportedReading.includes('en-GB')
+            ? 'en-GB'
+            : (supportedReading[0] ?? 'en-GB')
 
     dispatch({
       type: 'init_languages',
       spokenLang: defaultSpoken,
       readingLang: defaultReading,
     })
-  }, [branch, draft.languagesInitialised, i18n.language, session])
+  }, [branch, draft.languagesInitialised, i18n.language, savedPreferences, session])
 
   // Move focus cleanly to the review heading when advancing to step 2.
   useEffect(() => {
@@ -453,7 +475,6 @@ export function AskRestaurantScreen() {
     hasUnresolvedStart && unresolvedStart.branchId === branch.id
   const canCall = blockingReasons.length === 0 && !hasUnresolvedStart
   const unansweredSuggestions = getStillUnansweredTopics(branch, exploreState.topics)
-  const groupedTopics = topicsByGroup()
   const severeAllergySelected = hasSevereAllergyTopic(draft.selectedTopics)
   const trimmedCustom = draft.customQuestion.trim()
   const hasAnyQuestion = draft.selectedTopics.length > 0 || trimmedCustom.length > 0
@@ -593,9 +614,23 @@ export function AskRestaurantScreen() {
                   </LinkButton>
                 ) : null}
                 {blockingReasons.some((r) => r.requiresSignIn) ? (
-                  <LinkButton to="/sign-in" variant="primary">
-                    {t('common.signIn')}
-                  </LinkButton>
+                  <div className="w-full space-y-2">
+                    <p className="m-0 text-sm font-medium">{t('ask.signInLeaveNotice')}</p>
+                    <LinkButton
+                      to={buildSignInPath(`/restaurants/${branch.id}/ask`)}
+                      onClick={() => {
+                        if (draft.selectedTopics.length > 0) {
+                          setAskPreselect({
+                            branchId: branch.id,
+                            topics: draft.selectedTopics,
+                          })
+                        }
+                      }}
+                      variant="primary"
+                    >
+                      {t('common.signIn')}
+                    </LinkButton>
+                  </div>
                 ) : null}
               </div>
             </div>
@@ -786,9 +821,23 @@ export function AskRestaurantScreen() {
             message={submitError.message}
             action={
               submitError.requiresSignIn ? (
-                <LinkButton to="/sign-in" variant="primary">
-                  {t('common.signIn')}
-                </LinkButton>
+                <div className="space-y-2">
+                  <p className="m-0 text-sm font-medium text-ink">{t('ask.signInLeaveNotice')}</p>
+                  <LinkButton
+                    to={buildSignInPath(`/restaurants/${branch.id}/ask`)}
+                    onClick={() => {
+                      if (draft.selectedTopics.length > 0) {
+                        setAskPreselect({
+                          branchId: branch.id,
+                          topics: draft.selectedTopics,
+                        })
+                      }
+                    }}
+                    variant="primary"
+                  >
+                    {t('common.signIn')}
+                  </LinkButton>
+                </div>
               ) : undefined
             }
           />
@@ -930,92 +979,40 @@ export function AskRestaurantScreen() {
             </section>
           ) : null}
 
-          {/* All topics from TOPICS grouped in native fieldsets */}
-          <section aria-labelledby="questions-heading" className="space-y-4">
-            <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
-              <h2 id="questions-heading" className="m-0">
-                {t('ask.questionsHeading')}
-              </h2>
-            </div>
-            <p className="m-0 text-sm text-ink-secondary">{t('ask.questionsHelper')}</p>
-
-            {severeAllergySelected ? (
-              <aside
-                aria-label={t('warnings.importantNotice')}
-                className="ca-card flex items-start gap-3 rounded-2xl border border-unknown-text/35 bg-unknown px-4 py-3 text-unknown-text"
-              >
-                <InfoIcon size={20} className="mt-0.5 shrink-0" />
-                <p className="m-0 text-sm font-semibold">{t('warnings.emergencyMedication')}</p>
-              </aside>
-            ) : null}
-
-            <div className="space-y-5">
-              {groupedTopics.map(({ group, topics }) => (
-                <fieldset
-                  key={group}
-                  className="ca-card m-0 space-y-2.5 rounded-2xl border border-border-subtle bg-surface p-4"
+          {/* Temporary changes notice when user has saved preferences */}
+          {savedNeeds.length > 0 ? (
+            <div className="ca-card flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-surface px-4 py-3 text-sm">
+              <p className="m-0 text-ink-secondary">{t('ask.savedNeedsTemporaryNote')}</p>
+              {!savedNeeds.every((topic) => draft.selectedTopics.includes(topic)) ? (
+                <Button
+                  variant="secondary"
+                  disabled={!canCall}
+                  onClick={() => {
+                    setValidationError(null)
+                    dispatch({ type: 'add_topics', topics: savedNeeds })
+                  }}
                 >
-                  <legend className="px-1 text-base font-bold text-ink">
-                    {t(`topicGroups.${group}`)}
-                  </legend>
-                  <div className="space-y-2">
-                    {topics.map((topic) => (
-                      <CheckboxRow
-                        key={topic}
-                        id={`ask-topic-${topic}`}
-                        label={TOPICS[topic].label}
-                        description={TOPICS[topic].question}
-                        checked={draft.selectedTopics.includes(topic)}
-                        disabled={!canCall}
-                        onChange={() => {
-                          setValidationError(null)
-                          dispatch({ type: 'toggle_topic', topic })
-                        }}
-                      />
-                    ))}
-                  </div>
-                </fieldset>
-              ))}
+                  {t('ask.addSavedNeedsButton')}
+                </Button>
+              ) : null}
             </div>
-          </section>
+          ) : null}
 
-          {/* Optional custom question (up to 300 chars) */}
-          <section
-            aria-labelledby="custom-question-heading"
-            className="ca-card space-y-2 rounded-2xl border border-border-subtle bg-surface p-4"
-          >
-            <h2 id="custom-question-heading" className="m-0 text-lg font-bold text-ink">
-              {t('ask.customQuestionHeading')}
-            </h2>
-            <label htmlFor="custom-question-input" className="block text-sm font-semibold text-ink">
-              {t('ask.customQuestionLabel')}
-            </label>
-            <textarea
-              id="custom-question-input"
-              rows={3}
-              maxLength={CUSTOM_QUESTION_MAX}
-              disabled={!canCall}
-              value={draft.customQuestion}
-              placeholder={t('ask.customQuestionPlaceholder')}
-              aria-describedby="custom-question-hint custom-question-count"
-              onChange={(e) => {
-                setValidationError(null)
-                dispatch({ type: 'set_custom_question', value: e.target.value })
-              }}
-              className="w-full rounded-xl border border-border-control bg-canvas px-3.5 py-2.5 text-base text-ink placeholder:text-ink-secondary disabled:opacity-60"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
-              <span id="custom-question-hint">
-                {t('ask.customQuestionHint', { max: CUSTOM_QUESTION_MAX })}
-              </span>
-              <span id="custom-question-count" className="font-semibold">
-                {t('ask.characterCount', {
-                  count: draft.customQuestion.length,
-                  max: CUSTOM_QUESTION_MAX,
-                })}
-              </span>
-            </div>
-          </section>
+          {/* All topics from TOPICS grouped in native fieldsets + optional custom question */}
+          <QuestionSelector
+            idPrefix="ask"
+            selectedTopics={draft.selectedTopics}
+            customQuestion={draft.customQuestion}
+            disabled={!canCall}
+            onToggleTopic={(topic) => {
+              setValidationError(null)
+              dispatch({ type: 'toggle_topic', topic })
+            }}
+            onCustomQuestionChange={(value) => {
+              setValidationError(null)
+              dispatch({ type: 'set_custom_question', value })
+            }}
+          />
 
           {/* How should we introduce you? */}
           <fieldset className="ca-card m-0 space-y-2.5 rounded-2xl border border-border-subtle bg-surface p-4">

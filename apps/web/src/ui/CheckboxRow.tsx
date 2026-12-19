@@ -50,11 +50,11 @@ export function CheckboxRow({
           checked={checked}
           disabled={disabled}
           onChange={(e) => onChange(e.target.checked)}
-          className="peer sr-only"
+          className="peer absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
         />
         <span
           aria-hidden="true"
-          className={`ca-checkbox-box flex h-6 w-6 items-center justify-center rounded-md border-2 peer-focus-visible:outline-3 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-action ${
+          className={`ca-checkbox-box pointer-events-none flex h-6 w-6 items-center justify-center rounded-md border-2 peer-focus-visible:outline-3 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-action ${
             checked
               ? 'ca-checkbox-box-checked border-action bg-action text-action-text'
               : 'border-border-control bg-surface'
