@@ -110,16 +110,46 @@ async function tabToLocator(
   await expect(target).toBeFocused()
 }
 
+async function expectNoPrivateDataInBrowserSurfaces(
+  page: Page,
+  consoleMessages: string[],
+  visitedUrls: string[],
+  forbiddenTerms: string[],
+) {
+  const joinedConsole = consoleMessages.join('\n').toLowerCase()
+  const joinedUrls = [...visitedUrls, page.url()].join('\n').toLowerCase()
+  const browserSurfaces = await page.evaluate(() => ({
+    localStorage: JSON.stringify(window.localStorage),
+    sessionStorage: JSON.stringify(window.sessionStorage),
+    historyState: JSON.stringify(window.history.state ?? null),
+  }))
+
+  for (const term of forbiddenTerms) {
+    const lower = term.toLowerCase()
+    expect(joinedConsole, `console leaked "${term}"`).not.toContain(lower)
+    expect(joinedUrls, `URL history leaked "${term}"`).not.toContain(lower)
+    expect(browserSurfaces.localStorage.toLowerCase(), `localStorage leaked "${term}"`).not.toContain(lower)
+    expect(browserSurfaces.sessionStorage.toLowerCase(), `sessionStorage leaked "${term}"`).not.toContain(lower)
+    expect(browserSurfaces.historyState.toLowerCase(), `history.state leaked "${term}"`).not.toContain(lower)
+  }
+}
+
 test.describe('W2 core user journeys', () => {
-  test('full Casa Lima journey from Explore to Call summary with a typed follow-up question and privacy checks', async ({
+  test('full Casa Lima journey from Explore to Call summary with caveats, typed follow-up, Ask again, and full privacy checks across all storage surfaces', async ({
     page,
   }) => {
     await enableFastMockCalls(page)
     await page.setViewportSize({ width: 390, height: 844 })
 
     const consoleMessages: string[] = []
+    const visitedUrls: string[] = []
     page.on('console', (msg) => {
       consoleMessages.push(msg.text())
+    })
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame()) {
+        visitedUrls.push(frame.url())
+      }
     })
 
     // 1. Explore -> choose Peanuts topic -> open Casa Lima
@@ -178,8 +208,14 @@ test.describe('W2 core user journeys', () => {
     await followUpInput.fill('Do you use a separate fryer?')
     await page.getByRole('button', { name: 'Send' }).click()
 
+    // Finding 1: Live screen shows caveats next to answers and notes answers are not checked until call ends
+    await expect(
+      page.getByText('Confirm daily specials with kitchen staff before ordering.'),
+    ).toBeVisible({ timeout: 8000 })
+    await expect(page.getByText(/not checked until the call ends/i)).toBeVisible()
+
     // Follow-up becomes spoken on the call
-    await expect(page.getByText('Spoken to staff')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByText('Spoken to staff')).toBeVisible({ timeout: 8000 })
 
     // Verify dual-language captions and uncertain translation label
     const captionsRegion = page.getByTestId('captions-scroll-region')
@@ -191,7 +227,7 @@ test.describe('W2 core user journeys', () => {
 
     // Wait for call to complete and navigate to Call summary
     const viewSummaryLink = page.getByRole('link', { name: 'View call summary' })
-    await expect(viewSummaryLink).toBeVisible({ timeout: 12000 })
+    await expect(viewSummaryLink).toBeVisible({ timeout: 15000 })
     await viewSummaryLink.click()
 
     // 4. Call summary verification
@@ -200,6 +236,9 @@ test.describe('W2 core user journeys', () => {
     await expect(page.getByRole('heading', { level: 2, name: 'Access' })).toBeVisible()
     await expect(page.getByRole('heading', { level: 2, name: 'Your questions' })).toBeVisible()
     await expect(page.getByText('Staff unsure')).toBeVisible()
+    await expect(
+      page.getByText(/You asked: "Do you use a separate fryer\?"/i),
+    ).toBeVisible()
     await expect(page.getByText(/Captions will be deleted on/i)).toBeVisible()
     await expect(
       page.getByText(
@@ -211,28 +250,36 @@ test.describe('W2 core user journeys', () => {
     const summaryTextContent = await page.locator('main').innerText()
     expect(summaryTextContent.toLowerCase()).not.toMatch(/\bsafe\b/)
 
-    // Review before sharing goes to W3 placeholder
+    // Click "Ask again" to verify unresolved topic preselection stays strictly in memory (Finding 11)
+    await page.getByRole('link', { name: 'Ask again' }).click()
+    await expect(
+      page.getByRole('heading', { level: 1, name: /Ask the restaurant/i }),
+    ).toBeVisible()
+    await expect(page.locator('#ask-topic-cross_contact')).toBeChecked()
+
+    // Privacy check across localStorage, sessionStorage, history.state, console, and EVERY visited URL!
+    await expectNoPrivateDataInBrowserSurfaces(page, consoleMessages, visitedUrls, [
+      'separate fryer',
+      'boa tarde',
+      'peanuts',
+      'cross_contact',
+    ])
+
+    // Go back to Call summary and verify Review before sharing goes to W3 placeholder
+    await page.goBack()
+    await expect(page.getByRole('heading', { level: 1, name: /Call summary/i })).toBeVisible()
     const shareLink = page.getByRole('link', { name: /Review before sharing/i })
     await expect(shareLink).toBeVisible()
     await shareLink.click()
     await expect(page.getByRole('heading', { level: 1, name: 'Share report' })).toBeVisible()
     await expect(page.getByText('Not built yet.')).toBeVisible()
 
-    // Privacy checks: no needs, questions, follow-ups or captions in console, localStorage, or URL
-    const joinedConsole = consoleMessages.join('\n').toLowerCase()
-    expect(joinedConsole).not.toContain('separate fryer')
-    expect(joinedConsole).not.toContain('boa tarde')
-    expect(joinedConsole).not.toContain('peanuts')
-
-    const storageDump = await page.evaluate(() => JSON.stringify(window.localStorage)).then((s) =>
-      s.toLowerCase(),
-    )
-    expect(storageDump).not.toContain('separate fryer')
-    expect(storageDump).not.toContain('boa tarde')
-    expect(storageDump).not.toContain('peanuts')
-
-    expect(page.url().toLowerCase()).not.toContain('fryer')
-    expect(page.url().toLowerCase()).not.toContain('peanuts')
+    await expectNoPrivateDataInBrowserSurfaces(page, consoleMessages, visitedUrls, [
+      'separate fryer',
+      'boa tarde',
+      'peanuts',
+      'cross_contact',
+    ])
   })
 
   test('completes the Casa Lima journey by keyboard only', async ({ page }) => {
@@ -283,15 +330,13 @@ test.describe('W2 core user journeys', () => {
     const sendBtn = page.getByRole('button', { name: 'Send' })
     await tabToLocator(page, sendBtn, 10)
     await page.keyboard.press('Enter')
-    await expect(page.getByText('Spoken to staff')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByText('Spoken to staff')).toBeVisible({ timeout: 8000 })
 
     // Wait for completion, Tab to View call summary and press Enter
     const summaryLink = page.getByRole('link', { name: 'View call summary' })
-    await expect(summaryLink).toBeVisible({ timeout: 12000 })
-    // Move focus back to top via Shift+Tab or Tab directly from active element
+    await expect(summaryLink).toBeVisible({ timeout: 15000 })
     await page.keyboard.press('Home')
     await summaryLink.scrollIntoViewIfNeeded()
-    // Tab from the main landmark or loop until focused
     const focusedViaShiftTab = async () => {
       for (let i = 0; i < 40; i++) {
         if (await summaryLink.evaluate((el) => el === document.activeElement)) return true
@@ -308,11 +353,21 @@ test.describe('W2 core user journeys', () => {
     await expect(summaryHeading).toBeFocused()
   })
 
-  test('handles a dropped and resumed stream on Tasca Mouraria with nothing lost or repeated', async ({
+  test('handles a dropped and resumed stream on Tasca Mouraria: shows disconnect warning and restores captions before completion', async ({
     page,
   }) => {
     await enableFastMockCalls(page)
     await page.setViewportSize({ width: 390, height: 844 })
+
+    const sseResumedAfterValues: number[] = []
+    page.on('response', (res) => {
+      if (res.url().includes('/api/v1/calls/') && res.url().includes('/events')) {
+        const header = res.headers()['x-resumed-after']
+        if (header !== undefined) {
+          sseResumedAfterValues.push(Number.parseInt(header, 10))
+        }
+      }
+    })
 
     await page.goto('/restaurants/branch-mouraria/ask')
     await expect(
@@ -325,19 +380,30 @@ test.describe('W2 core user journeys', () => {
 
     await expect(page.getByRole('heading', { level: 1, name: /Live call/i })).toBeVisible()
 
-    // Wait for the call to survive the simulated SSE drop, resume, and complete
-    await expect(page.getByRole('link', { name: 'View call summary' })).toBeVisible({
-      timeout: 15000,
-    })
+    // Assert disconnect warning appears BEFORE completion
+    await expect(page.getByText('Reconnecting...', { exact: true })).toBeVisible({ timeout: 8000 })
+    await expect(page.getByRole('link', { name: 'View call summary' })).not.toBeVisible()
 
-    // All 4 persisted captions from before AND after the drop must be present with zero duplicates
+    // Assert restored post-drop caption appears BEFORE completion (proving stream resumed, not just final snapshot)
     const captionsRegion = page.getByTestId('captions-scroll-region')
-    await expect(captionsRegion.getByText('Tasca Mouraria, good afternoon.')).toBeVisible()
     await expect(
       captionsRegion.getByText(
         'Yes, the entrance is completely level from the street to the tables.',
       ),
-    ).toBeVisible()
+    ).toBeVisible({ timeout: 8000 })
+    await expect(page.getByRole('link', { name: 'View call summary' })).not.toBeVisible()
+
+    // Wait for completion
+    await expect(page.getByRole('link', { name: 'View call summary' })).toBeVisible({
+      timeout: 15000,
+    })
+
+    // Confirm browser EventSource actually reconnected and the server resumed from cursor > 0
+    expect(sseResumedAfterValues.length).toBeGreaterThanOrEqual(2)
+    expect(sseResumedAfterValues.some((seq) => Number.isFinite(seq) && seq > 0)).toBe(true)
+
+    // All 4 persisted captions present with zero duplicates
+    await expect(captionsRegion.getByText('Tasca Mouraria, good afternoon.')).toBeVisible()
     await expect(
       captionsRegion.getByText('Unfortunately the toilet has a narrow doorway.'),
     ).toBeVisible()
@@ -356,6 +422,408 @@ test.describe('W2 core user journeys', () => {
       accessRegion.getByText(/Step-free entrance directly from Rua da Mouraria/i),
     ).toBeVisible()
     await expect(accessRegion.getByText(/No wheelchair-accessible toilet on site/i)).toBeVisible()
+  })
+})
+
+test.describe('W2 safety regressions with out-of-page server fixtures (surviving reload & delayed/failing responses)', () => {
+  // Block MSW Service Worker and disable MSW boot so Playwright page.route acts as a real out-of-page backend that survives page.reload().
+  test.use({ serviceWorkers: 'block' })
+
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      ;(globalThis as { __CALLAHEAD_DISABLE_MSW__?: boolean }).__CALLAHEAD_DISABLE_MSW__ = true
+    })
+  })
+
+  const CASA_LIMA_BRANCH = {
+    id: 'branch-casa-lima',
+    name: 'Casa Lima',
+    address: 'Rua de São Miguel 18, 1100-544 Lisboa',
+    neighbourhood: 'Alfama',
+    cuisine: 'Portuguese',
+    photo: null,
+    websiteUrl: 'https://casalima.example.com',
+    timeZone: 'Europe/Lisbon',
+    defaultSpokenLang: 'pt-PT',
+    isDemo: false,
+    calling: { available: true, lastPhoneCheckAt: null },
+    website: { status: 'no_guide_found', checkedAt: null, claims: [], pdfTexts: [] },
+    googleListing: null,
+    reports: [],
+    corrections: [],
+  }
+
+  test('double-tapping Start call against a delayed response sends only one request and creates one call', async ({
+    page,
+  }) => {
+    let startRequests = 0
+    let createdCallId: string | null = null
+
+    await page.route('**/api/v1/session', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          user: { id: 'u-1', email: 'diner@example.com', isDemo: false },
+          csrfToken: 'csrf-e2e-double-tap',
+          activeCallId: createdCallId,
+          languages: { spoken: ['pt-PT', 'en-GB'], reading: ['en-GB', 'pt-PT'] },
+          calling: {
+            allowed: true,
+            quota: { usedToday: 0, dailyLimit: 3, usedThisMonth: 0, monthlyLimit: 10 },
+          },
+        }),
+      })
+    })
+
+    await page.route('**/api/v1/restaurants/branch-casa-lima', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(CASA_LIMA_BRANCH),
+      })
+    })
+
+    await page.route('**/api/v1/calls', async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.continue()
+        return
+      }
+      startRequests += 1
+      await new Promise((r) => setTimeout(r, 300))
+      createdCallId = 'call-single-start-1'
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({ callId: createdCallId, state: 'connected' }),
+      })
+    })
+
+    await page.route('**/api/v1/calls/call-single-start-1', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'call-single-start-1',
+          kind: 'simulated',
+          branch: {
+            id: CASA_LIMA_BRANCH.id,
+            name: CASA_LIMA_BRANCH.name,
+            address: CASA_LIMA_BRANCH.address,
+            timeZone: CASA_LIMA_BRANCH.timeZone,
+          },
+          state: 'connected',
+          createdAt: '2026-12-19T14:00:00Z',
+          startedAt: '2026-12-19T14:00:05Z',
+          sharing: { status: 'private' },
+          spokenLang: 'pt-PT',
+          readingLang: 'en-GB',
+          questionIds: ['peanuts'],
+          lastSeq: 1,
+          revision: 0,
+          captions: [],
+          findings: [],
+          followUps: [],
+        }),
+      })
+    })
+
+    await page.route('**/api/v1/calls/call-single-start-1/events*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        body: ': connected\n\n',
+      })
+    })
+
+    await page.goto('/restaurants/branch-casa-lima/ask')
+    await expect(
+      page.getByRole('heading', { level: 1, name: /Ask the restaurant/i }),
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Select all suggested' }).click()
+    await page.getByRole('button', { name: 'Review call details' }).click()
+
+    const startBtn = page.getByRole('button', { name: 'Start call' })
+    await startBtn.dblclick()
+
+    await expect(page.getByRole('heading', { level: 1, name: /Live call/i })).toBeVisible()
+    expect(startRequests).toBe(1)
+  })
+
+  test('most important regression: favourable provisional answer downgraded during summarising + failed terminal snapshot leaves ZERO favourable answers on the page', async ({
+    page,
+  }) => {
+    let phase: 'active' | 'terminal_fail' | 'terminal_ok' = 'active'
+
+    const activeSnapshot = {
+      id: 'call-downgrade-e2e',
+      kind: 'simulated',
+      branch: {
+        id: CASA_LIMA_BRANCH.id,
+        name: CASA_LIMA_BRANCH.name,
+        address: CASA_LIMA_BRANCH.address,
+        timeZone: CASA_LIMA_BRANCH.timeZone,
+      },
+      state: 'connected',
+      createdAt: '2026-12-19T14:00:00Z',
+      startedAt: '2026-12-19T14:00:05Z',
+      sharing: { status: 'private' },
+      spokenLang: 'pt-PT',
+      readingLang: 'en-GB',
+      questionIds: ['cross_contact'],
+      lastSeq: 2,
+      revision: 1,
+      captions: [],
+      findings: [
+        {
+          id: 'f-cross-1',
+          questionId: 'cross_contact',
+          topic: 'cross_contact',
+          status: 'answered',
+          value: 'yes',
+          text: 'Provisional favourable answer: utensils are kept separate from peanuts.',
+          caveats: ['Kitchen check still pending.'],
+          source: 'staff',
+          observedAt: '2026-12-19T14:00:20Z',
+          eligibleForSharing: true,
+        },
+      ],
+      followUps: [],
+    }
+
+    const terminalSnapshot = {
+      ...activeSnapshot,
+      state: 'complete',
+      endedAt: '2026-12-19T14:01:00Z',
+      lastSeq: 6,
+      revision: 2,
+      findings: [
+        {
+          id: 'f-cross-1',
+          questionId: 'cross_contact',
+          topic: 'cross_contact',
+          status: 'unsure',
+          value: 'unknown',
+          text: 'Staff were unsure whether utensils and frying oil are kept separate.',
+          caveats: ['Speak to the chef before ordering.'],
+          source: 'staff',
+          observedAt: '2026-12-19T14:00:55Z',
+          eligibleForSharing: true,
+        },
+      ],
+    }
+
+    await page.route('**/api/v1/session', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          user: { id: 'u-1', email: 'diner@example.com', isDemo: false },
+          csrfToken: 'csrf-e2e-downgrade',
+          activeCallId: null,
+          languages: { spoken: ['pt-PT', 'en-GB'], reading: ['en-GB', 'pt-PT'] },
+          calling: {
+            allowed: true,
+            quota: { usedToday: 1, dailyLimit: 3, usedThisMonth: 1, monthlyLimit: 10 },
+          },
+        }),
+      })
+    })
+
+    await page.route('**/api/v1/calls/call-downgrade-e2e', async (route) => {
+      if (phase === 'active') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(activeSnapshot),
+        })
+        return
+      }
+      if (phase === 'terminal_fail') {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: { code: 'internal', message: 'Final snapshot unavailable' },
+          }),
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(terminalSnapshot),
+      })
+    })
+
+    await page.route('**/api/v1/calls/call-downgrade-e2e/events*', async (route) => {
+      // Once the live stream emits summarising -> complete, fail the subsequent terminal snapshot reload!
+      phase = 'terminal_fail'
+      const events = [
+        {
+          callId: 'call-downgrade-e2e',
+          seq: 4,
+          at: '2026-12-19T14:00:45Z',
+          type: 'state',
+          state: 'summarising',
+        },
+        {
+          callId: 'call-downgrade-e2e',
+          seq: 6,
+          at: '2026-12-19T14:01:00Z',
+          type: 'state',
+          state: 'complete',
+        },
+      ]
+      const sseBody = events.map((e) => `id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`).join('')
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        body: sseBody,
+      })
+    })
+
+    await page.goto('/calls/call-downgrade-e2e/live')
+
+    // Terminal event arrives and final snapshot reload fails -> NO favourable provisional answer may be on the page!
+    await expect(
+      page.getByRole('heading', { name: 'Could not load the final checked answers' }),
+    ).toBeVisible({ timeout: 8000 })
+    await expect(
+      page.getByText(/Provisional favourable answer/i),
+    ).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
+
+    // Server recovers -> Try again loads authoritative downgraded finding
+    phase = 'terminal_ok'
+    await page.getByRole('button', { name: 'Try again' }).click()
+
+    await expect(
+      page.getByText('Staff were unsure whether utensils and frying oil are kept separate.'),
+    ).toBeVisible()
+    await expect(page.getByText('Staff unsure')).toBeVisible()
+    await expect(page.getByText(/Provisional favourable answer/i)).toHaveCount(0)
+  })
+
+  test('survives an actual browser reload without storing private call content in browser storage', async ({
+    page,
+  }) => {
+    let failSnapshot = false
+    let endCallCount = 0
+
+    await page.route('**/api/v1/session', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          user: { id: 'u-1', email: 'diner@example.com', isDemo: false },
+          csrfToken: 'csrf-e2e-reload',
+          activeCallId: 'call-reload-live-1',
+          languages: { spoken: ['pt-PT', 'en-GB'], reading: ['en-GB', 'pt-PT'] },
+          calling: {
+            allowed: true,
+            quota: { usedToday: 1, dailyLimit: 3, usedThisMonth: 1, monthlyLimit: 10 },
+          },
+        }),
+      })
+    })
+
+    await page.route('**/api/v1/restaurants/branch-casa-lima', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(CASA_LIMA_BRANCH),
+      })
+    })
+
+    await page.route('**/api/v1/calls/call-reload-live-1', async (route) => {
+      if (failSnapshot) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'internal', message: 'Temporary error' } }),
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'call-reload-live-1',
+          kind: 'simulated',
+          branch: {
+            id: CASA_LIMA_BRANCH.id,
+            name: CASA_LIMA_BRANCH.name,
+            address: CASA_LIMA_BRANCH.address,
+            timeZone: CASA_LIMA_BRANCH.timeZone,
+          },
+          state: 'connected',
+          createdAt: '2026-12-19T14:00:00Z',
+          startedAt: '2026-12-19T14:00:05Z',
+          sharing: { status: 'private' },
+          spokenLang: 'pt-PT',
+          readingLang: 'en-GB',
+          questionIds: ['peanuts'],
+          lastSeq: 1,
+          revision: 0,
+          captions: [
+            {
+              utteranceId: 'u-reload-1',
+              final: true,
+              speaker: 'staff',
+              original: 'Casa Lima, boa tarde.',
+              originalLang: 'pt-PT',
+              translated: 'Casa Lima, good afternoon.',
+              translationStatus: 'ok',
+            },
+          ],
+          findings: [],
+          followUps: [],
+        }),
+      })
+    })
+
+    await page.route('**/api/v1/calls/call-reload-live-1/events*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        body: ': connected\n\n',
+      })
+    })
+
+    await page.route('**/api/v1/calls/call-reload-live-1/end', async (route) => {
+      endCallCount += 1
+      await route.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        body: JSON.stringify({ state: 'ending' }),
+      })
+    })
+
+    // 1. Open active call, then reload while snapshot fails -> recovery screen still offers End call (Finding 12)!
+    await page.goto('/calls/call-reload-live-1/live')
+    await expect(
+      page.getByTestId('captions-scroll-region').getByText('Casa Lima, good afternoon.'),
+    ).toBeVisible()
+
+    failSnapshot = true
+    await page.reload()
+
+    await expect(page.getByText('Connection lost. The call may still be active.')).toBeVisible()
+    await page.getByRole('button', { name: 'End call' }).click()
+    await page.getByRole('button', { name: 'End call now' }).click()
+    expect(endCallCount).toBe(1)
+
+    // 2. Navigate to Ask after reload -> session.activeCallId blocks a second call and offers Open live call (Finding 4)!
+    await page.goto('/restaurants/branch-casa-lima/ask')
+    await expect(page.getByRole('link', { name: 'Open live call' })).toHaveAttribute(
+      'href',
+      '/calls/call-reload-live-1/live',
+    )
+    await expect(page.getByRole('button', { name: 'Review call details' })).toBeDisabled()
+
+    // Confirm ZERO private call data in localStorage, sessionStorage, or history.state
+    await expectNoPrivateDataInBrowserSurfaces(page, [], [], ['boa tarde', 'peanuts'])
   })
 })
 
@@ -392,11 +860,14 @@ test.describe('W2 accessibility, layout, screenshots, and 200% text across viewp
 
       await page.getByRole('button', { name: 'Start call' }).click()
       await expect(page.getByRole('heading', { level: 1, name: /Live call/i })).toBeVisible()
-      // Capture Live call screenshot while Connected with active captions and End call button
+      // Wait for active captions AND a provisional finding with caveat so the screenshot shows them clearly
       const captionsRegion = page.getByTestId('captions-scroll-region')
       await expect(captionsRegion.getByText('Casa Lima, good afternoon.')).toBeVisible({
         timeout: 8000,
       })
+      await expect(
+        page.getByText('Confirm daily specials with kitchen staff before ordering.'),
+      ).toBeVisible({ timeout: 8000 })
       if (vp.width === 390 || vp.width === 1440) {
         await page.evaluate(() => window.scrollTo(0, 0))
         await maybeCaptureScreenshot(page, `live-${vp.width}.png`)
@@ -410,7 +881,7 @@ test.describe('W2 accessibility, layout, screenshots, and 200% text across viewp
 
       // 3. Complete and check Call summary
       const summaryLink = page.getByRole('link', { name: 'View call summary' })
-      await expect(summaryLink).toBeVisible({ timeout: 12000 })
+      await expect(summaryLink).toBeVisible({ timeout: 15000 })
       await summaryLink.click()
 
       await expect(page.getByRole('heading', { level: 1, name: /Call summary/i })).toBeVisible()
@@ -459,7 +930,7 @@ test.describe('W2 accessibility, layout, screenshots, and 200% text across viewp
     await expectNoHorizontalScroll(page)
 
     const summaryLink = page.getByRole('link', { name: 'View call summary' })
-    await expect(summaryLink).toBeVisible({ timeout: 12000 })
+    await expect(summaryLink).toBeVisible({ timeout: 15000 })
     await summaryLink.click()
 
     await expect(page.getByRole('heading', { level: 1, name: /Call summary/i })).toBeVisible()

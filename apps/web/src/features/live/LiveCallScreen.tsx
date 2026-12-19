@@ -41,6 +41,13 @@ import { liveCallReducer, type LiveFollowUpItem } from './liveCallReducer'
 
 const SNAPSHOT_FALLBACK_POLL_MS = 5000
 
+class OfflineMutationError extends Error {
+  constructor() {
+    super('Browser is offline')
+    this.name = 'OfflineMutationError'
+  }
+}
+
 export interface LiveCallScreenProps {
   streamAdapter?: CallStreamAdapter
 }
@@ -92,18 +99,43 @@ function getCallStateTone(
   }
 }
 
+function isDefiniteFollowUpRejection(error: unknown): boolean {
+  if (error instanceof OfflineMutationError) return true
+  if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Keyed wrapper (Finding 3): changing the route call ID completely remounts the
+ * live call view so reducer state, drafts, dialogs, streams, and requests reset together.
+ */
 export function LiveCallScreen({
   streamAdapter = defaultCallStreamAdapter,
 }: LiveCallScreenProps) {
   const { id: callId = '' } = useParams()
+  return <LiveCallScreenContent key={callId} callId={callId} streamAdapter={streamAdapter} />
+}
+
+interface LiveCallScreenContentProps {
+  callId: string
+  streamAdapter: CallStreamAdapter
+}
+
+function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
 
-  // Keep session query warm so CSRF token is available for follow-ups and End call.
-  useSessionQuery()
+  // Keep session query warm so CSRF token and activeCallId are available for recovery End call.
+  const sessionQuery = useSessionQuery()
+  const session = sessionQuery.data
 
   const [call, dispatch] = useReducer(liveCallReducer, null)
   const [streamStatus, setStreamStatus] = useState<'idle' | 'connected' | 'reconnecting'>('idle')
+  const [terminalRefreshStatus, setTerminalRefreshStatus] = useState<
+    'idle' | 'loading' | 'loaded' | 'error'
+  >('idle')
   const [announcementsPaused, setAnnouncementsPaused] = useState(false)
   const [captionAnnouncements, setCaptionAnnouncements] = useState<CaptionAnnouncement[]>([])
   const [stateAnnouncement, setStateAnnouncement] = useState('')
@@ -117,49 +149,46 @@ export function LiveCallScreen({
   const [followUpText, setFollowUpText] = useState('')
   const [followUpError, setFollowUpError] = useState<string | null>(null)
   const draftClientMessageIdRef = useRef<string | null>(null)
+  const isSendingFollowUpRef = useRef(false)
 
-  // End-call dialog state
+  // End-call dialog state (shared with initial-load recovery screen)
   const [endDialogOpen, setEndDialogOpen] = useState(false)
   const [endCallError, setEndCallError] = useState<string | null>(null)
+  const [recoveryEndingRequested, setRecoveryEndingRequested] = useState(false)
   const endIdempotencyKeyRef = useRef<string | null>(null)
 
-  // Refs for scroll, stream seq, and deduplicated screen reader announcements
+  // Refs for scroll, stream seq, and accessible caption tracking
   const captionsScrollRef = useRef<HTMLDivElement>(null)
   const userScrolledUpRef = useRef(false)
   const lastSeqRef = useRef(0)
-  const announcedUtterancesRef = useRef<Set<string>>(new Set())
+  const streamStatusRef = useRef<'idle' | 'connected' | 'reconnecting'>('idle')
+  const announcedUtterancesRef = useRef<Map<string, string>>(new Map())
   const previousStateKeyRef = useRef<string | null>(null)
   const previousCaptionSignatureRef = useRef<string>('')
   const reconnectingNotifiedRef = useRef(false)
-  const hydratedInitialCallIdRef = useRef<string | null>(null)
+  const terminalAbortRef = useRef<AbortController | null>(null)
+  const callRef = useRef(call)
+  callRef.current = call
+  streamStatusRef.current = streamStatus
 
   const snapshotQuery = useQuery({
     queryKey: queryKeys.callSnapshot(callId),
     queryFn: ({ signal }) => getCallSnapshot(callId, signal),
     enabled: Boolean(callId),
+    refetchOnMount: 'always',
   })
 
-  // Hydrate reducer state whenever snapshot data arrives.
+  // Hydrate reducer state whenever snapshot query data arrives for this callId.
   useEffect(() => {
     const snapshot = snapshotQuery.data
-    if (!snapshot) return
-
-    // On initial hydration of a call, seed already-present final captions into announced set
-    // if the call is already terminal (or announce them once if active).
-    if (hydratedInitialCallIdRef.current !== snapshot.id) {
-      hydratedInitialCallIdRef.current = snapshot.id
-      announcedUtterancesRef.current = new Set()
-      setCaptionAnnouncements([])
-      setStateAnnouncement('')
-      previousStateKeyRef.current = null
-      endIdempotencyKeyRef.current = null
-      draftClientMessageIdRef.current = null
-    }
-
+    if (!snapshot || snapshot.id !== callId) return
     dispatch({ type: 'hydrate_snapshot', snapshot })
-  }, [snapshotQuery.data])
+    if (isTerminalState(snapshot.state)) {
+      setTerminalRefreshStatus('loaded')
+    }
+  }, [callId, snapshotQuery.data])
 
-  // Keep latest seq in a ref so reconnect / polling always knows our current position.
+  // Keep latest seq in a ref so reconnect always knows our current position.
   useEffect(() => {
     if (call) {
       lastSeqRef.current = call.lastSeq
@@ -169,6 +198,39 @@ export function LiveCallScreen({
   const callLoaded = call !== null && call.callId === callId
   const callState = call?.state
   const isTerminal = callState ? isTerminalState(callState) : false
+  const terminalSnapshotLoaded = call?.terminalSnapshotLoaded ?? false
+
+  // Fetch an authoritative terminal snapshot once a call reaches a terminal state (Finding 2).
+  const fetchTerminalSnapshot = useCallback(async () => {
+    if (!callId) return
+    terminalAbortRef.current?.abort()
+    const controller = new AbortController()
+    terminalAbortRef.current = controller
+    setTerminalRefreshStatus('loading')
+
+    try {
+      const fresh = await getCallSnapshot(callId, controller.signal)
+      if (controller.signal.aborted) return
+      if (fresh.id !== callId || !isTerminalState(fresh.state)) {
+        // Server has not yet returned a terminal snapshot; never display provisional answers.
+        setTerminalRefreshStatus('error')
+        return
+      }
+      dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
+      queryClient.setQueryData(queryKeys.callSnapshot(callId), fresh)
+      setTerminalRefreshStatus('loaded')
+      void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
+    } catch {
+      if (controller.signal.aborted) return
+      setTerminalRefreshStatus('error')
+    }
+  }, [callId, queryClient])
+
+  useEffect(() => {
+    return () => {
+      terminalAbortRef.current?.abort()
+    }
+  }, [])
 
   // Subscribe to EventSource stream once snapshot is hydrated and call is active.
   // Leaving the page ONLY closes the stream subscription; it NEVER ends the call.
@@ -212,34 +274,65 @@ export function LiveCallScreen({
     }
   }, [callLoaded, callId, isTerminal, streamAdapter, t])
 
-  // If disconnected for a longer gap (5s), reload the snapshot every 5s while active.
+  // Non-overlapping fallback snapshot poll while disconnected (Finding 8):
+  // cancels any in-flight request immediately on recovery, completion, or unmount.
   useEffect(() => {
     if (!callLoaded || !callId || isTerminal || streamStatus !== 'reconnecting') {
       return
     }
 
-    const timer = window.setInterval(() => {
-      void getCallSnapshot(callId)
-        .then((fresh) => {
-          dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
-          queryClient.setQueryData(queryKeys.callSnapshot(callId), fresh)
-        })
-        .catch(() => {
+    let cancelled = false
+    let timerId: number | null = null
+    let inFlightController: AbortController | null = null
+
+    const scheduleNext = () => {
+      if (cancelled) return
+      timerId = window.setTimeout(async () => {
+        if (cancelled || streamStatusRef.current !== 'reconnecting') return
+        inFlightController = new AbortController()
+        try {
+          const fresh = await getCallSnapshot(callId, inFlightController.signal)
+          if (cancelled || inFlightController.signal.aborted) return
+          if (streamStatusRef.current !== 'reconnecting' && !isTerminalState(fresh.state)) {
+            return
+          }
+          if (fresh.id === callId) {
+            dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
+            if (isTerminalState(fresh.state)) {
+              queryClient.setQueryData(queryKeys.callSnapshot(callId), fresh)
+              setTerminalRefreshStatus('loaded')
+            }
+          }
+        } catch {
           // Stay in reconnecting state and keep existing captions intact.
-        })
-    }, SNAPSHOT_FALLBACK_POLL_MS)
+        } finally {
+          inFlightController = null
+          scheduleNext()
+        }
+      }, SNAPSHOT_FALLBACK_POLL_MS)
+    }
+
+    scheduleNext()
 
     return () => {
-      window.clearInterval(timer)
+      cancelled = true
+      if (timerId !== null) {
+        window.clearTimeout(timerId)
+      }
+      inFlightController?.abort()
     }
   }, [callLoaded, callId, isTerminal, queryClient, streamStatus])
 
-  // When the call reaches a terminal state, refresh snapshot & session cache (clearing active call banner).
+  // When the call transitions to a terminal state over SSE, load the authoritative terminal snapshot.
   useEffect(() => {
     if (!callLoaded || !callId || !isTerminal) return
-    void queryClient.invalidateQueries({ queryKey: queryKeys.callSnapshot(callId) })
     void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
-  }, [callLoaded, callId, isTerminal, queryClient])
+    if (terminalSnapshotLoaded) {
+      setTerminalRefreshStatus('loaded')
+      return
+    }
+    void fetchTerminalSnapshot()
+  }, [callLoaded, callId, isTerminal, terminalSnapshotLoaded, fetchTerminalSnapshot, queryClient])
 
   // Elapsed duration clock (kept strictly OUT of all aria-live regions).
   useEffect(() => {
@@ -270,26 +363,45 @@ export function LiveCallScreen({
     }
   }, [call])
 
-  // Announce ONLY final captions once their translation is ready, and NEVER the same utteranceId twice.
-  // Interim captions (final === false) are NEVER announced.
+  // Announce final captions once translation is ready.
+  // If an already-final caption is substantively corrected later (same utteranceId),
+  // update its entry IN PLACE so superseded/unsaid words never remain in the log (Finding 13).
   useEffect(() => {
     if (!call) return
 
-    const newlyReady: CaptionAnnouncement[] = []
+    const additions: CaptionAnnouncement[] = []
+    const replacements = new Map<string, string>()
+
     for (const caption of call.captions) {
       if (!caption.final) continue
       if (caption.translationStatus === 'pending') continue
-      if (announcedUtterancesRef.current.has(caption.utteranceId)) continue
 
-      announcedUtterancesRef.current.add(caption.utteranceId)
-      newlyReady.push({
-        id: caption.utteranceId,
-        text: formatCaptionAnnouncement(caption, t),
-      })
+      const formatted = formatCaptionAnnouncement(caption, t)
+      const previous = announcedUtterancesRef.current.get(caption.utteranceId)
+
+      if (previous === undefined) {
+        announcedUtterancesRef.current.set(caption.utteranceId, formatted)
+        additions.push({ id: caption.utteranceId, text: formatted })
+      } else if (previous !== formatted) {
+        announcedUtterancesRef.current.set(caption.utteranceId, formatted)
+        replacements.set(
+          caption.utteranceId,
+          t('live.captionCorrectedAnnouncement', { text: formatted }),
+        )
+      }
     }
 
-    if (newlyReady.length > 0) {
-      setCaptionAnnouncements((prev) => [...prev, ...newlyReady])
+    if (additions.length > 0 || replacements.size > 0) {
+      setCaptionAnnouncements((prev) => {
+        const updated =
+          replacements.size > 0
+            ? prev.map((entry) => {
+                const nextText = replacements.get(entry.id)
+                return nextText !== undefined ? { ...entry, text: nextText } : entry
+              })
+            : prev
+        return additions.length > 0 ? [...updated, ...additions] : updated
+      })
     }
   }, [call, t])
 
@@ -367,7 +479,39 @@ export function LiveCallScreen({
   }, [])
 
   const followUpMutation = useMutation({
-    mutationFn: async (vars: { clientMessageId: string; text: string }) => {
+    // Never queue follow-ups for silent offline replay (Finding 5).
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async (vars: {
+      clientMessageId: string
+      text: string
+      reconcileFirst?: boolean
+    }) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new OfflineMutationError()
+      }
+
+      // Before retrying an uncertain send, check snapshot to see if server already accepted/spoke it.
+      if (vars.reconcileFirst) {
+        try {
+          const fresh = await getCallSnapshot(callId)
+          if (fresh.id === callId) {
+            dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
+            const existingOnServer = fresh.followUps.find(
+              (f) => f.clientMessageId === vars.clientMessageId,
+            )
+            if (existingOnServer) {
+              return {
+                messageId: existingOnServer.messageId,
+                status: existingOnServer.status,
+              }
+            }
+          }
+        } catch {
+          // Fall through to idempotent retry with the same clientMessageId.
+        }
+      }
+
       return sendFollowUp(
         callId,
         { clientMessageId: vars.clientMessageId, text: vars.text },
@@ -383,30 +527,59 @@ export function LiveCallScreen({
       })
     },
     onSuccess: (response, vars) => {
+      const bufferedStatus = callRef.current?.pendingMessageEvents[response.messageId]?.status
+      const resolvedStatus = bufferedStatus ?? response.status
+
       dispatch({
-        type: 'follow_up_accepted',
+        type: 'follow_up_response',
         clientMessageId: vars.clientMessageId,
         messageId: response.messageId,
         status: response.status,
       })
-      // Clear draft only after acceptance so failed sends preserve user text & clientMessageId.
+
+      // Clear draft ONLY when accepted or spoken; preserve draft text if server confirmed 'failed' (Finding 6).
       if (draftClientMessageIdRef.current === vars.clientMessageId) {
         draftClientMessageIdRef.current = null
-        setFollowUpText('')
+        if (resolvedStatus !== 'failed') {
+          setFollowUpText('')
+        }
       }
     },
     onError: (error, vars) => {
-      dispatch({ type: 'follow_up_send_failed', clientMessageId: vars.clientMessageId })
-      if (error instanceof ApiError && error.status === 403 && error.sessionRefreshed) {
-        setFollowUpError(t('errors.sessionRefreshedRetry'))
+      if (error instanceof OfflineMutationError) {
+        dispatch({ type: 'follow_up_not_sent', clientMessageId: vars.clientMessageId })
+        setFollowUpError(t('live.followUpOfflineError'))
         return
       }
+
+      if (isDefiniteFollowUpRejection(error)) {
+        dispatch({ type: 'follow_up_not_sent', clientMessageId: vars.clientMessageId })
+        if (error instanceof ApiError && error.status === 403 && error.sessionRefreshed) {
+          setFollowUpError(t('errors.sessionRefreshedRetry'))
+          return
+        }
+        setFollowUpError(t('live.followUpStatusNotSent'))
+        return
+      }
+
+      // Ambiguous failure (lost response / 5xx): server may still have accepted or spoken it!
+      // NEVER claim "Not asked" here (Finding 6).
+      dispatch({ type: 'follow_up_send_uncertain', clientMessageId: vars.clientMessageId })
       setFollowUpError(t('live.followUpSendError'))
+    },
+    onSettled: () => {
+      isSendingFollowUpRef.current = false
     },
   })
 
   const endCallMutation = useMutation({
+    // Never queue hang-up requests for silent offline replay (Finding 5).
+    networkMode: 'always',
+    retry: false,
     mutationFn: async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new OfflineMutationError()
+      }
       if (!endIdempotencyKeyRef.current) {
         endIdempotencyKeyRef.current = generateClientId('end')
       }
@@ -417,18 +590,29 @@ export function LiveCallScreen({
     },
     onSuccess: () => {
       setEndDialogOpen(false)
-      dispatch({ type: 'ending_requested' })
-      // Trigger a quick snapshot poll if stream is currently reconnecting.
-      if (streamStatus === 'reconnecting') {
-        void getCallSnapshot(callId)
-          .then((fresh) => {
-            dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
-          })
-          .catch(() => undefined)
+      if (callRef.current) {
+        dispatch({ type: 'ending_requested' })
+        if (streamStatusRef.current === 'reconnecting') {
+          void getCallSnapshot(callId)
+            .then((fresh) => {
+              if (fresh.id === callId) {
+                dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
+              }
+            })
+            .catch(() => undefined)
+        }
+      } else {
+        // Recovery screen End call succeeded while initial snapshot was still unavailable (Finding 12).
+        setRecoveryEndingRequested(true)
+        void snapshotQuery.refetch()
       }
     },
     onError: (error) => {
       setEndDialogOpen(false)
+      if (error instanceof OfflineMutationError) {
+        setEndCallError(t('live.endCallOfflineError'))
+        return
+      }
       if (error instanceof ApiError && error.status === 403 && error.sessionRefreshed) {
         setEndCallError(t('errors.sessionRefreshedRetry'))
         return
@@ -443,7 +627,9 @@ export function LiveCallScreen({
 
   function handleSubmitFollowUp(event: React.FormEvent) {
     event.preventDefault()
-    if (!call || call.state !== 'connected' || followUpMutation.isPending) return
+    if (!call || call.state !== 'connected' || isSendingFollowUpRef.current || followUpMutation.isPending) {
+      return
+    }
     const trimmed = followUpText.trim()
     if (!trimmed) return
 
@@ -452,20 +638,84 @@ export function LiveCallScreen({
     }
     const clientMessageId = draftClientMessageIdRef.current
 
-    // Prevent resending an already accepted or spoken message.
     const existing = call.followUps.find((f) => f.clientMessageId === clientMessageId)
     if (existing && (existing.status === 'accepted' || existing.status === 'spoken')) {
       return
     }
 
-    followUpMutation.mutate({ clientMessageId, text: trimmed })
+    isSendingFollowUpRef.current = true
+    followUpMutation.mutate({
+      clientMessageId,
+      text: trimmed,
+      reconcileFirst: existing?.status === 'uncertain',
+    })
   }
 
-  function handleRetryFollowUp(item: LiveFollowUpItem) {
-    if (!call || call.state !== 'connected' || followUpMutation.isPending || !item.text) return
-    // Reuse exact same clientMessageId on retry!
-    followUpMutation.mutate({ clientMessageId: item.clientMessageId, text: item.text })
+  function handleRetryUncertainOrNotSentFollowUp(item: LiveFollowUpItem) {
+    if (
+      !call ||
+      call.state !== 'connected' ||
+      isSendingFollowUpRef.current ||
+      followUpMutation.isPending ||
+      !item.text
+    ) {
+      return
+    }
+    isSendingFollowUpRef.current = true
+    // Reuse exact same clientMessageId when retrying an uncertain or not-sent message.
+    followUpMutation.mutate({
+      clientMessageId: item.clientMessageId,
+      text: item.text,
+      reconcileFirst: item.status === 'uncertain',
+    })
   }
+
+  function handleResendConfirmedFailedFollowUp(item: LiveFollowUpItem) {
+    if (
+      !call ||
+      call.state !== 'connected' ||
+      isSendingFollowUpRef.current ||
+      followUpMutation.isPending ||
+      !item.text
+    ) {
+      return
+    }
+    isSendingFollowUpRef.current = true
+    // Confirmed server failure -> explicitly requested resend uses a FRESH clientMessageId (Finding 6).
+    const freshClientMessageId = generateClientId('msg')
+    draftClientMessageIdRef.current = freshClientMessageId
+    followUpMutation.mutate({
+      clientMessageId: freshClientMessageId,
+      text: item.text,
+      reconcileFirst: false,
+    })
+  }
+
+  const isSessionActiveCall = Boolean(session?.user && session.activeCallId === callId)
+
+  const endConfirmationDialog = (
+    <Dialog
+      open={endDialogOpen}
+      title={t('live.endDialogTitle')}
+      onClose={handleCloseEndDialog}
+      footer={
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-end">
+          <Button variant="secondary" onClick={handleCloseEndDialog}>
+            {t('live.endDialogKeepGoing')}
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={endCallMutation.isPending}
+            onClick={() => endCallMutation.mutate()}
+          >
+            {endCallMutation.isPending ? t('live.endingCallButton') : t('live.endDialogConfirm')}
+          </Button>
+        </div>
+      }
+    >
+      <p className="m-0 text-base text-ink">{t('live.endDialogBody')}</p>
+    </Dialog>
+  )
 
   if (snapshotQuery.isPending && !call) {
     return (
@@ -474,6 +724,32 @@ export function LiveCallScreen({
           {t('live.heading')}
         </h1>
         <p className="mt-4 text-base text-ink-secondary">{t('live.loading')}</p>
+
+        {isSessionActiveCall ? (
+          <div className="mt-5 space-y-3">
+            {endCallError ? (
+              <p
+                role="alert"
+                className="m-0 rounded-xl border border-destructive/40 bg-canvas px-3.5 py-2.5 text-sm font-semibold text-destructive"
+              >
+                {endCallError}
+              </p>
+            ) : null}
+            <Button
+              variant="destructive"
+              disabled={endCallMutation.isPending || recoveryEndingRequested}
+              onClick={() => setEndDialogOpen(true)}
+            >
+              <PhoneIcon size={18} />
+              <span>
+                {endCallMutation.isPending || recoveryEndingRequested
+                  ? t('live.endingCallButton')
+                  : t('live.endCallButton')}
+              </span>
+            </Button>
+          </div>
+        ) : null}
+        {endConfirmationDialog}
       </div>
     )
   }
@@ -489,7 +765,7 @@ export function LiveCallScreen({
         <h1 tabIndex={-1} className="m-0">
           {isNotFound ? t('live.notFoundTitle') : t('live.heading')}
         </h1>
-        <div className="mt-5">
+        <div className="mt-5 space-y-4">
           {isNotFound ? (
             <EmptyState
               title={t('live.notFoundTitle')}
@@ -501,22 +777,61 @@ export function LiveCallScreen({
               }
             />
           ) : (
-            <ErrorNotice
-              title={t('live.errorTitle')}
-              message={isUnauthorized ? t('errors.signInRequired') : t('live.errorTitle')}
-              action={
-                isUnauthorized ? (
-                  <LinkButton to="/sign-in" variant="primary">
-                    {t('common.signIn')}
-                  </LinkButton>
-                ) : undefined
-              }
-              onRetry={() => {
-                void snapshotQuery.refetch()
-              }}
-            />
+            <>
+              {isSessionActiveCall ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-2xl border border-unknown-text/40 bg-unknown px-4 py-3 text-unknown-text"
+                >
+                  <AlertIcon size={18} className="mt-0.5 shrink-0" />
+                  <p className="m-0 text-sm font-semibold">
+                    {recoveryEndingRequested
+                      ? t('live.recoveryEndingRequested')
+                      : t('live.recoveryActiveWarning')}
+                  </p>
+                </div>
+              ) : null}
+
+              <ErrorNotice
+                title={t('live.errorTitle')}
+                message={isUnauthorized ? t('errors.signInRequired') : t('live.errorTitle')}
+                action={
+                  isUnauthorized ? (
+                    <LinkButton to="/sign-in" variant="primary">
+                      {t('common.signIn')}
+                    </LinkButton>
+                  ) : isSessionActiveCall ? (
+                    <Button
+                      variant="destructive"
+                      disabled={endCallMutation.isPending || recoveryEndingRequested}
+                      onClick={() => setEndDialogOpen(true)}
+                    >
+                      <PhoneIcon size={18} />
+                      <span>
+                        {endCallMutation.isPending || recoveryEndingRequested
+                          ? t('live.endingCallButton')
+                          : t('live.endCallButton')}
+                      </span>
+                    </Button>
+                  ) : undefined
+                }
+                onRetry={() => {
+                  void snapshotQuery.refetch()
+                }}
+              />
+
+              {endCallError ? (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-destructive/40 bg-canvas px-3.5 py-2.5 text-sm font-semibold text-destructive"
+                >
+                  {endCallError}
+                </div>
+              ) : null}
+            </>
           )}
         </div>
+        {endConfirmationDialog}
       </div>
     )
   }
@@ -544,6 +859,10 @@ export function LiveCallScreen({
         return t('live.followUpStatusSpoken')
       case 'failed':
         return t('live.followUpStatusFailed')
+      case 'uncertain':
+        return t('live.followUpStatusUncertain')
+      case 'not_sent':
+        return t('live.followUpStatusNotSent')
     }
   }
 
@@ -554,7 +873,7 @@ export function LiveCallScreen({
       <div
         role="log"
         aria-live={announcementsPaused ? 'off' : 'polite'}
-        aria-relevant="additions"
+        aria-relevant="additions text"
         data-testid="live-caption-announcements"
         className="sr-only"
       >
@@ -797,14 +1116,47 @@ export function LiveCallScreen({
         </div>
       </section>
 
-      {/* Live answers gathered so far */}
-      {call.findings.length > 0 ? (
+      {/* Answers section:
+          - While active: show provisional findings with every caveat and a plain note that they are not checked yet (Finding 1).
+          - Once terminal: HIDE provisional findings until an authoritative terminal snapshot loads (Finding 2).
+            If loading the terminal snapshot fails, hide answers completely, explain why, and offer "Try again". */}
+      {isTerminal && !terminalSnapshotLoaded ? (
+        <section aria-labelledby="findings-terminal-status-heading" className="mt-5 space-y-2.5">
+          <div className="ca-band rounded-xl bg-section-band px-4 py-2">
+            <h2 id="findings-terminal-status-heading" className="m-0 text-base font-bold text-ink">
+              {t('live.findingsCheckedHeading')}
+            </h2>
+          </div>
+          {terminalRefreshStatus === 'error' ? (
+            <ErrorNotice
+              title={t('live.finalAnswersLoadErrorTitle')}
+              message={t('live.finalAnswersLoadErrorBody')}
+              onRetry={() => {
+                void fetchTerminalSnapshot()
+              }}
+            />
+          ) : (
+            <div className="ca-card rounded-2xl border border-border-subtle bg-surface p-4">
+              <p className="m-0 text-sm font-semibold text-ink-secondary">
+                {t('live.finalAnswersLoading')}
+              </p>
+            </div>
+          )}
+        </section>
+      ) : call.findings.length > 0 ? (
         <section aria-labelledby="findings-so-far-heading" className="mt-5 space-y-2.5">
           <div className="ca-band rounded-xl bg-section-band px-4 py-2">
             <h2 id="findings-so-far-heading" className="m-0 text-base font-bold text-ink">
-              {t('live.findingsSoFarHeading')}
+              {isTerminal ? t('live.findingsCheckedHeading') : t('live.findingsSoFarHeading')}
             </h2>
           </div>
+
+          {!isTerminal ? (
+            <p className="m-0 rounded-xl border border-unknown-text/35 bg-unknown px-3.5 py-2 text-sm font-semibold text-unknown-text">
+              {t('live.findingsProvisionalNote')}
+            </p>
+          ) : null}
+
           <div className="ca-card divide-y divide-border-subtle rounded-2xl border border-border-subtle bg-surface px-4 py-2">
             {call.findings.map((finding) => {
               const topicLabel =
@@ -812,7 +1164,7 @@ export function LiveCallScreen({
                   ? t('summary.customQuestionTopic')
                   : TOPICS[finding.questionId].label
               return (
-                <div key={finding.id} className="py-2.5">
+                <div key={finding.id} className="py-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-ink">{topicLabel}</span>
                     {finding.status === 'unsure' ? (
@@ -826,6 +1178,16 @@ export function LiveCallScreen({
                     ) : null}
                   </div>
                   <p className="mt-1 mb-0 text-sm text-ink">{finding.text}</p>
+                  {finding.caveats.length > 0 ? (
+                    <ul
+                      aria-label={t('restaurant.caveatsLabel')}
+                      className="mt-1.5 mb-0 list-disc space-y-1 pl-5 text-sm text-ink-secondary"
+                    >
+                      {finding.caveats.map((caveat, index) => (
+                        <li key={`${index}-${caveat}`}>{caveat}</li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </div>
               )
             })}
@@ -858,13 +1220,17 @@ export function LiveCallScreen({
               const nextValue = e.target.value.slice(0, FOLLOW_UP_MAX_LENGTH)
               setFollowUpText(nextValue)
               setFollowUpError(null)
-              // Keep clientMessageId only when retrying the exact same failed message;
-              // changing the message text creates a new clientMessageId on send.
+              // Keep clientMessageId only when retrying the exact same uncertain/not-sent message;
+              // changing the text creates a new clientMessageId on send.
               if (draftClientMessageIdRef.current) {
                 const existing = call.followUps.find(
                   (f) => f.clientMessageId === draftClientMessageIdRef.current,
                 )
-                if (!existing || existing.text !== nextValue.trim()) {
+                if (
+                  !existing ||
+                  existing.text !== nextValue.trim() ||
+                  existing.status === 'failed'
+                ) {
                   draftClientMessageIdRef.current = null
                 }
               }
@@ -942,7 +1308,9 @@ export function LiveCallScreen({
                   </p>
                   <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-bold text-ink-secondary">
-                      {item.status === 'failed' ? (
+                      {item.status === 'failed' ||
+                      item.status === 'uncertain' ||
+                      item.status === 'not_sent' ? (
                         <AlertIcon size={14} className="text-destructive" />
                       ) : (
                         <InfoIcon size={14} className="text-action" />
@@ -950,13 +1318,33 @@ export function LiveCallScreen({
                       <span>{getFollowUpStatusLabel(item.status)}</span>
                     </span>
 
+                    {item.status === 'uncertain' && canSendFollowUp && item.text ? (
+                      <Button
+                        variant="secondary"
+                        disabled={followUpMutation.isPending}
+                        onClick={() => handleRetryUncertainOrNotSentFollowUp(item)}
+                      >
+                        {t('live.followUpCheckAndRetryButton')}
+                      </Button>
+                    ) : null}
+
+                    {item.status === 'not_sent' && canSendFollowUp && item.text ? (
+                      <Button
+                        variant="secondary"
+                        disabled={followUpMutation.isPending}
+                        onClick={() => handleRetryUncertainOrNotSentFollowUp(item)}
+                      >
+                        {t('live.followUpRetryButton')}
+                      </Button>
+                    ) : null}
+
                     {item.status === 'failed' && canSendFollowUp && item.text ? (
                       <Button
                         variant="secondary"
                         disabled={followUpMutation.isPending}
-                        onClick={() => handleRetryFollowUp(item)}
+                        onClick={() => handleResendConfirmedFailedFollowUp(item)}
                       >
-                        {t('live.followUpRetryButton')}
+                        {t('live.followUpResendButton')}
                       </Button>
                     ) : null}
                   </div>
@@ -967,28 +1355,7 @@ export function LiveCallScreen({
         ) : null}
       </section>
 
-      {/* Confirmation dialog before ending the call */}
-      <Dialog
-        open={endDialogOpen}
-        title={t('live.endDialogTitle')}
-        onClose={handleCloseEndDialog}
-        footer={
-          <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-end">
-            <Button variant="secondary" onClick={handleCloseEndDialog}>
-              {t('live.endDialogKeepGoing')}
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={endCallMutation.isPending}
-              onClick={() => endCallMutation.mutate()}
-            >
-              {endCallMutation.isPending ? t('live.endingCallButton') : t('live.endDialogConfirm')}
-            </Button>
-          </div>
-        }
-      >
-        <p className="m-0 text-base text-ink">{t('live.endDialogBody')}</p>
-      </Dialog>
+      {endConfirmationDialog}
     </div>
   )
 }

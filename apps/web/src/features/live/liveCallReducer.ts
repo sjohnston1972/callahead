@@ -10,11 +10,20 @@ import {
   type Language,
 } from '@callahead/contract'
 
+export type LiveFollowUpStatus = 'sending' | 'uncertain' | 'not_sent' | FollowUpStatus
+
 export interface LiveFollowUpItem {
   clientMessageId: string
   messageId?: string
   text: string | null
-  status: 'sending' | FollowUpStatus
+  status: LiveFollowUpStatus
+  /** Sequence number of the last SSE message event applied to this item, if any. */
+  lastEventSeq?: number
+}
+
+export interface PendingMessageEvent {
+  status: FollowUpStatus
+  seq: number
 }
 
 export interface LiveCallState {
@@ -31,9 +40,13 @@ export interface LiveCallState {
   endedAt?: string
   lastSeq: number
   revision: number
+  /** True ONLY once an authoritative snapshot with a terminal state has been loaded. */
+  terminalSnapshotLoaded: boolean
   captions: Caption[]
   findings: Finding[]
   followUps: LiveFollowUpItem[]
+  /** Buffers SSE message events whose messageId arrived before the HTTP follow-up reply. */
+  pendingMessageEvents: Record<string, PendingMessageEvent>
 }
 
 export type LiveCallAction =
@@ -41,12 +54,13 @@ export type LiveCallAction =
   | { type: 'apply_event'; event: CallEvent }
   | { type: 'follow_up_sending'; clientMessageId: string; text: string }
   | {
-      type: 'follow_up_accepted'
+      type: 'follow_up_response'
       clientMessageId: string
       messageId: string
       status: FollowUpStatus
     }
-  | { type: 'follow_up_send_failed'; clientMessageId: string }
+  | { type: 'follow_up_send_uncertain'; clientMessageId: string }
+  | { type: 'follow_up_not_sent'; clientMessageId: string }
   | { type: 'ending_requested' }
 
 function upsertCaption(captions: readonly Caption[], next: Caption): Caption[] {
@@ -69,44 +83,98 @@ function upsertFinding(findings: readonly Finding[], next: Finding): Finding[] {
   return [...findings, next]
 }
 
-function mergeCaptions(existing: readonly Caption[], incoming: readonly Caption[]): Caption[] {
-  let merged = [...existing]
-  for (const caption of incoming) {
-    merged = upsertCaption(merged, caption)
-  }
-  return merged
-}
-
-function mergeFindings(existing: readonly Finding[], incoming: readonly Finding[]): Finding[] {
-  let merged = [...existing]
-  for (const finding of incoming) {
-    merged = upsertFinding(merged, finding)
-  }
-  return merged
-}
-
-function mergeFollowUps(
-  existing: readonly LiveFollowUpItem[],
-  incoming: CallSnapshot['followUps'],
-): LiveFollowUpItem[] {
-  const result = [...existing]
-  for (const item of incoming) {
-    const idx = result.findIndex(
-      (f) => f.clientMessageId === item.clientMessageId || f.messageId === item.messageId,
-    )
-    const nextItem: LiveFollowUpItem = {
-      clientMessageId: item.clientMessageId,
-      messageId: item.messageId,
-      text: item.text,
-      status: item.status,
-    }
-    if (idx >= 0) {
-      result[idx] = nextItem
-    } else {
-      result.push(nextItem)
+/**
+ * Replaces persisted captions from a newer/equal snapshot while preserving any
+ * active local interim caption (final === false) that hasn't been finalised yet.
+ */
+function reconcileCaptionsFromSnapshot(
+  existing: readonly Caption[],
+  incoming: readonly Caption[],
+): Caption[] {
+  const result = [...incoming]
+  const incomingIds = new Set(incoming.map((c) => c.utteranceId))
+  for (const caption of existing) {
+    if (!caption.final && !incomingIds.has(caption.utteranceId)) {
+      result.push(caption)
     }
   }
   return result
+}
+
+function omitPendingKey(
+  record: Record<string, PendingMessageEvent>,
+  keyToRemove: string,
+): Record<string, PendingMessageEvent> {
+  const next: Record<string, PendingMessageEvent> = {}
+  for (const [k, v] of Object.entries(record)) {
+    if (k !== keyToRemove) {
+      next[k] = v
+    }
+  }
+  return next
+}
+
+function mergeFollowUpsFromSnapshot(
+  existing: readonly LiveFollowUpItem[],
+  incoming: CallSnapshot['followUps'],
+  snapshotLastSeq: number,
+  pendingMessageEvents: Record<string, PendingMessageEvent>,
+): { followUps: LiveFollowUpItem[]; pendingMessageEvents: Record<string, PendingMessageEvent> } {
+  let nextPending = { ...pendingMessageEvents }
+  const result: LiveFollowUpItem[] = []
+  const matchedClientIds = new Set<string>()
+  const matchedMessageIds = new Set<string>()
+
+  for (const serverItem of incoming) {
+    matchedClientIds.add(serverItem.clientMessageId)
+    matchedMessageIds.add(serverItem.messageId)
+
+    const local = existing.find(
+      (f) => f.clientMessageId === serverItem.clientMessageId || f.messageId === serverItem.messageId,
+    )
+
+    let resolvedStatus: FollowUpStatus = serverItem.status
+    let lastEventSeq = local?.lastEventSeq
+
+    // If a newer SSE message event was already buffered for this messageId, apply it.
+    const buffered = nextPending[serverItem.messageId]
+    if (buffered) {
+      if (buffered.seq > snapshotLastSeq) {
+        resolvedStatus = buffered.status
+        lastEventSeq = buffered.seq
+      }
+      nextPending = omitPendingKey(nextPending, serverItem.messageId)
+    } else if (
+      local?.lastEventSeq !== undefined &&
+      local.lastEventSeq > snapshotLastSeq &&
+      (local.status === 'accepted' || local.status === 'spoken' || local.status === 'failed')
+    ) {
+      resolvedStatus = local.status
+    }
+
+    result.push({
+      clientMessageId: serverItem.clientMessageId,
+      messageId: serverItem.messageId,
+      text: serverItem.text,
+      status: resolvedStatus,
+      ...(lastEventSeq !== undefined ? { lastEventSeq } : {}),
+    })
+  }
+
+  // Keep any local-only in-flight / uncertain / not_sent items not yet present on the server.
+  for (const local of existing) {
+    if (matchedClientIds.has(local.clientMessageId)) continue
+    if (local.messageId && matchedMessageIds.has(local.messageId)) continue
+    if (
+      local.status === 'sending' ||
+      local.status === 'uncertain' ||
+      local.status === 'not_sent'
+    ) {
+      result.push(local)
+    }
+  }
+
+  return { followUps: result, pendingMessageEvents: nextPending }
 }
 
 export function createLiveCallStateFromSnapshot(snapshot: CallSnapshot): LiveCallState {
@@ -124,6 +192,7 @@ export function createLiveCallStateFromSnapshot(snapshot: CallSnapshot): LiveCal
     endedAt: snapshot.endedAt,
     lastSeq: snapshot.lastSeq,
     revision: snapshot.revision,
+    terminalSnapshotLoaded: isTerminalState(snapshot.state),
     captions: [...snapshot.captions],
     findings: [...snapshot.findings],
     followUps: snapshot.followUps.map((f) => ({
@@ -132,6 +201,7 @@ export function createLiveCallStateFromSnapshot(snapshot: CallSnapshot): LiveCal
       text: f.text,
       status: f.status,
     })),
+    pendingMessageEvents: {},
   }
 }
 
@@ -145,27 +215,68 @@ export function liveCallReducer(
       return createLiveCallStateFromSnapshot(snapshot)
     }
 
-    // Merge refreshed snapshot without losing local captions, findings, or unsent follow-ups.
-    const nextLastSeq = Math.max(state.lastSeq, snapshot.lastSeq)
-    const useSnapshotState =
-      snapshot.lastSeq >= state.lastSeq || isTerminalState(snapshot.state)
+    const incomingIsTerminal = isTerminalState(snapshot.state)
 
+    // Reject stale snapshots before merging server-owned data (Finding 8).
+    if (!incomingIsTerminal) {
+      if (state.terminalSnapshotLoaded || isTerminalState(state.state)) {
+        return state
+      }
+      if (snapshot.lastSeq < state.lastSeq) {
+        return state
+      }
+    } else if (state.terminalSnapshotLoaded && snapshot.revision < state.revision) {
+      return state
+    }
+
+    const reconciledFollowUps = mergeFollowUpsFromSnapshot(
+      state.followUps,
+      snapshot.followUps,
+      snapshot.lastSeq,
+      state.pendingMessageEvents,
+    )
+
+    if (incomingIsTerminal) {
+      // Authoritative terminal snapshot: REPLACE findings and captions completely (Finding 2).
+      return {
+        ...state,
+        kind: snapshot.kind,
+        branch: snapshot.branch,
+        spokenLang: snapshot.spokenLang,
+        readingLang: snapshot.readingLang,
+        state: snapshot.state,
+        statusDetail: snapshot.statusDetail,
+        scheduledFor: snapshot.scheduledFor,
+        startedAt: snapshot.startedAt ?? state.startedAt,
+        endedAt: snapshot.endedAt ?? state.endedAt,
+        lastSeq: Math.max(state.lastSeq, snapshot.lastSeq),
+        revision: Math.max(state.revision, snapshot.revision),
+        terminalSnapshotLoaded: true,
+        captions: [...snapshot.captions],
+        findings: [...snapshot.findings],
+        followUps: reconciledFollowUps.followUps,
+        pendingMessageEvents: reconciledFollowUps.pendingMessageEvents,
+      }
+    }
+
+    // Active snapshot at least as new as our current seq: replace findings & reconcile captions.
     return {
       ...state,
       kind: snapshot.kind,
       branch: snapshot.branch,
       spokenLang: snapshot.spokenLang,
       readingLang: snapshot.readingLang,
-      state: useSnapshotState ? snapshot.state : state.state,
-      statusDetail: useSnapshotState ? snapshot.statusDetail : state.statusDetail,
-      scheduledFor: useSnapshotState ? snapshot.scheduledFor : state.scheduledFor,
+      state: snapshot.state,
+      statusDetail: snapshot.statusDetail,
+      scheduledFor: snapshot.scheduledFor,
       startedAt: snapshot.startedAt ?? state.startedAt,
       endedAt: snapshot.endedAt ?? state.endedAt,
-      lastSeq: nextLastSeq,
+      lastSeq: Math.max(state.lastSeq, snapshot.lastSeq),
       revision: Math.max(state.revision, snapshot.revision),
-      captions: mergeCaptions(state.captions, snapshot.captions),
-      findings: mergeFindings(state.findings, snapshot.findings),
-      followUps: mergeFollowUps(state.followUps, snapshot.followUps),
+      captions: reconcileCaptionsFromSnapshot(state.captions, snapshot.captions),
+      findings: [...snapshot.findings],
+      followUps: reconciledFollowUps.followUps,
+      pendingMessageEvents: reconciledFollowUps.pendingMessageEvents,
     }
   }
 
@@ -175,7 +286,7 @@ export function liveCallReducer(
     case 'apply_event': {
       const { event } = action
       if (event.callId !== state.callId) return state
-      // Ignore duplicate or older sequence numbers; gaps in seq are normal (interim captions are not stored).
+      // Ignore duplicate or older sequence numbers; gaps in seq are normal.
       if (event.seq <= state.lastSeq) return state
 
       const nextBase: LiveCallState = {
@@ -193,6 +304,8 @@ export function liveCallReducer(
             startedAt:
               event.state === 'connected' && !state.startedAt ? event.at : state.startedAt,
             endedAt: isTerminalState(event.state) ? event.at : state.endedAt,
+            // Terminal state from SSE does NOT mark terminalSnapshotLoaded as true;
+            // we must load an authoritative terminal snapshot before displaying final answers.
           }
 
         case 'caption': {
@@ -219,11 +332,27 @@ export function liveCallReducer(
 
         case 'message': {
           const exists = state.followUps.some((f) => f.messageId === event.messageId)
-          if (!exists) return nextBase
+          if (!exists) {
+            // Buffer unmatched message events by messageId until the HTTP reply arrives (Finding 6).
+            const prevBuffered = state.pendingMessageEvents[event.messageId]
+            if (prevBuffered && prevBuffered.seq >= event.seq) {
+              return nextBase
+            }
+            return {
+              ...nextBase,
+              pendingMessageEvents: {
+                ...state.pendingMessageEvents,
+                [event.messageId]: { status: event.status, seq: event.seq },
+              },
+            }
+          }
+          // Apply latest event status cleanly, including spoken -> accepted -> spoken/failed.
           return {
             ...nextBase,
             followUps: state.followUps.map((f) =>
-              f.messageId === event.messageId ? { ...f, status: event.status } : f,
+              f.messageId === event.messageId
+                ? { ...f, status: event.status, lastEventSeq: event.seq }
+                : f,
             ),
           }
         }
@@ -248,29 +377,66 @@ export function liveCallReducer(
       }
     }
 
-    case 'follow_up_accepted': {
+    case 'follow_up_response': {
       const idx = state.followUps.findIndex((f) => f.clientMessageId === action.clientMessageId)
       const existing = idx >= 0 ? state.followUps[idx] : undefined
-      if (existing) {
-        const copy = [...state.followUps]
-        // Do not downgrade 'spoken' back to 'accepted' if the SSE event arrived before the HTTP reply.
-        const resolvedStatus =
-          existing.status === 'spoken' && action.status === 'accepted' ? 'spoken' : action.status
-        copy[idx] = {
-          ...existing,
-          messageId: action.messageId,
-          status: resolvedStatus,
-        }
-        return { ...state, followUps: copy }
+      const buffered = state.pendingMessageEvents[action.messageId]
+      const nextPending = buffered
+        ? omitPendingKey(state.pendingMessageEvents, action.messageId)
+        : state.pendingMessageEvents
+
+      if (!existing) {
+        return { ...state, pendingMessageEvents: nextPending }
       }
-      return state
+
+      let resolvedStatus: FollowUpStatus = action.status
+      let lastEventSeq = existing.lastEventSeq
+
+      if (buffered) {
+        // Reconcile against any SSE event that arrived before the HTTP reply.
+        resolvedStatus = buffered.status
+        lastEventSeq = buffered.seq
+      } else if (
+        existing.messageId === action.messageId &&
+        existing.lastEventSeq !== undefined &&
+        (existing.status === 'accepted' ||
+          existing.status === 'spoken' ||
+          existing.status === 'failed')
+      ) {
+        resolvedStatus = existing.status
+      }
+
+      const copy = [...state.followUps]
+      copy[idx] = {
+        ...existing,
+        messageId: action.messageId,
+        status: resolvedStatus,
+        ...(lastEventSeq !== undefined ? { lastEventSeq } : {}),
+      }
+      return {
+        ...state,
+        followUps: copy,
+        pendingMessageEvents: nextPending,
+      }
     }
 
-    case 'follow_up_send_failed':
+    case 'follow_up_send_uncertain':
       return {
         ...state,
         followUps: state.followUps.map((f) =>
-          f.clientMessageId === action.clientMessageId ? { ...f, status: 'failed' } : f,
+          f.clientMessageId === action.clientMessageId && f.status === 'sending'
+            ? { ...f, status: 'uncertain' }
+            : f,
+        ),
+      }
+
+    case 'follow_up_not_sent':
+      return {
+        ...state,
+        followUps: state.followUps.map((f) =>
+          f.clientMessageId === action.clientMessageId && f.status === 'sending'
+            ? { ...f, status: 'not_sent' }
+            : f,
         ),
       }
 

@@ -11,9 +11,11 @@ import {
   type Finding,
   type FollowUp,
   type FollowUpResponse,
+  type FollowUpStatus,
   type StartCallRequest,
   type StartCallResponse,
 } from '@callahead/contract'
+import { generateClientId } from '../lib/format'
 import {
   buildCallScript,
   scenarioForBranch,
@@ -23,6 +25,17 @@ import {
 } from './callScripts'
 
 export type MockCallSpeed = 'normal' | 'fast'
+
+export interface MockFollowUpBehavior {
+  /** Override HTTP acceptance delay in ms (default: 2400ms normal, 120ms fast). */
+  acceptDelayMs?: number
+  /** If set, HTTP POST returns this status directly (e.g. 'failed'). */
+  httpStatus?: FollowUpStatus
+  /** If set, emits an SSE message event BEFORE the HTTP response returns. */
+  emitEventBeforeReply?: FollowUpStatus
+  /** Whether a spoken follow-up briefly returns to 'accepted' on interruption before speaking again. */
+  simulateSpokenToAccepted?: boolean
+}
 
 interface SseSubscriber {
   send: (event: CallEvent) => void
@@ -46,6 +59,7 @@ interface MockCallRecord {
   endedAt?: string
   captionsExpireAt?: string
   summaryText?: string
+  sharing: CallSnapshot['sharing']
   lastSeq: number
   revision: number
   /** Persisted events only (interim captions are excluded, producing realistic seq gaps). */
@@ -62,17 +76,16 @@ interface MockCallRecord {
   subscribers: Set<SseSubscriber>
   pendingFollowUpTimers: Set<ReturnType<typeof setTimeout>>
   followUpInFlightCount: number
-  /** Cached idempotency responses scoped to this call. */
-  followUpIdempotency: Map<string, FollowUpResponse>
+  /** Maps idempotency key -> messageId so replays always return the live follow-up status. */
+  followUpIdempotency: Map<string, string>
   endIdempotency: Map<string, { state: CallState }>
 }
 
 const calls = new Map<string, MockCallRecord>()
 const startCallIdempotency = new Map<string, StartCallResponse>()
-let callCounter = 0
-let followUpCounter = 0
 let forcedSpeed: MockCallSpeed | null = null
 let forcedScenarioOverride: MockCallScenario | null = null
+let followUpBehaviorOverride: MockFollowUpBehavior = {}
 
 function nowIsoUtc(): string {
   return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
@@ -100,6 +113,10 @@ export function setMockScenarioOverride(scenario: MockCallScenario | null): void
   forcedScenarioOverride = scenario
 }
 
+export function configureMockFollowUpBehavior(behavior: MockFollowUpBehavior): void {
+  followUpBehaviorOverride = { ...followUpBehaviorOverride, ...behavior }
+}
+
 export function resetMockCalls(): void {
   for (const call of calls.values()) {
     clearCallTimers(call)
@@ -110,10 +127,9 @@ export function resetMockCalls(): void {
   }
   calls.clear()
   startCallIdempotency.clear()
-  callCounter = 0
-  followUpCounter = 0
   forcedSpeed = null
   forcedScenarioOverride = null
+  followUpBehaviorOverride = {}
 }
 
 function clearCallTimers(call: MockCallRecord): void {
@@ -150,7 +166,7 @@ export function getMockCallSnapshot(callId: string): CallSnapshot | null {
     createdAt: call.createdAt,
     ...(call.startedAt !== undefined ? { startedAt: call.startedAt } : {}),
     ...(call.endedAt !== undefined ? { endedAt: call.endedAt } : {}),
-    sharing: { status: 'private' },
+    sharing: call.sharing,
     spokenLang: call.spokenLang,
     readingLang: call.readingLang,
     questionIds: [...call.questionIds],
@@ -188,6 +204,7 @@ export function seedMockCall(snapshot: CallSnapshot): void {
     endedAt: validated.endedAt,
     captionsExpireAt: validated.captionsExpireAt,
     summaryText: validated.summaryText,
+    sharing: validated.sharing,
     lastSeq: validated.lastSeq,
     revision: validated.revision,
     persistedEvents: [],
@@ -284,7 +301,7 @@ function emitEvent(call: MockCallRecord, payload: CallEventPayload): CallEvent {
 
   if (event.type === 'state' && isTerminalState(event.state)) {
     clearCallTimers(call)
-    // Allow subscribers to receive the final event before closing cleanly.
+    // Server closes the stream after the final state.
     const subs = [...call.subscribers]
     call.subscribers.clear()
     setTimeout(() => {
@@ -315,6 +332,15 @@ function scheduleNextStep(call: MockCallRecord): void {
     return
   }
 
+  // If this step simulates a mid-stream drop, wait until at least one SSE subscriber is attached.
+  if (step.dropStreamAfter && !call.dropTriggered && call.subscribers.size === 0) {
+    call.timer = setTimeout(() => {
+      call.timer = null
+      scheduleNextStep(call)
+    }, 80)
+    return
+  }
+
   const speed = getEffectiveMockCallSpeed()
   const delayMs = speed === 'fast' ? step.fastDelayMs : step.delayMs
 
@@ -325,7 +351,7 @@ function scheduleNextStep(call: MockCallRecord): void {
     call.stepIndex += 1
     emitEvent(call, step.event)
 
-    if (step.dropStreamAfter && !call.dropTriggered) {
+    if (step.dropStreamAfter && !call.dropTriggered && call.subscribers.size > 0) {
       call.dropTriggered = true
       const currentSubscribers = [...call.subscribers]
       call.subscribers.clear()
@@ -354,8 +380,8 @@ export function createMockCall(
     return { response: existing, created: false }
   }
 
-  callCounter += 1
-  const callId = `call-sim-${callCounter}`
+  // Use a unique non-colliding ID so a browser reload never reuses an old call URL.
+  const callId = generateClientId('call-sim')
   const createdAt = nowIsoUtc()
   const scenario = forcedScenarioOverride ?? scenarioForBranch(branch.id)
   const script = buildCallScript({
@@ -384,6 +410,7 @@ export function createMockCall(
     statusDetail: script.initialStatusDetail,
     scheduledFor: script.scheduledFor,
     createdAt,
+    sharing: { status: 'private' },
     lastSeq: 0,
     revision: 0,
     persistedEvents: [],
@@ -440,30 +467,36 @@ export function subscribeToMockCall(
   }
 }
 
-export function addMockFollowUp(
+export async function addMockFollowUp(
   callId: string,
   clientMessageId: string,
   text: string,
   idempotencyKey: string,
-): { status: number; body: FollowUpResponse | { error: { code: string; message: string } } } {
+): Promise<{
+  status: number
+  body: FollowUpResponse | { error: { code: string; message: string } }
+}> {
   const call = calls.get(callId)
   if (!call) {
     return { status: 404, body: { error: { code: 'not_found', message: 'Call not found.' } } }
   }
 
-  const cached = call.followUpIdempotency.get(idempotencyKey)
-  if (cached) {
-    return { status: 201, body: cached }
+  // Always return the LIVE follow-up status on idempotency replay (never a stale cached 'accepted').
+  const existingMessageId = call.followUpIdempotency.get(idempotencyKey)
+  if (existingMessageId) {
+    const live = call.followUps.find((f) => f.messageId === existingMessageId)
+    if (live) {
+      return { status: 201, body: { messageId: live.messageId, status: live.status } }
+    }
   }
 
   const existingByClientId = call.followUps.find((f) => f.clientMessageId === clientMessageId)
   if (existingByClientId) {
-    const response: FollowUpResponse = {
-      messageId: existingByClientId.messageId,
-      status: existingByClientId.status,
+    call.followUpIdempotency.set(idempotencyKey, existingByClientId.messageId)
+    return {
+      status: 201,
+      body: { messageId: existingByClientId.messageId, status: existingByClientId.status },
     }
-    call.followUpIdempotency.set(idempotencyKey, response)
-    return { status: 201, body: response }
   }
 
   if (call.state !== 'connected') {
@@ -478,39 +511,72 @@ export function addMockFollowUp(
     }
   }
 
-  followUpCounter += 1
-  const messageId = `msg-sim-${followUpCounter}`
+  const isFast = getEffectiveMockCallSpeed() === 'fast'
+  const lowerText = text.toLowerCase()
+  const messageId = generateClientId('msg-sim')
+
+  const httpStatus: FollowUpStatus =
+    followUpBehaviorOverride.httpStatus ??
+    (lowerText.includes('force-http-fail') ? 'failed' : 'accepted')
+
+  const emitBeforeReply: FollowUpStatus | undefined =
+    followUpBehaviorOverride.emitEventBeforeReply ??
+    (lowerText.includes('early-spoken')
+      ? 'spoken'
+      : lowerText.includes('early-failed')
+        ? 'failed'
+        : undefined)
+
+  const shouldFailLater = lowerText.includes('force-fail')
+  const simulateSpokenToAccepted =
+    followUpBehaviorOverride.simulateSpokenToAccepted ??
+    (call.script.scenario === 'casa_lima' || lowerText.includes('interrupt'))
+
+  // Realistic server screening/translation delay: 2 to 5 seconds in normal mode, short in fast mode.
+  const acceptDelayMs =
+    followUpBehaviorOverride.acceptDelayMs ?? (isFast ? 100 : 2500)
+
   const followUp: FollowUp = {
     messageId,
     clientMessageId,
     text,
-    status: 'accepted',
+    status: httpStatus,
   }
   call.followUps.push(followUp)
-
-  const response: FollowUpResponse = { messageId, status: 'accepted' }
-  call.followUpIdempotency.set(idempotencyKey, response)
-
-  const isFast = getEffectiveMockCallSpeed() === 'fast'
-  const lowerText = text.toLowerCase()
-  const shouldFail = lowerText.includes('force-fail')
-
+  call.followUpIdempotency.set(idempotencyKey, messageId)
   call.followUpInFlightCount += 1
 
-  const t1 = setTimeout(() => {
-    call.pendingFollowUpTimers.delete(t1)
+  // Optionally emit an SSE event about this follow-up BEFORE the HTTP reply returns.
+  if (emitBeforeReply) {
+    const earlyTimer = setTimeout(() => {
+      call.pendingFollowUpTimers.delete(earlyTimer)
+      if (!isTerminalState(call.state)) {
+        emitEvent(call, { type: 'message', messageId, status: emitBeforeReply })
+      }
+    }, Math.max(15, Math.floor(acceptDelayMs / 2)))
+    call.pendingFollowUpTimers.add(earlyTimer)
+  }
+
+  if (acceptDelayMs > 0) {
+    await new Promise<void>((resolve) => {
+      const delayTimer = setTimeout(() => {
+        call.pendingFollowUpTimers.delete(delayTimer)
+        resolve()
+      }, acceptDelayMs)
+      call.pendingFollowUpTimers.add(delayTimer)
+    })
+  }
+
+  if (httpStatus === 'failed' || emitBeforeReply === 'failed') {
+    call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
+    return { status: 201, body: { messageId, status: httpStatus } }
+  }
+
+  const finishSpeakingAndAnswer = () => {
     if (isTerminalState(call.state)) {
       call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
       return
     }
-
-    if (shouldFail) {
-      emitEvent(call, { type: 'message', messageId, status: 'failed' })
-      call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
-      return
-    }
-
-    emitEvent(call, { type: 'message', messageId, status: 'spoken' })
 
     const sameLang = call.spokenLang === call.readingLang
     emitEvent(call, {
@@ -524,8 +590,8 @@ export function addMockFollowUp(
       translationStatus: sameLang ? 'not_needed' : 'ok',
     })
 
-    const t2 = setTimeout(() => {
-      call.pendingFollowUpTimers.delete(t2)
+    const tAnswer = setTimeout(() => {
+      call.pendingFollowUpTimers.delete(tAnswer)
       if (isTerminalState(call.state)) {
         call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
         return
@@ -548,6 +614,7 @@ export function addMockFollowUp(
         translationStatus: sameLang ? 'not_needed' : 'ok',
       })
 
+      // Real server embeds the typed question inside the custom finding text.
       emitEvent(call, {
         type: 'finding',
         finding: {
@@ -556,7 +623,7 @@ export function addMockFollowUp(
           topic: 'custom',
           status: 'answered',
           value: 'partial',
-          text: 'Staff said the fryer is shared for chips and starters, while grilled dishes are cooked on a separate grill.',
+          text: `You asked: "${text}" Staff said the fryer is shared for chips and starters, while grilled dishes are cooked on a separate grill.`,
           caveats: ['Confirm fryer use with the kitchen before ordering fried items.'],
           source: 'staff',
           observedAt: nowIsoUtc(),
@@ -565,14 +632,61 @@ export function addMockFollowUp(
       })
 
       call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
-    }, isFast ? 140 : 2400)
+    }, isFast ? 120 : 2200)
 
-    call.pendingFollowUpTimers.add(t2)
-  }, isFast ? 120 : 1800)
+    call.pendingFollowUpTimers.add(tAnswer)
+  }
+
+  const t1 = setTimeout(() => {
+    call.pendingFollowUpTimers.delete(t1)
+    if (isTerminalState(call.state)) {
+      call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
+      return
+    }
+
+    if (shouldFailLater) {
+      emitEvent(call, { type: 'message', messageId, status: 'failed' })
+      call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
+      return
+    }
+
+    if (emitBeforeReply !== 'spoken') {
+      emitEvent(call, { type: 'message', messageId, status: 'spoken' })
+    }
+
+    if (simulateSpokenToAccepted) {
+      // Simulate staff interrupting the follow-up so status moves from spoken back to accepted, then spoken again.
+      const tRequeue = setTimeout(() => {
+        call.pendingFollowUpTimers.delete(tRequeue)
+        if (isTerminalState(call.state)) {
+          call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
+          return
+        }
+        emitEvent(call, { type: 'message', messageId, status: 'accepted' })
+
+        const tSpeakAgain = setTimeout(() => {
+          call.pendingFollowUpTimers.delete(tSpeakAgain)
+          if (isTerminalState(call.state)) {
+            call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
+            return
+          }
+          emitEvent(call, { type: 'message', messageId, status: 'spoken' })
+          finishSpeakingAndAnswer()
+        }, isFast ? 60 : 1200)
+
+        call.pendingFollowUpTimers.add(tSpeakAgain)
+      }, isFast ? 60 : 1000)
+
+      call.pendingFollowUpTimers.add(tRequeue)
+      return
+    }
+
+    finishSpeakingAndAnswer()
+  }, isFast ? 100 : 1600)
 
   call.pendingFollowUpTimers.add(t1)
 
-  return { status: 201, body: response }
+  return { status: 201, body: { messageId, status: httpStatus } }
 }
 
 export function requestEndMockCall(

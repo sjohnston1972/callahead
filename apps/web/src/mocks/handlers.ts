@@ -630,8 +630,9 @@ export const handlers = [
 
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        // Send an initial SSE comment so EventSource fires "open" immediately.
-        controller.enqueue(encoder.encode(': connected\n\n'))
+        // Send an initial SSE comment and reconnect hint so EventSource fires "open"
+        // immediately and reconnects reliably with Last-Event-ID after a simulated drop.
+        controller.enqueue(encoder.encode('retry: 900\n: connected\n\n'))
 
         unsubscribe = subscribeToMockCall(callId, afterSeq, {
           send: (event) => {
@@ -649,7 +650,9 @@ export const handlers = [
             closed = true
             unsubscribe?.()
             try {
-              controller.error(new Error('Simulated stream disconnect'))
+              // Closing a 200 text/event-stream mid-call triggers W3C EventSource
+              // error + automatic Last-Event-ID reconnect in Chromium and FetchEventSource.
+              controller.close()
             } catch {
               // Ignore if controller is already closed.
             }
@@ -683,6 +686,7 @@ export const handlers = [
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
+        'X-Resumed-After': String(afterSeq),
       },
     })
   }),
@@ -712,7 +716,7 @@ export const handlers = [
     }
 
     const callId = String(params.id ?? '')
-    const result = addMockFollowUp(
+    const result = await addMockFollowUp(
       callId,
       parsed.data.clientMessageId,
       parsed.data.text,

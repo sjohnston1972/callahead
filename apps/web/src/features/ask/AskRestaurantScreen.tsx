@@ -3,26 +3,30 @@ import {
   type BranchDetail,
   type Language,
   type SessionResponse,
+  type StartCallRequest,
   type Topic,
 } from '@callahead/contract'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
-import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useLocation, useNavigate, useParams } from 'react-router'
+import { Link, useNavigate, useParams } from 'react-router'
 import {
   ApiError,
   getRestaurant,
+  getSession,
   queryKeys,
   startCall,
   useSessionQuery,
 } from '../../api'
+import { useCallSessionMemory } from '../../app/CallSessionMemoryContext'
 import { useExploreState } from '../../app/ExploreStateContext'
 import {
   formatLanguageName,
   formatLocalDate,
   formatLocalDateTime,
   hasSevereAllergyTopic,
+  isOlderThan90Days,
   isWithin14Days,
   topicsByGroup,
 } from '../../lib/format'
@@ -50,14 +54,30 @@ import {
 
 const CUSTOM_QUESTION_MAX = 300
 
-interface AskLocationState {
-  preselectTopics?: Topic[]
+class OfflineMutationError extends Error {
+  constructor() {
+    super('Browser is offline')
+    this.name = 'OfflineMutationError'
+  }
 }
 
 interface BlockingReason {
   id: string
   message: string
   requiresSignIn?: boolean
+  activeCallId?: string
+}
+
+function isAmbiguousStartError(error: unknown): boolean {
+  if (error instanceof OfflineMutationError) return false
+  if (error instanceof ApiError) {
+    // 4xx and explicit 503 calls_disabled confirm that no call was created.
+    if (error.status >= 400 && error.status < 500) return false
+    if (error.code === 'calls_disabled') return false
+    return true
+  }
+  // Network drops, aborted responses, or unknown errors may have reached the server.
+  return true
 }
 
 function getBlockingReasons(
@@ -74,34 +94,44 @@ function getBlockingReasons(
         message: t('ask.reasonSignIn'),
         requiresSignIn: true,
       })
-    } else if (!session.calling.allowed) {
-      switch (session.calling.reason) {
-        case 'quota_reached': {
-          const quota = session.calling.quota
-          if (quota && quota.usedToday >= quota.dailyLimit) {
-            reasons.push({
-              id: 'quota-daily',
-              message: t('ask.reasonQuotaDaily', { dailyLimit: quota.dailyLimit }),
-            })
-          } else if (quota && quota.usedThisMonth >= quota.monthlyLimit) {
-            reasons.push({
-              id: 'quota-monthly',
-              message: t('ask.reasonQuotaMonthly', { monthlyLimit: quota.monthlyLimit }),
-            })
-          } else {
-            reasons.push({ id: 'quota', message: t('ask.reasonQuotaGeneric') })
+    } else {
+      if (session.activeCallId) {
+        reasons.push({
+          id: 'active-call',
+          message: t('ask.reasonActiveCall'),
+          activeCallId: session.activeCallId,
+        })
+      }
+
+      if (!session.calling.allowed) {
+        switch (session.calling.reason) {
+          case 'quota_reached': {
+            const quota = session.calling.quota
+            if (quota && quota.usedToday >= quota.dailyLimit) {
+              reasons.push({
+                id: 'quota-daily',
+                message: t('ask.reasonQuotaDaily', { dailyLimit: quota.dailyLimit }),
+              })
+            } else if (quota && quota.usedThisMonth >= quota.monthlyLimit) {
+              reasons.push({
+                id: 'quota-monthly',
+                message: t('ask.reasonQuotaMonthly', { monthlyLimit: quota.monthlyLimit }),
+              })
+            } else {
+              reasons.push({ id: 'quota', message: t('ask.reasonQuotaGeneric') })
+            }
+            break
           }
-          break
+          case 'daily_cap_reached':
+            reasons.push({ id: 'session-daily-cap', message: t('ask.reasonDailyCap') })
+            break
+          case 'calls_disabled':
+            reasons.push({ id: 'session-disabled', message: t('ask.reasonCallsDisabled') })
+            break
+          default:
+            reasons.push({ id: 'session-blocked', message: t('ask.reasonCallsDisabled') })
+            break
         }
-        case 'daily_cap_reached':
-          reasons.push({ id: 'session-daily-cap', message: t('ask.reasonDailyCap') })
-          break
-        case 'calls_disabled':
-          reasons.push({ id: 'session-disabled', message: t('ask.reasonCallsDisabled') })
-          break
-        default:
-          reasons.push({ id: 'session-blocked', message: t('ask.reasonCallsDisabled') })
-          break
       }
     }
   }
@@ -138,29 +168,40 @@ export function AskRestaurantScreen() {
   const { id = '' } = useParams()
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
-  const location = useLocation()
   const queryClient = useQueryClient()
   const { state: exploreState } = useExploreState()
+  const { askPreselect, setAskPreselect, unresolvedStart, setUnresolvedStart } =
+    useCallSessionMemory()
 
-  const locationState = (location.state as AskLocationState | null) ?? null
-  const initialTopics = useMemo<Topic[]>(() => {
-    if (Array.isArray(locationState?.preselectTopics) && locationState.preselectTopics.length > 0) {
-      return locationState.preselectTopics
+  // Read preselected topics from in-memory context only (never from browser history or storage).
+  // useReducer's initializer only uses this value on initial mount.
+  const initialTopics: Topic[] =
+    askPreselect && askPreselect.branchId === id && askPreselect.topics.length > 0
+      ? askPreselect.topics
+      : exploreState.topics
+
+  // Clear consumed in-memory preselect after initialisation so revisiting later starts fresh.
+  useEffect(() => {
+    if (askPreselect && askPreselect.branchId === id) {
+      setAskPreselect(null)
     }
-    return exploreState.topics
-  }, [exploreState.topics, locationState])
+  }, [askPreselect, id, setAskPreselect])
 
   const [draft, dispatch] = useReducer(askDraftReducer, initialTopics, createInitialAskState)
   const [validationError, setValidationError] = useState<string | null>(null)
+  const [validationFocusCount, setValidationFocusCount] = useState(0)
   const [submitError, setSubmitError] = useState<{
     message: string
     requiresSignIn: boolean
   } | null>(null)
   const [serverRequiredRecentConfirm, setServerRequiredRecentConfirm] = useState(false)
+  const [checkingActiveCall, setCheckingActiveCall] = useState(false)
 
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null)
   const validationRef = useRef<HTMLDivElement>(null)
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null)
+  // Synchronous guard against double-taps before React Query's isPending updates.
+  const isStartingRef = useRef(false)
 
   const sessionQuery = useSessionQuery()
   const branchQuery = useQuery({
@@ -169,8 +210,21 @@ export function AskRestaurantScreen() {
     enabled: Boolean(id),
   })
 
+  // Always check /session on mount so navigating away/returning or reloading detects an active call.
+  const { refetch: refetchSession } = sessionQuery
+  useEffect(() => {
+    void refetchSession()
+  }, [id, refetchSession])
+
   const session = sessionQuery.data
   const branch = branchQuery.data
+
+  // Clear unresolvedStart once the session confirms an active call exists.
+  useEffect(() => {
+    if (session?.activeCallId && unresolvedStart) {
+      setUnresolvedStart(null)
+    }
+  }, [session?.activeCallId, unresolvedStart, setUnresolvedStart])
 
   // Initialise spoken (branch default) and reading (interface language) once data loads.
   useEffect(() => {
@@ -205,23 +259,53 @@ export function AskRestaurantScreen() {
     }
   }, [draft.step])
 
+  // Move focus to the validation alert AFTER it has rendered in the DOM (Finding 15).
+  useEffect(() => {
+    if (validationError && validationFocusCount > 0) {
+      validationRef.current?.focus()
+    }
+  }, [validationError, validationFocusCount])
+
   const recentCheckWithin14Days =
     isWithin14Days(branch?.calling.lastPhoneCheckAt) || serverRequiredRecentConfirm
 
+  async function reconcileSessionAfterAmbiguity(intent: {
+    branchId: string
+    key: string
+    payload: StartCallRequest
+  }) {
+    setCheckingActiveCall(true)
+    try {
+      const freshSession = await getSession()
+      queryClient.setQueryData(queryKeys.session(), freshSession)
+      if (freshSession.activeCallId) {
+        setUnresolvedStart(null)
+        setSubmitError(null)
+      } else {
+        setUnresolvedStart({ ...intent, sessionCheckFailed: false })
+      }
+    } catch {
+      setUnresolvedStart({ ...intent, sessionCheckFailed: true })
+    } finally {
+      setCheckingActiveCall(false)
+    }
+  }
+
   const startCallMutation = useMutation({
-    mutationFn: async () => {
-      if (!branch) throw new Error('Branch not loaded')
-      const payload = buildStartCallPayload(draft, branch.id, recentCheckWithin14Days)
-      const resolved = resolveIdempotencyKey(idempotencyRef.current, payload)
-      idempotencyRef.current = { fingerprint: resolved.fingerprint, key: resolved.key }
-      dispatch({ type: 'set_idempotency', fingerprint: resolved.fingerprint, key: resolved.key })
-      return startCall(payload, resolved.key)
+    // Never queue outbound call starts for automatic replay when connectivity returns (Finding 5).
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async (vars: { payload: StartCallRequest; key: string }) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new OfflineMutationError()
+      }
+      return startCall(vars.payload, vars.key)
     },
     onMutate: () => {
       setSubmitError(null)
     },
     onSuccess: (response) => {
-      // Keep session cache up to date with active call and refreshed quota.
+      setUnresolvedStart(null)
       queryClient.setQueryData<SessionResponse>(queryKeys.session(), (current) => {
         if (!current) return current
         return {
@@ -232,45 +316,70 @@ export function AskRestaurantScreen() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
       void navigate(`/calls/${response.callId}/live`)
     },
-    onError: (error) => {
-      if (error instanceof ApiError) {
-        if (error.status === 401 || error.code === 'sign_in_required') {
-          setSubmitError({ message: t('errors.signInRequired'), requiresSignIn: true })
-          return
-        }
-        if (error.status === 403) {
-          setSubmitError({
-            message: error.sessionRefreshed
-              ? t('errors.sessionRefreshedRetry')
-              : t('errors.forbidden'),
-            requiresSignIn: false,
-          })
-          return
-        }
-        if (error.code === 'recent_check_exists') {
-          setServerRequiredRecentConfirm(true)
-          dispatch({ type: 'back_to_form' })
-          setSubmitError({ message: t('ask.startConflictRecent'), requiresSignIn: false })
-          return
-        }
-        if (error.code === 'quota_reached') {
-          setSubmitError({ message: t('ask.startQuotaReached'), requiresSignIn: false })
-          void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
-          return
-        }
-        if (error.code === 'rate_limited' && error.retryAfterSeconds) {
-          setSubmitError({
-            message: t('ask.startRateLimited', { seconds: error.retryAfterSeconds }),
-            requiresSignIn: false,
-          })
-          return
-        }
-        if (error.code === 'calls_disabled') {
-          setSubmitError({ message: t('ask.startCallsDisabled'), requiresSignIn: false })
-          return
-        }
+    onError: (error, vars) => {
+      if (error instanceof OfflineMutationError) {
+        setSubmitError({ message: t('ask.startOffline'), requiresSignIn: false })
+        return
       }
-      setSubmitError({ message: t('ask.startFailedGeneric'), requiresSignIn: false })
+
+      if (!isAmbiguousStartError(error)) {
+        // Definite server rejection: clear any unresolved start so the user can fix and retry.
+        setUnresolvedStart(null)
+
+        if (error instanceof ApiError) {
+          if (error.status === 401 || error.code === 'sign_in_required') {
+            setSubmitError({ message: t('errors.signInRequired'), requiresSignIn: true })
+            return
+          }
+          if (error.status === 403) {
+            setSubmitError({
+              message: error.sessionRefreshed
+                ? t('errors.sessionRefreshedRetry')
+                : t('errors.forbidden'),
+              requiresSignIn: false,
+            })
+            return
+          }
+          if (error.code === 'recent_check_exists') {
+            setServerRequiredRecentConfirm(true)
+            dispatch({ type: 'back_to_form' })
+            setSubmitError({ message: t('ask.startConflictRecent'), requiresSignIn: false })
+            return
+          }
+          if (error.code === 'quota_reached') {
+            setSubmitError({ message: t('ask.startQuotaReached'), requiresSignIn: false })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
+            return
+          }
+          if (error.code === 'rate_limited' && error.retryAfterSeconds) {
+            setSubmitError({
+              message: t('ask.startRateLimited', { seconds: error.retryAfterSeconds }),
+              requiresSignIn: false,
+            })
+            return
+          }
+          if (error.code === 'calls_disabled') {
+            setSubmitError({ message: t('ask.startCallsDisabled'), requiresSignIn: false })
+            return
+          }
+        }
+
+        setSubmitError({ message: t('ask.startFailedGeneric'), requiresSignIn: false })
+        return
+      }
+
+      // Ambiguous failure: server MAY have created the call. Lock original key/payload in memory
+      // and immediately refresh /session to look for an active call (Finding 4).
+      const intent = {
+        branchId: vars.payload.branchId,
+        key: vars.key,
+        payload: vars.payload,
+      }
+      setUnresolvedStart({ ...intent, sessionCheckFailed: false })
+      void reconcileSessionAfterAmbiguity(intent)
+    },
+    onSettled: () => {
+      isStartingRef.current = false
     },
   })
 
@@ -337,7 +446,8 @@ export function AskRestaurantScreen() {
   }
 
   const blockingReasons = getBlockingReasons(session, branch, t)
-  const canCall = blockingReasons.length === 0
+  const hasUnresolvedStart = unresolvedStart !== null && !session.activeCallId
+  const canCall = blockingReasons.length === 0 && !hasUnresolvedStart
   const unansweredSuggestions = getStillUnansweredTopics(branch, exploreState.topics)
   const groupedTopics = topicsByGroup()
   const severeAllergySelected = hasSevereAllergyTopic(draft.selectedTopics)
@@ -360,13 +470,13 @@ export function AskRestaurantScreen() {
 
     if (recentCheckWithin14Days && !draft.confirmRecentCheck) {
       setValidationError(t('ask.recentCheckRequiredError'))
-      validationRef.current?.focus()
+      setValidationFocusCount((c) => c + 1)
       return
     }
 
     if (!hasAnyQuestion) {
       setValidationError(t('ask.validationNoQuestion'))
-      validationRef.current?.focus()
+      setValidationFocusCount((c) => c + 1)
       return
     }
 
@@ -374,8 +484,31 @@ export function AskRestaurantScreen() {
   }
 
   function handleStartCall() {
-    if (!canCall || startCallMutation.isPending) return
-    startCallMutation.mutate()
+    if (!branch || !canCall || isStartingRef.current || startCallMutation.isPending) return
+    isStartingRef.current = true
+    const payload = buildStartCallPayload(draft, branch.id, recentCheckWithin14Days)
+    const resolved = resolveIdempotencyKey(idempotencyRef.current, payload)
+    idempotencyRef.current = { fingerprint: resolved.fingerprint, key: resolved.key }
+    dispatch({ type: 'set_idempotency', fingerprint: resolved.fingerprint, key: resolved.key })
+    startCallMutation.mutate({ payload, key: resolved.key })
+  }
+
+  function handleRetryUnresolvedStart() {
+    if (!unresolvedStart || isStartingRef.current || startCallMutation.isPending) return
+    isStartingRef.current = true
+    startCallMutation.mutate({
+      payload: unresolvedStart.payload,
+      key: unresolvedStart.key,
+    })
+  }
+
+  function handleCheckForActiveCall() {
+    if (!unresolvedStart || checkingActiveCall) return
+    void reconcileSessionAfterAmbiguity({
+      branchId: unresolvedStart.branchId,
+      key: unresolvedStart.key,
+      payload: unresolvedStart.payload,
+    })
   }
 
   function getIntroduceLabel(choice: IntroduceChoice): string {
@@ -394,6 +527,7 @@ export function AskRestaurantScreen() {
   const usedToday = session.calling.quota?.usedToday ?? 0
   const usedThisMonth = session.calling.quota?.usedThisMonth ?? 0
   const monthlyLimit = session.calling.quota?.monthlyLimit ?? 10
+  const activeCallBlocker = blockingReasons.find((r) => r.activeCallId)
 
   return (
     <div className="mx-auto max-w-[680px] px-5 pt-5 pb-6 md:pb-12">
@@ -435,13 +569,64 @@ export function AskRestaurantScreen() {
                   <li key={reason.id}>{reason.message}</li>
                 ))}
               </ul>
-              {blockingReasons.some((r) => r.requiresSignIn) ? (
-                <div className="pt-2">
+              <div className="flex flex-wrap gap-2.5 pt-2">
+                {activeCallBlocker?.activeCallId ? (
+                  <LinkButton
+                    to={`/calls/${activeCallBlocker.activeCallId}/live`}
+                    variant="primary"
+                  >
+                    {t('ask.openActiveCall')}
+                  </LinkButton>
+                ) : null}
+                {blockingReasons.some((r) => r.requiresSignIn) ? (
                   <LinkButton to="/sign-in" variant="primary">
                     {t('common.signIn')}
                   </LinkButton>
-                </div>
-              ) : null}
+                ) : null}
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Ambiguous / unresolved start reconciliation panel (Finding 4) */}
+      {hasUnresolvedStart ? (
+        <section
+          role="alert"
+          aria-labelledby="unresolved-start-heading"
+          className="ca-card mt-5 space-y-3 rounded-2xl border-2 border-unknown-text/50 bg-unknown p-4 text-unknown-text"
+        >
+          <div className="flex items-start gap-3">
+            <AlertIcon size={22} className="mt-0.5 shrink-0" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <h2 id="unresolved-start-heading" className="m-0 text-lg font-bold text-unknown-text">
+                {t('ask.startUncertainTitle')}
+              </h2>
+              <p className="m-0 text-sm font-medium leading-relaxed">
+                {unresolvedStart.sessionCheckFailed
+                  ? t('ask.startUncertainSessionFailed')
+                  : t('ask.startUncertainNoActive')}
+              </p>
+              <div className="flex flex-wrap gap-2.5 pt-1">
+                <Button
+                  variant="primary"
+                  disabled={checkingActiveCall || startCallMutation.isPending}
+                  onClick={handleCheckForActiveCall}
+                >
+                  {checkingActiveCall
+                    ? t('ask.checkingActiveCallButton')
+                    : t('ask.checkActiveCallButton')}
+                </Button>
+                <Button
+                  variant="secondary"
+                  disabled={checkingActiveCall || startCallMutation.isPending}
+                  onClick={handleRetryUnresolvedStart}
+                >
+                  {startCallMutation.isPending
+                    ? t('ask.startingCallButton')
+                    : t('ask.retrySameCallButton')}
+                </Button>
+              </div>
             </div>
           </div>
         </section>
@@ -476,16 +661,30 @@ export function AskRestaurantScreen() {
                   key={report.id}
                   className="rounded-xl border border-border-subtle bg-canvas p-3"
                 >
-                  <p className="m-0 text-xs font-bold text-ink-secondary">
-                    {t('restaurant.reportDateLabel', {
-                      date: formatLocalDate(report.observedAt, branch.timeZone),
-                    })}
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="m-0 text-xs font-bold text-ink-secondary">
+                      {t('restaurant.reportDateLabel', {
+                        date: formatLocalDate(report.observedAt, branch.timeZone),
+                      })}
+                    </p>
+                    {isOlderThan90Days(report.observedAt) ? (
+                      <StatusBadge label={t('warnings.outOfDate')} tone="unknown" icon="info" />
+                    ) : null}
+                  </div>
                   <ul className="mt-2 mb-0 space-y-2 pl-0 list-none">
                     {report.findings.map((finding) => (
                       <li key={`${report.id}-${finding.topic}`} className="text-sm text-ink">
-                        <span className="font-bold">{TOPICS[finding.topic].label}: </span>
-                        <span>{finding.text}</span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold">{TOPICS[finding.topic].label}:</span>
+                          {finding.status === 'unsure' ? (
+                            <StatusBadge
+                              label={t('restaurant.staffUnsure')}
+                              tone="unknown"
+                              icon="info"
+                            />
+                          ) : null}
+                        </div>
+                        <span className="block">{finding.text}</span>
                         {finding.caveats.length > 0 ? (
                           <span className="block text-xs text-ink-secondary">
                             {finding.caveats.join(' ')}
@@ -521,7 +720,7 @@ export function AskRestaurantScreen() {
         </section>
       ) : null}
 
-      {/* Inline server submit error */}
+      {/* Inline server submit error (definite rejections / offline) */}
       {submitError ? (
         <div className="mt-5">
           <ErrorNotice
@@ -952,7 +1151,7 @@ export function AskRestaurantScreen() {
             <Button
               variant="secondary"
               fullWidth
-              disabled={startCallMutation.isPending}
+              disabled={startCallMutation.isPending || hasUnresolvedStart}
               onClick={() => {
                 setSubmitError(null)
                 dispatch({ type: 'back_to_form' })

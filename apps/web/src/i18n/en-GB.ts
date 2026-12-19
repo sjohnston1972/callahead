@@ -238,6 +238,9 @@ export const enGB = {
     reasonNoPhone: 'This restaurant does not have a phone number listed.',
     reasonDoNotCall: 'This restaurant has asked not to receive calls from CallAhead.',
     reasonUnsupportedCountry: 'Calls to restaurants in this country are not supported yet.',
+    reasonActiveCall:
+      'A call is already in progress. Open it or wait for it to finish before starting another.',
+    openActiveCall: 'Open live call',
     recentCheckTitle: 'This restaurant was checked by phone recently',
     recentCheckBody:
       'Staff were last called on {{date}}. Review the existing report below before deciding whether to call again.',
@@ -293,7 +296,17 @@ export const enGB = {
     editQuestionsButton: 'Edit questions',
     startFailedTitle: 'Could not start the call',
     startFailedGeneric:
-      'Something went wrong while starting the call. You can try again without starting a second call.',
+      'Something went wrong while starting the call. Check your connection and try again.',
+    startOffline:
+      'You appear to be offline. Connect to the internet and try again when you are ready.',
+    startUncertainTitle: 'We are not sure whether the call started',
+    startUncertainNoActive:
+      'The connection dropped before we received a reply. No active call was found in your session yet. Check again or try the same request again without starting a second call.',
+    startUncertainSessionFailed:
+      'The connection dropped before we received a reply, and we could not check your session. Check your connection, then check for an active call or try the same request again.',
+    checkActiveCallButton: 'Check for an active call',
+    checkingActiveCallButton: 'Checking...',
+    retrySameCallButton: 'Try same request again',
     startRateLimited: 'Too many call requests right now. Please try again in {{seconds}} seconds.',
     startQuotaReached: 'You have reached your call limit and cannot start another call right now.',
     startCallsDisabled: 'Calling is currently disabled.',
@@ -306,6 +319,9 @@ export const enGB = {
     errorTitle: 'Could not load this call',
     notFoundTitle: 'Call not found',
     notFoundDescription: 'We could not find a call with that address.',
+    recoveryActiveWarning: 'Connection lost. The call may still be active.',
+    recoveryEndingRequested:
+      'Ending requested. Trying to load the latest call status...',
     elapsedLabel: 'Call duration',
     languagePair: '{{spoken}} to {{reading}}',
     speakerAssistant: 'Assistant',
@@ -315,6 +331,7 @@ export const enGB = {
     translationUncertain: 'Uncertain translation',
     translationFailed: 'Translation failed. Showing original words.',
     originalLabel: 'Original ({{lang}})',
+    captionCorrectedAnnouncement: 'Correction: {{text}}',
     reconnectingTitle: 'Reconnecting...',
     reconnectingBody: 'Connection lost. The call may still be active.',
     reconnectedAnnouncement: 'Connection restored.',
@@ -325,6 +342,13 @@ export const enGB = {
     captionsEmpty: 'Waiting for the conversation to begin...',
     newCaptionsButton: 'New captions',
     findingsSoFarHeading: 'Answers so far',
+    findingsProvisionalNote:
+      'These answers are not checked until the call ends. Check the final summary before relying on them.',
+    findingsCheckedHeading: 'Checked answers',
+    finalAnswersLoading: 'Checking final answers...',
+    finalAnswersLoadErrorTitle: 'Could not load the final checked answers',
+    finalAnswersLoadErrorBody:
+      'Answers from during the call are hidden until the checked summary loads. Try again.',
     followUpHeading: 'Type a follow-up',
     followUpLabel: 'Ask a follow-up question',
     followUpPlaceholder: 'Type a short question for the agent to ask staff...',
@@ -338,8 +362,15 @@ export const enGB = {
     followUpStatusAccepted: 'Accepted. Waiting for a pause to ask.',
     followUpStatusSpoken: 'Spoken to staff',
     followUpStatusFailed: 'Not asked. This question was not asked on the call.',
+    followUpStatusUncertain: 'We could not confirm that this was sent.',
+    followUpStatusNotSent: 'This question was not sent. Try again when ready.',
     followUpRetryButton: 'Retry sending',
-    followUpSendError: 'Could not send your follow-up question. Your text has been kept so you can try again.',
+    followUpCheckAndRetryButton: 'Check and try again',
+    followUpResendButton: 'Send again',
+    followUpSendError:
+      'We could not confirm that this was sent. Your text has been kept so you can check and try again.',
+    followUpOfflineError:
+      'You appear to be offline. Connect to the internet and try again when you are ready.',
     endCallButton: 'End call',
     endingCallButton: 'Ending...',
     endDialogTitle: 'End this call?',
@@ -349,6 +380,8 @@ export const enGB = {
     endDialogKeepGoing: 'Keep call going',
     endCallError:
       'Could not reach CallAhead to end the call. The call may still be active. Try again.',
+    endCallOfflineError:
+      'You appear to be offline. We could not reach CallAhead to end the call. The call may still be active. Try again when you are back online.',
     viewSummaryButton: 'View call summary',
     completeAnnouncement: 'Call complete. You can now view the call summary.',
   },
@@ -359,15 +392,20 @@ export const enGB = {
     notFoundTitle: 'Call summary not found',
     notFoundDescription: 'We could not find a summary for that call.',
     stillActiveNotice: 'This call is still in progress.',
+    stillActiveHint: 'Checked answers and sharing will appear here once the call ends.',
     goToLiveCall: 'Go to live call',
     sourceStaffReport: 'Staff report',
     privateNotice: 'Saved privately to your account.',
+    publishedNotice:
+      'Selected answers from this call have been published as an anonymous staff report.',
+    withdrawnNotice:
+      'The published report from this call has been withdrawn. This summary stays private to your account.',
     overviewHeading: 'Summary',
     groupFood: 'Food allergies',
     groupAccess: 'Access',
     groupCustom: 'Your questions',
     customQuestionTopic: 'Your question',
-    questionAskedLabel: 'Question asked',
+    questionAskedLabel: 'Question',
     sourceLabel: 'Source: {{source}}',
     source_staff: 'Staff',
     source_website: 'Website',

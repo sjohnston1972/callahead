@@ -344,4 +344,149 @@ describe('Call scripts, contract schemas, and strict call mocks', () => {
       sendFollowUp(started.callId, { clientMessageId: 'cm-late', text: 'Late?' }, 'cm-late'),
     ).rejects.toMatchObject({ status: 409 })
   })
+
+  it('Finding 14: mock generates captions, findings, and summary strictly from confirmed questions', () => {
+    const nowIso = '2026-12-19T14:00:00Z'
+
+    // 1. Custom-only Casa Lima call produces NO standard findings
+    const customOnly = buildCallScript({
+      scenario: 'casa_lima',
+      questionIds: [],
+      customQuestion: 'Do you serve oat milk?',
+      spokenLang: 'pt-PT',
+      readingLang: 'en-GB',
+      nowIso,
+    })
+    const customOnlyFindings = customOnly.steps
+      .filter((s) => s.event.type === 'finding')
+      .map((s) => (s.event.type === 'finding' ? s.event.finding : null))
+      .filter(Boolean)
+    expect(customOnlyFindings.length).toBeGreaterThan(0)
+    expect(customOnlyFindings.every((f) => f?.questionId === 'custom')).toBe(true)
+    expect(customOnlyFindings[0]?.text).toContain('You asked: "Do you serve oat milk?"')
+    expect(customOnly.summaryText?.toLowerCase()).not.toContain('peanut')
+
+    // 2. Tree-nut-only Casa Lima call produces NO peanut captions, findings, or overview text
+    const treeNutOnly = buildCallScript({
+      scenario: 'casa_lima',
+      questionIds: ['tree_nuts'],
+      spokenLang: 'pt-PT',
+      readingLang: 'en-GB',
+      nowIso,
+    })
+    const allTreeNutStrings = collectStrings(treeNutOnly).join(' ').toLowerCase()
+    expect(allTreeNutStrings).not.toContain('peanut')
+    expect(allTreeNutStrings).not.toContain('amendoim')
+    expect(allTreeNutStrings).not.toContain('wheelchair')
+
+    // 3. failed_partial with access topic first produces access wording, not ingredient allergen wording
+    const failedAccess = buildCallScript({
+      scenario: 'failed_partial',
+      questionIds: ['step_free_route', 'accessible_toilet'],
+      spokenLang: 'pt-PT',
+      readingLang: 'en-GB',
+      nowIso,
+    })
+    const failedAccessFindings = failedAccess.steps
+      .filter((s) => s.event.type === 'finding')
+      .map((s) => (s.event.type === 'finding' ? s.event.finding : null))
+      .filter(Boolean)
+    expect(failedAccessFindings[0]?.topic).toBe('step_free_route')
+    expect(failedAccessFindings[0]?.text.toLowerCase()).not.toContain('allergen')
+    expect(failedAccessFindings[0]?.text.toLowerCase()).not.toContain('dessert')
+  })
+
+  it('Mock real server behaviours: downgrades provisional finding during summarising, embeds follow-up question text, handles spoken -> accepted -> spoken, HTTP failed, early SSE events, and non-colliding IDs', async () => {
+    // 1. Casa Lima downgrades cross_contact from answered (provisional) to unsure during summarising
+    const plan = buildCallScript({
+      scenario: 'casa_lima',
+      questionIds: ['cross_contact'],
+      spokenLang: 'pt-PT',
+      readingLang: 'en-GB',
+      nowIso: '2026-12-19T14:00:00Z',
+    })
+    const summarisingIdx = plan.steps.findIndex(
+      (s) => s.event.type === 'state' && s.event.state === 'summarising',
+    )
+    expect(summarisingIdx).toBeGreaterThan(-1)
+    const beforeSummarising = plan.steps
+      .slice(0, summarisingIdx)
+      .filter((s) => s.event.type === 'finding' && s.event.finding.topic === 'cross_contact')
+    const duringSummarising = plan.steps
+      .slice(summarisingIdx)
+      .filter((s) => s.event.type === 'finding' && s.event.finding.topic === 'cross_contact')
+    expect(beforeSummarising[0]?.event.type === 'finding' && beforeSummarising[0].event.finding.status).toBe('answered')
+    expect(duringSummarising[0]?.event.type === 'finding' && duringSummarising[0].event.finding.status).toBe('unsure')
+
+    // 2. Non-colliding call IDs across calls
+    await getSession()
+    const c1 = await startCall(
+      {
+        branchId: 'branch-casa-lima',
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['peanuts'],
+      },
+      'key-non-collide-1',
+    )
+    const c2 = await startCall(
+      {
+        branchId: 'branch-casa-lima',
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['peanuts'],
+      },
+      'key-non-collide-2',
+    )
+    expect(c1.callId).not.toBe(c2.callId)
+
+    // 3. Follow-up real server behaviours over SSE on a connected call
+    const adapter = new EventSourceCallStreamAdapter()
+    const statuses: string[] = []
+    let customFindingText = ''
+
+    await new Promise<void>((resolve, reject) => {
+      let followUpSent = false
+      const timeout = setTimeout(() => {
+        sub.close()
+        reject(new Error(`Timed out; statuses=${statuses.join(',')}`))
+      }, 6000)
+
+      const sub = adapter.subscribe(c1.callId, 0, {
+        onEvent: (event) => {
+          if (event.type === 'state' && event.state === 'connected' && !followUpSent) {
+            followUpSent = true
+            // Send HTTP failed follow-up
+            void sendFollowUp(
+              c1.callId,
+              { clientMessageId: 'cm-http-fail', text: 'force-http-fail question?' },
+              'cm-http-fail',
+            ).then((res) => {
+              expect(res.status).toBe('failed')
+            })
+            // Send normal follow-up that does spoken -> accepted -> spoken and embeds You asked: "..."
+            void sendFollowUp(
+              c1.callId,
+              { clientMessageId: 'cm-normal', text: 'Do you use a separate fryer?' },
+              'cm-normal',
+            )
+          }
+          if (event.type === 'message') {
+            statuses.push(event.status)
+          }
+          if (event.type === 'finding' && event.finding.questionId === 'custom') {
+            customFindingText = event.finding.text
+            clearTimeout(timeout)
+            sub.close()
+            resolve()
+          }
+        },
+        onError: () => undefined,
+      })
+    })
+
+    // Observed spoken -> accepted -> spoken transition!
+    expect(statuses).toEqual(['spoken', 'accepted', 'spoken'])
+    expect(customFindingText).toContain('You asked: "Do you use a separate fryer?"')
+  })
 })

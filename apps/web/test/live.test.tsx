@@ -396,7 +396,7 @@ describe('Live call screen (/calls/:id/live)', () => {
     expect(screen.queryByRole('button', { name: 'New captions' })).not.toBeInTheDocument()
   })
 
-  it('reuses clientMessageId when retrying a failed follow-up and blocks follow-ups when not connected', async () => {
+  it('reuses clientMessageId when checking/retrying an uncertain follow-up and blocks follow-ups when not connected', async () => {
     const user = userEvent.setup()
     seedMockCall(makeBaseSnapshot({ id: 'call-fu-1', state: 'connected' }))
     const stream = createManualStreamAdapter()
@@ -429,12 +429,15 @@ describe('Live call screen (/calls/:id/live)', () => {
     await user.type(input, 'Is the fryer shared?')
     await user.click(screen.getByRole('button', { name: 'Send' }))
 
-    // Failed send preserves text and says question was not asked
-    expect(await screen.findByText(/Not asked\. This question was not asked/i)).toBeInTheDocument()
+    // Ambiguous 500 preserves text and says delivery could not be confirmed (NOT "Not asked")
+    expect(
+      await screen.findByText('We could not confirm that this was sent.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Not asked\. This question was not asked/i)).not.toBeInTheDocument()
     expect(input).toHaveValue('Is the fryer shared?')
 
-    // Retry reuses the EXACT same clientMessageId
-    await user.click(screen.getByRole('button', { name: 'Retry sending' }))
+    // Check and try again reuses the EXACT same clientMessageId
+    await user.click(screen.getByRole('button', { name: 'Check and try again' }))
     expect(
       await screen.findByText('Accepted. Waiting for a pause to ask.'),
     ).toBeInTheDocument()
@@ -603,5 +606,707 @@ describe('Live call screen (/calls/:id/live)', () => {
       'href',
       '/calls/call-banner-1/live',
     )
+  })
+
+  it('Finding 1: renders every caveat next to its answer on Live and notes that answers are not checked until the call ends', async () => {
+    seedMockCall(
+      makeBaseSnapshot({
+        id: 'call-caveats-live',
+        state: 'connected',
+        findings: [
+          {
+            id: 'f-peanuts-live',
+            questionId: 'peanuts',
+            topic: 'peanuts',
+            status: 'answered',
+            value: 'partial',
+            text: 'Grilled dishes can be prepared without peanuts.',
+            caveats: ['Confirm daily specials with kitchen staff before ordering.'],
+            source: 'staff',
+            observedAt: '2026-12-19T14:00:20Z',
+            eligibleForSharing: true,
+          },
+        ],
+      }),
+    )
+    const stream = createManualStreamAdapter()
+    renderLiveWithAdapter('call-caveats-live', stream.adapter)
+
+    expect(await screen.findByText('Grilled dishes can be prepared without peanuts.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Confirm daily specials with kitchen staff before ordering.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/not checked until the call ends/i)).toBeInTheDocument()
+  })
+
+  it('Finding 2 (most important): hides favourable provisional answers when downgraded during summarising and final snapshot load fails, then recovers on Try again', async () => {
+    const user = userEvent.setup()
+    seedMockCall(
+      makeBaseSnapshot({
+        id: 'call-downgrade-fail',
+        state: 'connected',
+        lastSeq: 2,
+        findings: [
+          {
+            id: 'f-cross-prov',
+            questionId: 'cross_contact',
+            topic: 'cross_contact',
+            status: 'answered',
+            value: 'yes',
+            text: 'Provisional: kitchen keeps all utensils separate from peanuts.',
+            caveats: ['Not yet checked with the chef.'],
+            source: 'staff',
+            observedAt: '2026-12-19T14:00:20Z',
+            eligibleForSharing: true,
+          },
+        ],
+      }),
+    )
+    const stream = createManualStreamAdapter()
+
+    let failFinalSnapshot = false
+    let snapshotRequests = 0
+    const finalSnapshot = makeBaseSnapshot({
+      id: 'call-downgrade-fail',
+      state: 'complete',
+      lastSeq: 12,
+      revision: 3,
+      endedAt: '2026-12-19T14:01:00Z',
+      findings: [
+        {
+          id: 'f-cross-prov',
+          questionId: 'cross_contact',
+          topic: 'cross_contact',
+          status: 'unsure',
+          value: 'unknown',
+          text: 'Staff were unsure whether utensils, surfaces or frying oil are kept separate.',
+          caveats: ['Ask to speak to the chef before ordering.'],
+          source: 'staff',
+          observedAt: '2026-12-19T14:00:55Z',
+          eligibleForSharing: true,
+        },
+      ],
+    })
+
+    server.use(
+      http.get(`${API_BASE}/calls/call-downgrade-fail`, () => {
+        snapshotRequests += 1
+        if (snapshotRequests === 1) {
+          return HttpResponse.json(
+            makeBaseSnapshot({
+              id: 'call-downgrade-fail',
+              state: 'connected',
+              lastSeq: 2,
+              findings: [
+                {
+                  id: 'f-cross-prov',
+                  questionId: 'cross_contact',
+                  topic: 'cross_contact',
+                  status: 'answered',
+                  value: 'yes',
+                  text: 'Provisional: kitchen keeps all utensils separate from peanuts.',
+                  caveats: ['Not yet checked with the chef.'],
+                  source: 'staff',
+                  observedAt: '2026-12-19T14:00:20Z',
+                  eligibleForSharing: true,
+                },
+              ],
+            }),
+          )
+        }
+        if (failFinalSnapshot) {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'Snapshot unavailable' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json(finalSnapshot)
+      }),
+    )
+
+    renderLiveWithAdapter('call-downgrade-fail', stream.adapter)
+    expect(
+      await screen.findByText('Provisional: kitchen keeps all utensils separate from peanuts.'),
+    ).toBeInTheDocument()
+
+    // Now the call enters summarising and completes while the terminal snapshot request fails!
+    failFinalSnapshot = true
+    act(() => {
+      stream.emitEvent({
+        callId: 'call-downgrade-fail',
+        seq: 10,
+        at: '2026-12-19T14:00:50Z',
+        type: 'state',
+        state: 'summarising',
+      })
+      stream.emitEvent({
+        callId: 'call-downgrade-fail',
+        seq: 11,
+        at: '2026-12-19T14:01:00Z',
+        type: 'state',
+        state: 'complete',
+      })
+    })
+
+    // The favourable provisional answer MUST NOT remain anywhere on the page!
+    expect(
+      await screen.findByRole('button', { name: 'Try again' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Provisional: kitchen keeps all utensils separate from peanuts/i),
+    ).not.toBeInTheDocument()
+
+    // Server recovers -> clicking Try again loads the authoritative terminal snapshot
+    failFinalSnapshot = false
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(
+      await screen.findByText(
+        'Staff were unsure whether utensils, surfaces or frying oil are kept separate.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Staff unsure')).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Provisional: kitchen keeps all utensils separate from peanuts/i),
+    ).not.toBeInTheDocument()
+  })
+
+  it('Finding 3: resets state, drafts, and dialogs when navigating between live call IDs', async () => {
+    const user = userEvent.setup()
+    seedMockCall(
+      makeBaseSnapshot({
+        id: 'call-a',
+        branch: {
+          id: 'branch-casa-lima',
+          name: 'Casa Lima',
+          address: 'Rua A',
+          timeZone: 'Europe/Lisbon',
+        },
+        captions: [
+          {
+            utteranceId: 'u-a1',
+            final: true,
+            speaker: 'staff',
+            original: 'Casa Lima caption',
+            originalLang: 'pt-PT',
+            translated: 'Casa Lima caption',
+            translationStatus: 'not_needed',
+          },
+        ],
+      }),
+    )
+
+    // Call B fails to load its snapshot
+    server.use(
+      http.get(`${API_BASE}/calls/call-b`, () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'Failed to load B' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    const stream = createManualStreamAdapter()
+    const client = createAppQueryClient()
+
+    function NavWrapper() {
+      return (
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/calls/call-a/live']}>
+            <Routes>
+              <Route
+                path="/calls/:id/live"
+                element={
+                  <div>
+                    <a href="/calls/call-b/live">Switch</a>
+                    <LiveCallScreen streamAdapter={stream.adapter} />
+                  </div>
+                }
+              />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      )
+    }
+
+    // Use Link from react-router via App instead so navigation stays in-router
+    const { unmount } = render(<NavWrapper />)
+    expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
+    unmount()
+
+    // Test real SPA route transition using App and ActiveCallBanner!
+    seedMockCall(
+      makeBaseSnapshot({
+        id: 'call-a',
+        branch: {
+          id: 'branch-casa-lima',
+          name: 'Casa Lima',
+          address: 'Rua A',
+          timeZone: 'Europe/Lisbon',
+        },
+        captions: [
+          {
+            utteranceId: 'u-a1',
+            final: true,
+            speaker: 'staff',
+            original: 'Casa Lima caption',
+            originalLang: 'pt-PT',
+            translated: 'Casa Lima caption',
+            translationStatus: 'not_needed',
+          },
+        ],
+      }),
+    )
+
+    // Session points to call-b as the active call so ActiveCallBanner links directly from /calls/call-a/live to /calls/call-b/live!
+    server.use(
+      http.get(`${API_BASE}/session`, () =>
+        HttpResponse.json({
+          user: { id: 'u-1', email: 'diner@example.com', isDemo: false },
+          csrfToken: 'csrf-switch',
+          activeCallId: 'call-b',
+          languages: { spoken: ['pt-PT', 'en-GB'], reading: ['en-GB', 'pt-PT'] },
+          calling: {
+            allowed: true,
+            quota: { usedToday: 1, dailyLimit: 3, usedThisMonth: 1, monthlyLimit: 10 },
+          },
+        }),
+      ),
+      http.get(`${API_BASE}/calls/call-b`, () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'Failed to load B' } },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    render(<App queryClient={createAppQueryClient()} initialEntries={['/calls/call-a/live']} />)
+    expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
+    expect(screen.getByText('Casa Lima caption')).toBeInTheDocument()
+
+    // Type a draft and click the ActiveCallBanner link to /calls/call-b/live
+    await user.type(screen.getByLabelText('Ask a follow-up question'), 'Draft for Casa Lima')
+    await user.click(await screen.findByRole('link', { name: 'Return to live call' }))
+
+    // When call-b fails to load, Casa Lima MUST NOT stay visible!
+    expect(
+      await screen.findByRole('heading', { name: 'Could not load this call' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Casa Lima')).not.toBeInTheDocument()
+    expect(screen.queryByText('Casa Lima caption')).not.toBeInTheDocument()
+    expect(screen.queryByDisplayValue('Draft for Casa Lima')).not.toBeInTheDocument()
+  })
+
+  it('Finding 6: buffers early SSE message events before HTTP reply, preserves draft on HTTP failed, distinguishes uncertain delivery, and handles spoken -> accepted', async () => {
+    const user = userEvent.setup()
+    seedMockCall(makeBaseSnapshot({ id: 'call-fu-edges', state: 'connected', lastSeq: 2 }))
+    const stream = createManualStreamAdapter()
+
+    let resolveEarlyPost: ((res: Response) => void) | null = null
+    let mode: 'early_spoken' | 'http_failed' | 'ambiguous_500' | 'resend_ok' = 'early_spoken'
+    const capturedClientIds: string[] = []
+
+    server.use(
+      http.post(`${API_BASE}/calls/call-fu-edges/follow-ups`, async ({ request }) => {
+        const body = (await request.json()) as { clientMessageId: string; text: string }
+        capturedClientIds.push(body.clientMessageId)
+
+        if (mode === 'early_spoken') {
+          return new Promise<Response>((resolve) => {
+            resolveEarlyPost = resolve
+          })
+        }
+        if (mode === 'http_failed') {
+          return HttpResponse.json({ messageId: 'msg-failed-1', status: 'failed' }, { status: 201 })
+        }
+        if (mode === 'ambiguous_500') {
+          return HttpResponse.json(
+            { error: { code: 'internal', message: 'Gateway lost response' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json({ messageId: 'msg-resend-2', status: 'accepted' }, { status: 201 })
+      }),
+    )
+
+    renderLiveWithAdapter('call-fu-edges', stream.adapter)
+    await screen.findByText('Casa Lima')
+
+    // 1. Early SSE 'spoken' event arrives BEFORE HTTP reply returns messageId!
+    const input = screen.getByLabelText('Ask a follow-up question')
+    await user.type(input, 'Early event question?')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+
+    act(() => {
+      stream.emitEvent({
+        callId: 'call-fu-edges',
+        seq: 5,
+        at: '2026-12-19T14:00:20Z',
+        type: 'message',
+        messageId: 'msg-early-1',
+        status: 'spoken',
+      })
+    })
+
+    // Now the delayed HTTP reply arrives saying 'accepted'
+    await act(async () => {
+      resolveEarlyPost?.(
+        HttpResponse.json({ messageId: 'msg-early-1', status: 'accepted' }, { status: 201 }),
+      )
+    })
+
+    // Reconciled status MUST be 'Spoken to staff', NOT stuck on 'Accepted'!
+    expect(await screen.findByText('Spoken to staff')).toBeInTheDocument()
+
+    // 2. Follow-up can go from spoken BACK to accepted on SSE (staff interruption)
+    act(() => {
+      stream.emitEvent({
+        callId: 'call-fu-edges',
+        seq: 6,
+        at: '2026-12-19T14:00:22Z',
+        type: 'message',
+        messageId: 'msg-early-1',
+        status: 'accepted',
+      })
+    })
+    expect(screen.getByText('Accepted. Waiting for a pause to ask.')).toBeInTheDocument()
+
+    // 3. HTTP success with status: 'failed' MUST preserve user draft text, say "Not asked", and resend with a FRESH clientMessageId!
+    mode = 'http_failed'
+    await user.type(input, 'Server rejected question?')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+
+    expect(
+      await screen.findByText(/Not asked\. This question was not asked on the call\./i),
+    ).toBeInTheDocument()
+    expect(input).toHaveValue('Server rejected question?')
+
+    // Explicitly resending a confirmed server failure uses a NEW clientMessageId
+    mode = 'resend_ok'
+    const failedClientId = capturedClientIds[capturedClientIds.length - 1]
+    await user.click(screen.getByRole('button', { name: /Send again/i }))
+    expect(capturedClientIds[capturedClientIds.length - 1]).not.toBe(failedClientId)
+
+    // 4. Ambiguous 500 failure MUST NOT say "Not asked" — must say "We could not confirm that this was sent."
+    mode = 'ambiguous_500'
+    await user.clear(input)
+    await user.type(input, 'Lost response question?')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+
+    expect(
+      await screen.findByText('We could not confirm that this was sent.'),
+    ).toBeInTheDocument()
+  })
+
+  it('Finding 8: rejects older snapshots so they cannot overwrite newer stream corrections', () => {
+    const initial = createLiveCallStateFromSnapshot(
+      makeBaseSnapshot({
+        lastSeq: 5,
+        revision: 1,
+        captions: [
+          {
+            utteranceId: 'u-corr',
+            final: true,
+            speaker: 'assistant',
+            original: 'Original uncorrected text',
+            originalLang: 'pt-PT',
+            translated: 'Original uncorrected text',
+            translationStatus: 'ok',
+          },
+        ],
+        findings: [
+          {
+            id: 'f-1',
+            questionId: 'peanuts',
+            topic: 'peanuts',
+            status: 'answered',
+            value: 'yes',
+            text: 'Favourable provisional answer',
+            caveats: [],
+            source: 'staff',
+            observedAt: '2026-12-19T14:00:20Z',
+            eligibleForSharing: true,
+          },
+        ],
+      }),
+    )
+
+    // Stream delivers newer correction (seq 8 & 9)
+    const afterCaptionCorr = liveCallReducer(initial, {
+      type: 'apply_event',
+      event: {
+        callId: 'call-unit-1',
+        seq: 8,
+        at: '2026-12-19T14:00:30Z',
+        type: 'caption',
+        utteranceId: 'u-corr',
+        final: true,
+        speaker: 'assistant',
+        original: 'Corrected shorter text',
+        originalLang: 'pt-PT',
+        translated: 'Corrected shorter text',
+        translationStatus: 'ok',
+      },
+    })
+    const afterFindingDowngrade = liveCallReducer(afterCaptionCorr, {
+      type: 'apply_event',
+      event: {
+        callId: 'call-unit-1',
+        seq: 9,
+        at: '2026-12-19T14:00:31Z',
+        type: 'finding',
+        finding: {
+          id: 'f-1',
+          questionId: 'peanuts',
+          topic: 'peanuts',
+          status: 'unsure',
+          value: 'unknown',
+          text: 'Downgraded to unsure',
+          caveats: ['Check with chef'],
+          source: 'staff',
+          observedAt: '2026-12-19T14:00:31Z',
+          eligibleForSharing: true,
+        },
+      },
+    })
+
+    // An older fallback snapshot (lastSeq: 5) arrives late -> MUST NOT overwrite newer corrections!
+    const afterStaleSnapshot = liveCallReducer(afterFindingDowngrade, {
+      type: 'hydrate_snapshot',
+      snapshot: makeBaseSnapshot({
+        lastSeq: 5,
+        revision: 1,
+        captions: [
+          {
+            utteranceId: 'u-corr',
+            final: true,
+            speaker: 'assistant',
+            original: 'Original uncorrected text',
+            originalLang: 'pt-PT',
+            translated: 'Original uncorrected text',
+            translationStatus: 'ok',
+          },
+        ],
+        findings: [
+          {
+            id: 'f-1',
+            questionId: 'peanuts',
+            topic: 'peanuts',
+            status: 'answered',
+            value: 'yes',
+            text: 'Favourable provisional answer',
+            caveats: [],
+            source: 'staff',
+            observedAt: '2026-12-19T14:00:20Z',
+            eligibleForSharing: true,
+          },
+        ],
+      }),
+    })
+
+    expect(afterStaleSnapshot?.captions[0]?.translated).toBe('Corrected shorter text')
+    expect(afterStaleSnapshot?.findings[0]?.status).toBe('unsure')
+    expect(afterStaleSnapshot?.findings[0]?.text).toBe('Downgraded to unsure')
+  })
+
+  it('Finding 12: offers End call on the recovery screen when initial snapshot fails for an active call', async () => {
+    const user = userEvent.setup()
+    let endCalls = 0
+    server.use(
+      http.get(`${API_BASE}/session`, () =>
+        HttpResponse.json({
+          user: { id: 'u-1', email: 'diner@example.com', isDemo: false },
+          csrfToken: 'csrf-recovery-end',
+          activeCallId: 'call-lost-snap',
+          languages: { spoken: ['pt-PT', 'en-GB'], reading: ['en-GB', 'pt-PT'] },
+          calling: {
+            allowed: true,
+            quota: { usedToday: 1, dailyLimit: 3, usedThisMonth: 1, monthlyLimit: 10 },
+          },
+        }),
+      ),
+      http.get(`${API_BASE}/calls/call-lost-snap`, () =>
+        HttpResponse.json(
+          { error: { code: 'internal', message: 'Temporary snapshot outage' } },
+          { status: 500 },
+        ),
+      ),
+      http.post(`${API_BASE}/calls/call-lost-snap/end`, () => {
+        endCalls += 1
+        return HttpResponse.json({ state: 'ending' }, { status: 202 })
+      }),
+    )
+
+    const stream = createManualStreamAdapter()
+    renderLiveWithAdapter('call-lost-snap', stream.adapter)
+
+    expect(
+      await screen.findByRole('heading', { name: 'Could not load this call' }),
+    ).toBeInTheDocument()
+    const endBtn = await screen.findByRole('button', { name: 'End call' })
+    await user.click(endBtn)
+    const dialog = screen.getByRole('dialog', { name: 'End this call?' })
+    await user.click(within(dialog).getByRole('button', { name: 'End call now' }))
+
+    expect(endCalls).toBe(1)
+  })
+
+  it('Finding 5 (live): rejects offline follow-ups and End call immediately without queuing for auto-replay when back online', async () => {
+    const user = userEvent.setup()
+    seedMockCall(makeBaseSnapshot({ id: 'call-offline-live', state: 'connected' }))
+    const stream = createManualStreamAdapter()
+    let followUpPosts = 0
+    let endPosts = 0
+
+    server.use(
+      http.post(`${API_BASE}/calls/call-offline-live/follow-ups`, () => {
+        followUpPosts += 1
+        return HttpResponse.json({ messageId: 'm-off', status: 'accepted' }, { status: 201 })
+      }),
+      http.post(`${API_BASE}/calls/call-offline-live/end`, () => {
+        endPosts += 1
+        return HttpResponse.json({ state: 'ending' }, { status: 202 })
+      }),
+    )
+
+    renderLiveWithAdapter('call-offline-live', stream.adapter)
+    await screen.findByText('Casa Lima')
+
+    const originalOnLine = navigator.onLine
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+    window.dispatchEvent(new Event('offline'))
+
+    try {
+      const input = screen.getByLabelText('Ask a follow-up question')
+      await user.type(input, 'Offline question?')
+      await user.click(screen.getByRole('button', { name: 'Send' }))
+
+      expect(await screen.findByText(/You appear to be offline/i)).toBeInTheDocument()
+      expect(screen.queryByText(/Not asked\. This question was not asked/i)).not.toBeInTheDocument()
+      expect(followUpPosts).toBe(0)
+
+      await user.click(screen.getByRole('button', { name: 'End call' }))
+      const dialog = screen.getByRole('dialog', { name: 'End this call?' })
+      await user.click(within(dialog).getByRole('button', { name: 'End call now' }))
+      expect(await screen.findByText(/We could not reach CallAhead to end the call/i)).toBeInTheDocument()
+      expect(endPosts).toBe(0)
+
+      // Back online -> neither mutation may replay automatically!
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
+      window.dispatchEvent(new Event('online'))
+      await new Promise((r) => setTimeout(r, 150))
+      expect(followUpPosts).toBe(0)
+      expect(endPosts).toBe(0)
+    } finally {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: originalOnLine })
+    }
+  })
+
+  it('Finding 2 (reducer): replaces findings array completely on terminal snapshot so removed provisional findings do not survive', () => {
+    const provisional = createLiveCallStateFromSnapshot(
+      makeBaseSnapshot({
+        state: 'connected',
+        lastSeq: 5,
+        findings: [
+          {
+            id: 'f-prov-removed',
+            questionId: 'peanuts',
+            topic: 'peanuts',
+            status: 'answered',
+            value: 'yes',
+            text: 'Provisional favourable answer that was dropped during verification',
+            caveats: [],
+            source: 'staff',
+            observedAt: '2026-12-19T14:00:20Z',
+            eligibleForSharing: true,
+          },
+        ],
+      }),
+    )
+
+    const afterTerminalEvent = liveCallReducer(provisional, {
+      type: 'apply_event',
+      event: {
+        callId: 'call-unit-1',
+        seq: 10,
+        at: '2026-12-19T14:01:00Z',
+        type: 'state',
+        state: 'complete',
+      },
+    })
+    expect(afterTerminalEvent?.terminalSnapshotLoaded).toBe(false)
+
+    const afterTerminalSnapshot = liveCallReducer(afterTerminalEvent, {
+      type: 'hydrate_snapshot',
+      snapshot: makeBaseSnapshot({
+        state: 'complete',
+        lastSeq: 10,
+        revision: 2,
+        findings: [
+          {
+            id: 'f-final-only',
+            questionId: 'peanuts',
+            topic: 'peanuts',
+            status: 'unsure',
+            value: 'unknown',
+            text: 'Authoritative checked finding',
+            caveats: ['Ask the chef'],
+            source: 'staff',
+            observedAt: '2026-12-19T14:01:00Z',
+            eligibleForSharing: true,
+          },
+        ],
+      }),
+    })
+    expect(afterTerminalSnapshot?.terminalSnapshotLoaded).toBe(true)
+    expect(afterTerminalSnapshot?.findings).toHaveLength(1)
+    expect(afterTerminalSnapshot?.findings[0]?.id).toBe('f-final-only')
+  })
+
+  it('Finding 13: updates accessible caption log in place when an already-final caption is replaced', async () => {
+    seedMockCall(makeBaseSnapshot({ id: 'call-sr-replace', lastSeq: 2 }))
+    const stream = createManualStreamAdapter()
+    renderLiveWithAdapter('call-sr-replace', stream.adapter)
+    await screen.findByText('Casa Lima')
+
+    const captionLog = screen.getByTestId('live-caption-announcements')
+
+    act(() => {
+      stream.emitEvent({
+        callId: 'call-sr-replace',
+        seq: 3,
+        at: '2026-12-19T14:00:10Z',
+        type: 'caption',
+        utteranceId: 'u-int-1',
+        final: true,
+        speaker: 'assistant',
+        original: 'Long interrupted sentence with unsaid words.',
+        originalLang: 'pt-PT',
+        translated: 'Long interrupted sentence with unsaid words.',
+        translationStatus: 'ok',
+      })
+    })
+    expect(captionLog).toHaveTextContent('Long interrupted sentence with unsaid words.')
+
+    // Staff interrupts: server replaces u-int-1 with the shorter actually-spoken words
+    act(() => {
+      stream.emitEvent({
+        callId: 'call-sr-replace',
+        seq: 4,
+        at: '2026-12-19T14:00:12Z',
+        type: 'caption',
+        utteranceId: 'u-int-1',
+        final: true,
+        speaker: 'assistant',
+        original: 'Short spoken sentence.',
+        originalLang: 'pt-PT',
+        translated: 'Short spoken sentence.',
+        translationStatus: 'ok',
+      })
+    })
+
+    // Accessible log MUST NOT retain the unsaid words and MUST contain the corrected text
+    expect(captionLog).not.toHaveTextContent('unsaid words')
+    expect(captionLog).toHaveTextContent('Short spoken sentence.')
   })
 })

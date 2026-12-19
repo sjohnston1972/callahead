@@ -256,4 +256,159 @@ describe('Call summary screen (/calls/:id)', () => {
     expect(screen.queryByRole('link', { name: /Review before sharing/i })).not.toBeInTheDocument()
     expect(screen.getByText(/Sharing is unavailable/i)).toBeInTheDocument()
   })
+
+  it('Finding 2 (summary): hides all answers and sharing button until the call is in a final state', async () => {
+    seedMockCall(
+      makeSummarySnapshot({
+        id: 'call-summary-active',
+        state: 'summarising',
+        endedAt: undefined,
+      }),
+    )
+
+    render(
+      <App queryClient={createAppQueryClient()} initialEntries={['/calls/call-summary-active']} />,
+    )
+
+    expect(await screen.findByText('This call is still in progress.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Go to live call' })).toHaveAttribute(
+      'href',
+      '/calls/call-summary-active/live',
+    )
+
+    // NO provisional answers, NO summary overview, and NO Review before sharing link!
+    expect(
+      screen.queryByText(/Peanuts are used in desserts/i),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: /Review before sharing/i }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('Findings 9, 10, 16, and 17: shows 90-day warning, neutral Your question label without misattribution, neutral Question label on not_asked, and accurate sharing visibility notice', async () => {
+    const oldDate = new Date(Date.now() - 120 * 24 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+
+    seedMockCall(
+      makeSummarySnapshot({
+        id: 'call-summary-meta',
+        sharing: { status: 'published', reportId: 'rep-pub-1' },
+        customQuestion: 'Do you use sesame oil in sauces?',
+        findings: [
+          {
+            id: 'f-old-peanuts',
+            questionId: 'peanuts',
+            topic: 'peanuts',
+            status: 'answered',
+            value: 'partial',
+            text: 'Peanuts are used in desserts.',
+            caveats: [],
+            source: 'staff',
+            observedAt: oldDate,
+            eligibleForSharing: true,
+          },
+          {
+            id: 'f-not-asked',
+            questionId: 'accessible_toilet',
+            topic: 'accessible_toilet',
+            status: 'not_asked',
+            value: 'unknown',
+            text: 'This question was not reached.',
+            caveats: [],
+            source: 'staff',
+            observedAt: '2026-12-19T14:01:00Z',
+            eligibleForSharing: false,
+          },
+          {
+            id: 'f-custom-1',
+            questionId: 'custom',
+            topic: 'custom',
+            status: 'answered',
+            value: 'yes',
+            text: 'You asked: "Do you use sesame oil in sauces?" Staff said sauces use olive oil.',
+            caveats: [],
+            source: 'staff',
+            observedAt: '2026-12-19T14:01:00Z',
+            eligibleForSharing: false,
+          },
+          {
+            id: 'f-custom-2',
+            questionId: 'custom',
+            topic: 'custom',
+            status: 'answered',
+            value: 'no',
+            text: 'You asked: "Do you use a separate fryer?" Staff said there is only one fryer.',
+            caveats: [],
+            source: 'staff',
+            observedAt: '2026-12-19T14:01:05Z',
+            eligibleForSharing: false,
+          },
+        ],
+      }),
+    )
+
+    render(
+      <App queryClient={createAppQueryClient()} initialEntries={['/calls/call-summary-meta']} />,
+    )
+
+    expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
+
+    // Finding 9: 90-day warning on old finding
+    expect(screen.getByText('May be out of date')).toBeInTheDocument()
+
+    // Finding 10: fryer follow-up card MUST NOT display the initial customQuestion ("Do you use sesame oil in sauces?")
+    const customRegion = screen.getByRole('region', { name: 'Your questions' })
+    const fryerCard = within(customRegion)
+      .getByText(/You asked: "Do you use a separate fryer\?"/i)
+      .closest('article')
+    expect(fryerCard).not.toBeNull()
+    expect(fryerCard?.textContent).not.toContain('Do you use sesame oil in sauces?')
+    expect(within(fryerCard as HTMLElement).getByRole('heading', { name: 'Your question' })).toBeInTheDocument()
+
+    // Finding 16: not_asked card does NOT say "Question asked"
+    expect(screen.queryByText(/Question asked:/i)).not.toBeInTheDocument()
+
+    // Finding 17: published visibility notice instead of "Saved privately to your account."
+    expect(screen.queryByText('Saved privately to your account.')).not.toBeInTheDocument()
+    expect(screen.getByText(/published/i)).toBeInTheDocument()
+  })
+
+  it('Finding 17 (withdrawn): shows withdrawn visibility notice when sharing.status is withdrawn', async () => {
+    seedMockCall(
+      makeSummarySnapshot({
+        id: 'call-summary-withdrawn',
+        sharing: { status: 'withdrawn', reportId: 'rep-w-1' },
+      }),
+    )
+
+    render(
+      <App queryClient={createAppQueryClient()} initialEntries={['/calls/call-summary-withdrawn']} />,
+    )
+
+    expect(await screen.findByText(/withdrawn/i)).toBeInTheDocument()
+    expect(screen.queryByText('Saved privately to your account.')).not.toBeInTheDocument()
+  })
+
+  it('Finding 11: Ask again transfers unresolved topics in memory only, not in browser history state', async () => {
+    const user = userEvent.setup()
+    seedMockCall(makeSummarySnapshot({ id: 'call-summary-mem' }))
+
+    // Use BrowserRouter (no initialEntries) by navigating window history to /calls/call-summary-mem
+    window.history.replaceState(null, '', '/calls/call-summary-mem')
+    render(<App queryClient={createAppQueryClient()} />)
+
+    expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
+    await user.click(screen.getByRole('link', { name: 'Ask again' }))
+
+    expect(
+      await screen.findByRole('button', { name: 'Review call details' }),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText(/^Shared equipment/i)).toBeChecked()
+
+    // Browser history.state MUST NOT contain allergy topics!
+    const historyDump = JSON.stringify(window.history.state ?? {}).toLowerCase()
+    expect(historyDump).not.toContain('cross_contact')
+    expect(historyDump).not.toContain('peanuts')
+    expect(historyDump).not.toContain('accessible_toilet')
+    window.history.replaceState(null, '', '/')
+  })
 })

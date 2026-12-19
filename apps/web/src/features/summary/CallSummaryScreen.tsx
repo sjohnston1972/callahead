@@ -9,11 +9,13 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import { ApiError, getCallSnapshot, queryKeys, useSessionQuery } from '../../api'
+import { useCallSessionMemory } from '../../app/CallSessionMemoryContext'
 import {
   formatLanguageName,
   formatLocalDateTime,
   hasSevereAllergyTopic,
   isInPast,
+  isOlderThan90Days,
 } from '../../lib/format'
 import {
   AlertIcon,
@@ -51,6 +53,7 @@ function getFindingCardClass(status: Finding['status']): string {
 export function CallSummaryScreen() {
   const { id: callId = '' } = useParams()
   const { t } = useTranslation()
+  const { setAskPreselect } = useCallSessionMemory()
 
   // Keep session warm so navigation/banner stay consistent.
   useSessionQuery()
@@ -59,6 +62,7 @@ export function CallSummaryScreen() {
     queryKey: queryKeys.callSnapshot(callId),
     queryFn: ({ signal }) => getCallSnapshot(callId, signal),
     enabled: Boolean(callId),
+    refetchOnMount: 'always',
   })
 
   if (snapshotQuery.isPending) {
@@ -127,6 +131,13 @@ export function CallSummaryScreen() {
         ? t('callKind.simulated')
         : null
 
+  const sharingVisibilityNotice =
+    snapshot.sharing.status === 'published'
+      ? t('summary.publishedNotice')
+      : snapshot.sharing.status === 'withdrawn'
+        ? t('summary.withdrawnNotice')
+        : t('summary.privateNotice')
+
   const foodFindings = snapshot.findings.filter(
     (f) => f.questionId !== 'custom' && TOPICS[f.questionId].summaryGroup === 'food',
   )
@@ -135,7 +146,7 @@ export function CallSummaryScreen() {
   )
   const customFindings = snapshot.findings.filter((f) => f.questionId === 'custom')
 
-  const hasShareableFindings = snapshot.findings.some((f) => f.eligibleForSharing)
+  const hasShareableFindings = isTerminal && snapshot.findings.some((f) => f.eligibleForSharing)
   const severeAllergyAsked = hasSevereAllergyTopic(snapshot.questionIds)
   const unresolvedTopics = getUnresolvedTopics(snapshot)
 
@@ -153,14 +164,15 @@ export function CallSummaryScreen() {
   ].filter((group) => group.items.length > 0)
 
   function renderFindingItem(finding: Finding) {
+    // Finding 10: every custom finding uses the neutral label "Your question" and never
+    // attaches snapshot.customQuestion (the server embeds the asked question in finding.text).
     const topicLabel =
       finding.questionId === 'custom'
         ? t('summary.customQuestionTopic')
         : TOPICS[finding.questionId].label
     const questionText =
-      finding.questionId === 'custom'
-        ? snapshot.customQuestion
-        : TOPICS[finding.questionId].question
+      finding.questionId === 'custom' ? undefined : TOPICS[finding.questionId].question
+    const isOutOfDate = isOlderThan90Days(finding.observedAt)
 
     return (
       <article
@@ -170,15 +182,20 @@ export function CallSummaryScreen() {
       >
         <div className="flex flex-wrap items-start justify-between gap-2">
           <h3 className="m-0 text-lg font-bold text-ink">{topicLabel}</h3>
-          {finding.status === 'unsure' ? (
-            <StatusBadge label={t('summary.statusUnsure')} tone="unknown" icon="info" />
-          ) : null}
-          {finding.status === 'no_answer' ? (
-            <StatusBadge label={t('summary.statusNoAnswer')} tone="neutral" icon="alert" />
-          ) : null}
-          {finding.status === 'not_asked' ? (
-            <StatusBadge label={t('summary.statusNotAsked')} tone="neutral" icon="none" />
-          ) : null}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isOutOfDate ? (
+              <StatusBadge label={t('warnings.outOfDate')} tone="unknown" icon="info" />
+            ) : null}
+            {finding.status === 'unsure' ? (
+              <StatusBadge label={t('summary.statusUnsure')} tone="unknown" icon="info" />
+            ) : null}
+            {finding.status === 'no_answer' ? (
+              <StatusBadge label={t('summary.statusNoAnswer')} tone="neutral" icon="alert" />
+            ) : null}
+            {finding.status === 'not_asked' ? (
+              <StatusBadge label={t('summary.statusNotAsked')} tone="neutral" icon="none" />
+            ) : null}
+          </div>
         </div>
 
         {questionText ? (
@@ -233,21 +250,24 @@ export function CallSummaryScreen() {
         ) : null}
       </div>
 
-      {/* Metadata strip: source, absolute local date/time/timezone, private notice */}
+      {/* Metadata strip: source, absolute local date/time/timezone, sharing visibility notice */}
       <div className="ca-card mt-4 space-y-2 rounded-2xl border border-border-subtle bg-surface p-4 text-sm">
         <p className="m-0 font-semibold text-ink">
           <span>{t('summary.sourceStaffReport')}</span>
           <span aria-hidden="true"> · </span>
           <span>{localDateTime}</span>
         </p>
-        <p className="m-0 text-ink-secondary">{t('summary.privateNotice')}</p>
+        <p className="m-0 text-ink-secondary">{sharingVisibilityNotice}</p>
 
         {!isTerminal ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-selected px-3.5 py-2.5 text-selected-text">
-            <span className="font-bold">{t('summary.stillActiveNotice')}</span>
-            <LinkButton to={`/calls/${snapshot.id}/live`} variant="primary">
-              {t('summary.goToLiveCall')}
-            </LinkButton>
+          <div className="space-y-2.5 rounded-xl bg-selected px-3.5 py-3 text-selected-text">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="font-bold">{t('summary.stillActiveNotice')}</span>
+              <LinkButton to={`/calls/${snapshot.id}/live`} variant="primary">
+                {t('summary.goToLiveCall')}
+              </LinkButton>
+            </div>
+            <p className="m-0 text-sm font-medium">{t('summary.stillActiveHint')}</p>
           </div>
         ) : null}
 
@@ -276,196 +296,212 @@ export function CallSummaryScreen() {
         </div>
       </aside>
 
-      {/* Summary overview text */}
-      {snapshot.summaryText ? (
-        <section aria-labelledby="summary-overview-heading" className="mt-6">
-          <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
-            <h2 id="summary-overview-heading" className="m-0">
-              {t('summary.overviewHeading')}
-            </h2>
-          </div>
-          <div className="ca-card mt-3 rounded-2xl border border-border-subtle bg-surface p-4">
-            <p className="m-0 text-base text-ink">{snapshot.summaryText}</p>
-          </div>
-        </section>
-      ) : null}
-
-      {/* Findings grouped under Food allergies, Access, and Your questions */}
-      {findingGroups.length > 0 ? (
-        <div className="mt-6 space-y-6">
-          {findingGroups.map((group) => (
-            <section key={group.id} aria-labelledby={`summary-group-${group.id}`}>
+      {/* Gate summary overview, findings, and sharing strictly on a terminal snapshot (Finding 2). */}
+      {isTerminal ? (
+        <>
+          {/* Summary overview text */}
+          {snapshot.summaryText ? (
+            <section aria-labelledby="summary-overview-heading" className="mt-6">
               <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
-                <h2 id={`summary-group-${group.id}`} className="m-0">
-                  {group.title}
+                <h2 id="summary-overview-heading" className="m-0">
+                  {t('summary.overviewHeading')}
                 </h2>
               </div>
-              <div className="mt-3 space-y-3">
-                {group.items.map((finding) => renderFindingItem(finding))}
+              <div className="ca-card mt-3 rounded-2xl border border-border-subtle bg-surface p-4">
+                <p className="m-0 text-base text-ink">{snapshot.summaryText}</p>
               </div>
             </section>
-          ))}
-        </div>
-      ) : (
-        <div className="ca-card mt-6 rounded-2xl border border-border-subtle bg-surface p-4">
-          <p className="m-0 text-base text-ink-secondary">{t('summary.noFindings')}</p>
-        </div>
-      )}
-
-      {/* Typed follow-ups section when present */}
-      {snapshot.followUps.length > 0 ? (
-        <section aria-labelledby="summary-followups-heading" className="mt-6">
-          <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
-            <h2 id="summary-followups-heading" className="m-0">
-              {t('summary.followUpsHeading')}
-            </h2>
-          </div>
-          <ul className="ca-card mt-3 mb-0 list-none space-y-2 rounded-2xl border border-border-subtle bg-surface p-4">
-            {snapshot.followUps.map((fu) => (
-              <li
-                key={fu.messageId}
-                className="rounded-xl border border-border-subtle bg-canvas p-3 text-sm"
-              >
-                <p className="m-0 font-semibold text-ink">
-                  {fu.text ?? t('summary.followUpDeletedText')}
-                </p>
-                <p className="mt-1 mb-0 text-xs font-semibold text-ink-secondary">
-                  {fu.status === 'spoken'
-                    ? t('live.followUpStatusSpoken')
-                    : fu.status === 'accepted'
-                      ? t('live.followUpStatusAccepted')
-                      : t('live.followUpStatusFailed')}
-                </p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-
-      {/* Captions with both languages + 30-day retention status */}
-      <section aria-labelledby="summary-captions-heading" className="mt-6">
-        <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
-          <h2 id="summary-captions-heading" className="m-0">
-            {t('summary.captionsHeading')}
-          </h2>
-        </div>
-
-        <div className="ca-card mt-3 space-y-3 rounded-2xl border border-border-subtle bg-surface p-4">
-          {/* Retention status */}
-          {snapshot.captions.length > 0 && snapshot.captionsExpireAt ? (
-            <p className="m-0 rounded-xl bg-surface-subtle px-3.5 py-2 text-sm font-medium text-ink-secondary">
-              {t('summary.captionsExpireOn', {
-                date: formatLocalDateTime(snapshot.captionsExpireAt, snapshot.branch.timeZone),
-              })}
-            </p>
-          ) : captionsExpired ? (
-            <p className="m-0 rounded-xl bg-surface-subtle px-3.5 py-2 text-sm font-semibold text-ink-secondary">
-              {t('summary.captionsDeleted')}
-            </p>
-          ) : snapshot.captions.length === 0 ? (
-            <p className="m-0 text-sm text-ink-secondary">{t('summary.captionsNoneRecorded')}</p>
           ) : null}
 
-          {snapshot.captions.length > 0 ? (
-            <div className="space-y-3">
-              {snapshot.captions.map((caption) => {
-                const isAssistant = caption.speaker === 'assistant'
-                const showTranslated =
-                  caption.translationStatus !== 'not_needed' &&
-                  caption.translationStatus !== 'failed' &&
-                  Boolean(caption.translated)
-
-                return (
-                  <article
-                    key={caption.utteranceId}
-                    className={`rounded-2xl border px-3.5 py-3 ${
-                      isAssistant
-                        ? 'border-action/25 bg-[#EAF5F2]'
-                        : 'border-border-subtle bg-canvas'
-                    }`}
-                  >
-                    <div className="mb-1 flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold text-ink">
-                        {isAssistant ? t('live.speakerAssistant') : t('live.speakerStaff')}
-                      </span>
-                      {caption.translationStatus === 'uncertain' ? (
-                        <StatusBadge
-                          label={t('live.translationUncertain')}
-                          tone="unknown"
-                          icon="info"
-                        />
-                      ) : null}
-                      {caption.translationStatus === 'failed' ? (
-                        <StatusBadge
-                          label={t('live.translationFailed')}
-                          tone="warning"
-                          icon="alert"
-                        />
-                      ) : null}
-                    </div>
-
-                    {showTranslated ? (
-                      <p
-                        lang={snapshot.readingLang}
-                        className="m-0 text-base font-medium text-ink"
-                      >
-                        {caption.translated}
-                      </p>
-                    ) : null}
-
-                    <p
-                      lang={caption.originalLang}
-                      className={
-                        showTranslated
-                          ? 'mt-1.5 mb-0 border-t border-border-subtle/70 pt-1.5 text-sm text-ink-secondary'
-                          : 'm-0 text-base font-medium text-ink'
-                      }
-                    >
-                      {showTranslated ? (
-                        <span className="sr-only">
-                          {t('live.originalLabel', {
-                            lang: formatLanguageName(caption.originalLang),
-                          })}
-                          :{' '}
-                        </span>
-                      ) : null}
-                      {caption.original}
-                    </p>
-                  </article>
-                )
-              })}
+          {/* Findings grouped under Food allergies, Access, and Your questions */}
+          {findingGroups.length > 0 ? (
+            <div className="mt-6 space-y-6">
+              {findingGroups.map((group) => (
+                <section key={group.id} aria-labelledby={`summary-group-${group.id}`}>
+                  <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+                    <h2 id={`summary-group-${group.id}`} className="m-0">
+                      {group.title}
+                    </h2>
+                  </div>
+                  <div className="mt-3 space-y-3">
+                    {group.items.map((finding) => renderFindingItem(finding))}
+                  </div>
+                </section>
+              ))}
             </div>
+          ) : (
+            <div className="ca-card mt-6 rounded-2xl border border-border-subtle bg-surface p-4">
+              <p className="m-0 text-base text-ink-secondary">{t('summary.noFindings')}</p>
+            </div>
+          )}
+
+          {/* Typed follow-ups section when present */}
+          {snapshot.followUps.length > 0 ? (
+            <section aria-labelledby="summary-followups-heading" className="mt-6">
+              <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+                <h2 id="summary-followups-heading" className="m-0">
+                  {t('summary.followUpsHeading')}
+                </h2>
+              </div>
+              <ul className="ca-card mt-3 mb-0 list-none space-y-2 rounded-2xl border border-border-subtle bg-surface p-4">
+                {snapshot.followUps.map((fu) => (
+                  <li
+                    key={fu.messageId}
+                    className="rounded-xl border border-border-subtle bg-canvas p-3 text-sm"
+                  >
+                    <p className="m-0 font-semibold text-ink">
+                      {fu.text ?? t('summary.followUpDeletedText')}
+                    </p>
+                    <p className="mt-1 mb-0 text-xs font-semibold text-ink-secondary">
+                      {fu.status === 'spoken'
+                        ? t('live.followUpStatusSpoken')
+                        : fu.status === 'accepted'
+                          ? t('live.followUpStatusAccepted')
+                          : t('live.followUpStatusFailed')}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </section>
           ) : null}
-        </div>
-      </section>
 
-      {/* Primary actions: Review before sharing (only if eligibleForSharing) + Ask again */}
-      <div className="mt-6 space-y-3">
-        {hasShareableFindings ? (
-          <LinkButton to={`/calls/${snapshot.id}/share`} variant="primary" fullWidth>
-            <DocumentIcon size={20} />
-            <span>{t('summary.reviewBeforeSharing')}</span>
-          </LinkButton>
-        ) : (
-          <p className="ca-card m-0 rounded-2xl border border-border-subtle bg-surface px-4 py-3 text-sm text-ink-secondary">
-            {t('summary.sharingUnavailable')}
-          </p>
-        )}
+          {/* Captions with both languages + 30-day retention status */}
+          <section aria-labelledby="summary-captions-heading" className="mt-6">
+            <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+              <h2 id="summary-captions-heading" className="m-0">
+                {t('summary.captionsHeading')}
+              </h2>
+            </div>
 
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <LinkButton
-            to={`/restaurants/${snapshot.branch.id}/ask`}
-            state={{ preselectTopics: unresolvedTopics }}
-            variant="secondary"
-            fullWidth
-          >
-            {t('summary.askAgain')}
-          </LinkButton>
+            <div className="ca-card mt-3 space-y-3 rounded-2xl border border-border-subtle bg-surface p-4">
+              {/* Retention status */}
+              {snapshot.captions.length > 0 && snapshot.captionsExpireAt ? (
+                <p className="m-0 rounded-xl bg-surface-subtle px-3.5 py-2 text-sm font-medium text-ink-secondary">
+                  {t('summary.captionsExpireOn', {
+                    date: formatLocalDateTime(snapshot.captionsExpireAt, snapshot.branch.timeZone),
+                  })}
+                </p>
+              ) : captionsExpired ? (
+                <p className="m-0 rounded-xl bg-surface-subtle px-3.5 py-2 text-sm font-semibold text-ink-secondary">
+                  {t('summary.captionsDeleted')}
+                </p>
+              ) : snapshot.captions.length === 0 ? (
+                <p className="m-0 text-sm text-ink-secondary">{t('summary.captionsNoneRecorded')}</p>
+              ) : null}
+
+              {snapshot.captions.length > 0 ? (
+                <div className="space-y-3">
+                  {snapshot.captions.map((caption) => {
+                    const isAssistant = caption.speaker === 'assistant'
+                    const showTranslated =
+                      caption.translationStatus !== 'not_needed' &&
+                      caption.translationStatus !== 'failed' &&
+                      Boolean(caption.translated)
+
+                    return (
+                      <article
+                        key={caption.utteranceId}
+                        className={`rounded-2xl border px-3.5 py-3 ${
+                          isAssistant
+                            ? 'border-action/25 bg-[#EAF5F2]'
+                            : 'border-border-subtle bg-canvas'
+                        }`}
+                      >
+                        <div className="mb-1 flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-ink">
+                            {isAssistant ? t('live.speakerAssistant') : t('live.speakerStaff')}
+                          </span>
+                          {caption.translationStatus === 'uncertain' ? (
+                            <StatusBadge
+                              label={t('live.translationUncertain')}
+                              tone="unknown"
+                              icon="info"
+                            />
+                          ) : null}
+                          {caption.translationStatus === 'failed' ? (
+                            <StatusBadge
+                              label={t('live.translationFailed')}
+                              tone="warning"
+                              icon="alert"
+                            />
+                          ) : null}
+                        </div>
+
+                        {showTranslated ? (
+                          <p
+                            lang={snapshot.readingLang}
+                            className="m-0 text-base font-medium text-ink"
+                          >
+                            {caption.translated}
+                          </p>
+                        ) : null}
+
+                        <p
+                          lang={caption.originalLang}
+                          className={
+                            showTranslated
+                              ? 'mt-1.5 mb-0 border-t border-border-subtle/70 pt-1.5 text-sm text-ink-secondary'
+                              : 'm-0 text-base font-medium text-ink'
+                          }
+                        >
+                          {showTranslated ? (
+                            <span className="sr-only">
+                              {t('live.originalLabel', {
+                                lang: formatLanguageName(caption.originalLang),
+                              })}
+                              :{' '}
+                            </span>
+                          ) : null}
+                          {caption.original}
+                        </p>
+                      </article>
+                    )
+                  })}
+                </div>
+              ) : null}
+            </div>
+          </section>
+
+          {/* Primary actions: Review before sharing (only if eligibleForSharing) + Ask again (in-memory handoff) */}
+          <div className="mt-6 space-y-3">
+            {hasShareableFindings ? (
+              <LinkButton to={`/calls/${snapshot.id}/share`} variant="primary" fullWidth>
+                <DocumentIcon size={20} />
+                <span>{t('summary.reviewBeforeSharing')}</span>
+              </LinkButton>
+            ) : (
+              <p className="ca-card m-0 rounded-2xl border border-border-subtle bg-surface px-4 py-3 text-sm text-ink-secondary">
+                {t('summary.sharingUnavailable')}
+              </p>
+            )}
+
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <LinkButton
+                to={`/restaurants/${snapshot.branch.id}/ask`}
+                onClick={() => {
+                  setAskPreselect({
+                    branchId: snapshot.branch.id,
+                    topics: unresolvedTopics,
+                  })
+                }}
+                variant="secondary"
+                fullWidth
+              >
+                {t('summary.askAgain')}
+              </LinkButton>
+              <LinkButton to={`/restaurants/${snapshot.branch.id}`} variant="secondary" fullWidth>
+                {t('summary.backToRestaurant')}
+              </LinkButton>
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="mt-6">
           <LinkButton to={`/restaurants/${snapshot.branch.id}`} variant="secondary" fullWidth>
             {t('summary.backToRestaurant')}
           </LinkButton>
         </div>
-      </div>
+      )}
     </div>
   )
 }
