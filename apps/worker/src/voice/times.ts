@@ -34,7 +34,7 @@ export function atLocalClock(now: number, timeZone: string, clock: string, days:
 const EARLIEST = 10 * 60
 const LATEST = 21 * 60 + 30
 
-/** Staff may ask for a time outside the hours above, but not for the night. "Ring at four" never means 04:00. */
+/** Staff or opening hours can give an early or late time, but nothing rings in the night. "Ring at four" never means 04:00. */
 export function isNight(at: number, timeZone: string): boolean {
   const hour = new Date(at + offset(at, timeZone)).getUTCHours()
   return hour < 8 || hour >= 23

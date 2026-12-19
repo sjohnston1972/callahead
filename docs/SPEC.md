@@ -380,7 +380,7 @@ The speaking model does not take notes. In rehearsals on 19 Dec 2026, saving fin
 - `GET /api/v1/calls/:id` returns the snapshot: state, `lastSeq`, final captions, findings, follow-ups, `revision`.
 
 ### 11.8 After the call
-1. Claude Sonnet writes the summary and checks every finding against the staff's original words. Unsupported findings are downgraded to `unsure` with value `unknown`. Our code enforces this: the check must quote whole sentences that staff really said, and a `yes` or `partial` must also agree with the notes made during the call by the other model. If they differ, the less favourable answer wins. A warning noted during the call stays, unless the check quotes staff taking it back. If any answer was downgraded, the model's summary is replaced by a neutral one.
+1. Claude Sonnet writes the summary and checks every finding against the staff's original words. Unsupported findings are downgraded to `unsure` with value `unknown`. Our code enforces this: the check must quote whole sentences that staff really said, and a `yes` or `partial` must also agree with the notes made during the call by the other model. If they differ, the less favourable answer wins. A warning noted during the call always stays. If any answer was downgraded, the model's summary is replaced by a neutral one.
 2. Questions never reached become `not_asked`; questions asked with no reply become `no_answer`. Unknown is never converted to no.
 3. Eligibility for sharing: findings with status `answered` or `unsure` and no personal text are `eligibleForSharing`. Personal text is found by a pattern for contact details and by the check after the call, which also looks for names. Custom-question findings are never eligible.
 4. Increment `revision`. State `complete`.

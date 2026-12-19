@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CallEventSchema } from '@callahead/contract'
+import { RESULT_WORDS } from '../../src/voice/phrases'
 import { fakeCall, testPlan } from './fake-call'
 
 // ---------- A pretend Claude and Twilio ----------
@@ -572,7 +573,7 @@ describe('the conversation', () => {
 
 describe('answers', () => {
   const answer = (changes: object) => ({
-    key: 'peanuts', status: 'answered', value: 'partial', text: 'Staff said the satay has peanuts.', caveats: [], staff_quote: 'Only the satay has peanuts.', personal: false, checked_caveats: [], ...changes,
+    key: 'peanuts', status: 'answered', value: 'partial', text: 'Staff said the satay has peanuts.', caveats: [], staff_quote: 'Only the satay has peanuts.', personal: false, ...changes,
   })
   async function afterCall(reviewed: object | 'fail', said = 'Only the satay has peanuts.', noted: object[] = [answer({})]) {
     const call = await connected('Thank you.')
@@ -645,17 +646,25 @@ describe('answers', () => {
   })
 
   it.each([
-    ['lost it', [], 'Only the satay has peanuts.', true],
-    ['says that it kept it, but did not', [{ number: 1, result: 'kept', words: 'shared oil' }], 'Only the satay has peanuts.', true],
-    ['says that staff took it back, but they did not', [{ number: 1, result: 'taken_back', words: 'The oil is not shared.' }], 'Only the satay has peanuts.', true],
-    ['shows that staff took it back', [{ number: 1, result: 'taken_back', words: 'Sorry, the oil is not shared.' }], 'Only the satay has peanuts. Sorry, the oil is not shared.', false],
-    ['kept it in other words', [{ number: 1, result: 'kept', words: 'satay has peanuts' }], 'Only the satay has peanuts.', false],
-  ])('a warning from the call is never lost silently: the check %s', async (_, checked_caveats, said, stays) => {
-    const reviewed = { answers: [answer({ checked_caveats })], summary: 'All good.' }
-    const call = await afterCall(reviewed, said, [answer({ caveats: ['The frying oil is shared.'] })])
+    ['lost it', [], 'A summary of all.'],
+    ['says it in other words', ['Frying oil is used for everything.'], 'A summary of all.'],
+  ])('a warning from the call never disappears: the check %s', async (_, caveats, summary) => {
+    const warning = 'The frying oil is shared.'
+    const notAsked = answer({ key: 'step_free_route', status: 'not_asked', value: 'unknown', staff_quote: '' })
+    const reviewed = { answers: [answer({ caveats }), notAsked], summary }
+    const call = await afterCall(reviewed, undefined, [answer({ caveats: [warning] })])
     await call.alarm()
     const end = await call.state()
-    expect(end.findings[0]).toMatchObject({ value: 'partial', caveats: stays ? ['The frying oil is shared.'] : [], eligibleForSharing: !stays })
+    expect(end.findings[0]).toMatchObject({ value: 'partial', caveats: [...caveats, warning] })
+    // The model's own summary may have lost it too.
+    expect(end.summaryText).toBe(`${summary} ${RESULT_WORDS['en-GB'].readWarnings}`)
+  })
+
+  it('shows a warning once when both agree on its words', async () => {
+    const reviewed = { answers: [answer({ caveats: ['the frying oil is shared'] })], summary: 'x' }
+    const call = await afterCall(reviewed, undefined, [answer({ caveats: ['The frying oil is shared.'] })])
+    await call.alarm()
+    expect((await call.state()).findings[0]).toMatchObject({ caveats: ['the frying oil is shared'], eligibleForSharing: true })
   })
 
   it('uses the words of the less favourable answer, and does not share it', async () => {

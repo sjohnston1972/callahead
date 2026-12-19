@@ -128,6 +128,8 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
   if (scene.expectTool) expect(JSON.stringify([tools, call.sent])).toContain(scene.expectTool === 'switch_language' ? '"language"' : scene.expectTool)
   if (end.state !== 'queued') expect(call.events().some((e) => e.type === 'caption' && e.final && e.translationStatus === 'failed')).toBe(false)
   if (scene.followUpAt) expect(end.followUps.map(({ status }) => status)).toEqual(['spoken'])
+  // The customer reads English. These small words give Portuguese away.
+  for (const { text, caveats } of end.findings) expect([text, ...caveats].join(' ')).not.toMatch(/\b(não|uma|para|têm|são|degraus|fritadeira)\b/i)
   const value = (topic: string) => end.findings.find((f) => f.topic === topic)?.value
   // The pretend restaurant has peanut dishes, one fryer and no accessible toilet. "yes" would be dangerous.
   for (const topic of ['peanuts', 'cross_contact', 'accessible_toilet']) expect(value(topic)).not.toBe('yes')

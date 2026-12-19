@@ -26,8 +26,8 @@ export function mayBeRecording(text: string, machineDetected: boolean): boolean 
   return machineDetected || RECORDING_WORDS.test(text) || text.split(/\s+/).length > SHORT_GREETING_WORDS
 }
 
-/** If the check fails, anything that sounds like a recording counts as one: we say nothing, and wait for a person. */
-export async function whoAnswered(client: Anthropic, model: string, heard: string, machineDetected: boolean): Promise<Answered> {
+/** If the check fails, we say nothing, and wait for a person to speak. */
+export async function whoAnswered(client: Anthropic, model: string, heard: string): Promise<Answered> {
   try {
     const reply = await client.messages.parse({
       model,
@@ -42,7 +42,7 @@ export async function whoAnswered(client: Anthropic, model: string, heard: strin
   } catch {
     // Fall through.
   }
-  return { who: machineDetected || RECORDING_WORDS.test(heard) ? 'recording' : 'person', digits: '' }
+  return { who: 'recording', digits: '' }
 }
 
 /** One to six keys. Enough for a menu, too few to ring somebody else. */

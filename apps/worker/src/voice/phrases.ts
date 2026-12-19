@@ -85,6 +85,8 @@ type ResultWords = {
   disagree: string
   contradiction: string
   youAsked: (question: string) => string
+  /** Added to the summary when a warning may be missing from it. */
+  readWarnings: string
   partSummary: (answered: number, all: number) => string
 }
 
@@ -97,6 +99,7 @@ export const RESULT_WORDS: Record<Language, ResultWords> = {
     disagree: 'Our two checks of this answer did not agree, so please confirm it with the restaurant.',
     contradiction: 'What staff said about this was not clear.',
     youAsked: (question) => `You asked: "${question}"`,
+    readWarnings: 'Please also read the warnings under each answer.',
     partSummary: (answered, all) =>
       `Staff clearly answered ${answered} of ${all} questions. We could not fully confirm the rest, so please read each answer.`,
   },
@@ -107,6 +110,7 @@ export const RESULT_WORDS: Record<Language, ResultWords> = {
     disagree: 'As nossas duas verificações desta resposta não coincidem. Confirme-a com o restaurante.',
     contradiction: 'O que o restaurante disse sobre isto não foi claro.',
     youAsked: (question) => `A sua pergunta: "${question}"`,
+    readWarnings: 'Leia também os avisos por baixo de cada resposta.',
     partSummary: (answered, all) =>
       `O restaurante respondeu claramente a ${answered} de ${all} perguntas. Não conseguimos confirmar o resto por completo, por isso leia cada resposta.`,
   },
@@ -117,6 +121,7 @@ export const RESULT_WORDS: Record<Language, ResultWords> = {
     disagree: 'Nuestras dos comprobaciones de esta respuesta no coinciden. Confírmela con el restaurante.',
     contradiction: 'Lo que dijo el restaurante sobre esto no quedó claro.',
     youAsked: (question) => `Su pregunta: "${question}"`,
+    readWarnings: 'Lea también los avisos que hay debajo de cada respuesta.',
     partSummary: (answered, all) =>
       `El restaurante respondió con claridad a ${answered} de ${all} preguntas. No pudimos confirmar del todo el resto, así que lea cada respuesta.`,
   },
@@ -127,6 +132,7 @@ export const RESULT_WORDS: Record<Language, ResultWords> = {
     disagree: 'Nos deux vérifications de cette réponse ne concordent pas. Confirmez-la auprès du restaurant.',
     contradiction: "Ce que le restaurant a dit à ce sujet n'était pas clair.",
     youAsked: (question) => `Votre question : "${question}"`,
+    readWarnings: 'Lisez aussi les avertissements sous chaque réponse.',
     partSummary: (answered, all) =>
       `Le restaurant a répondu clairement à ${answered} questions sur ${all}. Nous n'avons pas pu confirmer entièrement le reste, alors lisez chaque réponse.`,
   },

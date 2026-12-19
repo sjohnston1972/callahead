@@ -19,13 +19,20 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
   let alarmAt: number | undefined
   let ready: Promise<unknown> = Promise.resolve()
   /** Each phone attempt has its own connection. By default, messages come from the one that is going on now. */
-  const socketOf = (attempt?: number) => ({
-    send: (text: string) => void sent.push(JSON.parse(text) as Sent),
-    close: () => undefined,
-    serializeAttachment: () => undefined,
-    deserializeAttachment: () => ({ attempt: attempt ?? (disk.get('call') as { attempt: number } | undefined)?.attempt }),
-  })
-  const socket = socketOf()
+  const sockets = new Map<number, WebSocket>()
+  const socketOf = (attempt = (disk.get('call') as { attempt: number } | undefined)?.attempt ?? 0): WebSocket => {
+    const known = sockets.get(attempt)
+    if (known) return known
+    let attachment: unknown = { attempt }
+    const socket = {
+      send: (text: string) => void sent.push(JSON.parse(text) as Sent),
+      close: () => undefined,
+      serializeAttachment: (value: unknown) => void (attachment = structuredClone(value)),
+      deserializeAttachment: () => structuredClone(attachment),
+    } as unknown as WebSocket
+    sockets.set(attempt, socket)
+    return socket
+  }
   const database = {
     optedOut: false,
     works: true,
@@ -47,7 +54,7 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
         new Map([...disk].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b))),
     },
     blockConcurrencyWhile: (work: () => Promise<unknown>) => (ready = work()),
-    getWebSockets: () => [socket],
+    getWebSockets: () => [...sockets.values()],
     waitUntil: () => undefined,
   } as unknown as DurableObjectState
   const env = {
@@ -75,7 +82,7 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
   }
   /** A message from Twilio. Resolves when the session has finished dealing with it. */
   const relay = (message: object, attempt?: number) =>
-    session.webSocketMessage(socketOf(attempt) as unknown as WebSocket, JSON.stringify(message))
+    session.webSocketMessage(socketOf(attempt), JSON.stringify(message))
 
   return {
     sent,
@@ -90,7 +97,9 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
     status: (status: string, sequence: number, callSid?: string) => ask('status', { status, sequence, callSid }),
     staffSay: (voicePrompt: string, last = true, lang?: string) => relay({ type: 'prompt', voicePrompt, lang, last }),
     followUp: (text: string, clientMessageId = 'm1') => ask('messages', { text, clientMessageId }),
-    hangUp: (code = 1000, attempt?: number) => session.webSocketClose(socketOf(attempt) as unknown as WebSocket, code),
+    hangUp: (code = 1000, attempt?: number) => session.webSocketClose(socketOf(attempt), code),
+    /** The next message comes from another connection of the same attempt. */
+    newConnection: () => void sockets.clear(),
     /** Twilio tells us when our own voice starts and stops. */
     voice: (value: 'on' | 'off') => relay({ type: 'info', name: 'agentSpeaking', value }),
     alarm: () => session.alarm(),

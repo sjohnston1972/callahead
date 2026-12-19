@@ -12,7 +12,7 @@ import {
   type FollowUpStatus,
   isTerminalState,
   type Language,
-  LanguageSchema,
+  LanguageTagSchema,
   PhoneNumberSchema,
   TimeZoneSchema,
   UtcTimeSchema,
@@ -84,10 +84,6 @@ const MACHINE_SILENCE_MS = 10_000
 const MENU_SILENCE_MS = 60_000
 /** While on hold, this long before the end, we ask "are you still there?". */
 const LAST_CHANCE_MS = 20_000
-/** Somebody made a sound, so they may be about to speak. */
-const MOMENT_MS = 3_000
-/** An alarm normally comes on time. After this it is late, and may have come in the night. */
-const LATE_MS = 10 * 60_000
 /** When the line is busy or nobody answers: how often we ring, and how long we wait in between. */
 const MAX_MISSES = 3
 const RING_AGAIN_MINUTES = 30
@@ -180,6 +176,9 @@ type StoredCall = {
   /** When everything about this call is deleted. */
   deleteAt: number
 }
+
+/** Kept with each WebSocket. `callSid` is missing until Twilio has told us. */
+type Connection = { attempt: number; callSid?: string }
 
 type LogLine = { at: number; event: string; text?: string }
 type EventBody = CallEvent extends infer E ? (E extends CallEvent ? Omit<E, 'callId' | 'seq' | 'at'> : never) : never
@@ -535,8 +534,8 @@ export class CallSession implements DurableObject {
       const reported = !call.unreported || (await this.report(call))
       if (call.ringAt !== ringAt) return // cancelled or changed since then, with an alarm of its own
       const now = Date.now()
-      const good = atGoodHour(now, call.timeZone)
-      if (now - ringAt > LATE_MS && good !== now) return this.waitToRing(call, good, call.statusDetail)
+      // The alarm may have come late.
+      if (now >= ringAt && isNight(now, call.timeZone)) return this.waitToRing(call, atGoodHour(now, call.timeZone), call.statusDetail)
       if (now >= ringAt) return void (await this.ring(call))
       return this.ctx.storage.setAlarm(reported ? ringAt : Math.min(ringAt, now + REPORT_AGAIN_MS))
     }
@@ -800,23 +799,34 @@ export class CallSession implements DurableObject {
     const { 0: client, 1: server } = new WebSocketPair()
     this.ctx.acceptWebSocket(server)
     // Cloudflare keeps this with the connection, also when it puts us to sleep.
-    server.serializeAttachment({ attempt: call.attempt })
-    this.socket = server
+    // It counts only after Twilio has told us which phone call it belongs to.
+    server.serializeAttachment({ attempt: call.attempt } satisfies Connection)
     this.note('connected')
     return new Response(null, { status: 101, webSocket: client })
   }
 
   /** Does this connection belong to the attempt that is going on now? */
   private isCurrent(socket: WebSocket): boolean {
-    const { attempt } = (socket.deserializeAttachment() ?? {}) as { attempt?: number }
-    return attempt !== undefined && attempt === this.call?.attempt
+    const { attempt, callSid } = (socket.deserializeAttachment() ?? {}) as Partial<Connection>
+    return callSid !== undefined && attempt === this.call?.attempt
+  }
+
+  /** Twilio's first message says which phone call this is. An earlier attempt can connect late. */
+  private accept(socket: WebSocket, callSid: string): boolean {
+    const { call } = this
+    const { attempt } = (socket.deserializeAttachment() ?? {}) as Partial<Connection>
+    if (!call || call.ringAt || attempt !== call.attempt || call.oldSids.includes(callSid)) return false
+    if (callSid !== (call.twilioCallSid ??= callSid)) return false
+    socket.serializeAttachment({ attempt, callSid } satisfies Connection)
+    this.socket = socket
+    return true
   }
 
   async webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer): Promise<void> {
     const message = parseRelayMessage(raw)
     const call = this.call
-    if (!this.isCurrent(socket)) return socket.close()
-    this.socket ??= socket
+    if (message?.type === 'setup' && !this.accept(socket, message.callSid)) return socket.close()
+    if (!this.isCurrent(socket)) return
     if (!call || call.sealed || call.ringAt || isTerminalState(call.state)) return // too late to count
     if (!message) return this.note('message not understood')
     const partial = message.type === 'prompt' && !message.last
@@ -830,13 +840,6 @@ export class CallSession implements DurableObject {
 
     switch (message.type) {
       case 'setup':
-        if (call.oldSids.includes(message.callSid) || (call.twilioCallSid && call.twilioCallSid !== message.callSid)) {
-          this.note('connection of another call refused')
-          socket.serializeAttachment(null)
-          if (this.socket === socket) this.socket = undefined
-          return socket.close()
-        }
-        call.twilioCallSid ??= message.callSid
         if (call.outcome) return this.sendToTwilio({ type: 'end' }) // the user ended it while it rang
         this.markConnected(call)
         return this.waitToIntroduce(call)
@@ -864,7 +867,7 @@ export class CallSession implements DurableObject {
 
   async webSocketClose(socket: WebSocket, code: number): Promise<void> {
     socket.close()
-    if (!this.call || !this.isCurrent(socket)) return // an earlier attempt
+    if (!this.call || !this.isCurrent(socket)) return // an earlier attempt, or it never said which call it was
     this.note(`connection closed, code ${code}`)
     this.socket = undefined
     if (this.call.state === 'queued') return // that attempt is already over
@@ -882,7 +885,7 @@ export class CallSession implements DurableObject {
     if (!text) return
     if (!this.staffUtteranceId) this.utteranceBegan = Date.now()
     const utteranceId = (this.staffUtteranceId ??= crypto.randomUUID())
-    const lang = LanguageSchema.safeParse(message.lang).data ?? call.speaking
+    const lang = LanguageTagSchema.safeParse(message.lang).data ?? call.speaking
     this.caption(utteranceId, 'staff', text, message.last, lang)
     if (!message.last) return
     this.staffUtteranceId = undefined
@@ -893,6 +896,7 @@ export class CallSession implements DurableObject {
     if (talking && call.holdUntil) {
       delete call.holdUntil
       this.setState('connected', 'Asking questions')
+      this.watchSilence(call)
     }
     if (talking && this.introducing) {
       this.saidDuringIntro.push(text)
@@ -915,10 +919,9 @@ export class CallSession implements DurableObject {
     if (this.utteranceBegan < this.keyPressedAt) return
     this.greeting.push(text)
     const heard = this.greeting.join(' ')
-    const isMachine = call.machine === true
-    if (call.inMenu || this.deciding || mayBeRecording(heard, isMachine)) {
+    if (call.inMenu || this.deciding || mayBeRecording(heard, call.machine === true)) {
       const decision = (this.deciding = ++this.decisions)
-      const { who, digits } = await whoAnswered(this.claude(4_000), this.env.CALL_MODEL, heard, isMachine)
+      const { who, digits } = await whoAnswered(this.claude(4_000), this.env.CALL_MODEL, heard)
       if (this.deciding !== decision) return // more was said since then, and that is being checked
       this.deciding = 0
       this.note(`answered by a ${who}`)
@@ -1012,7 +1015,7 @@ export class CallSession implements DurableObject {
       if (call.machine) return after(MACHINE_SILENCE_MS, () => this.leaveMachine(call))
       return after(CHECK_SILENCE_MS, () => this.introduce(call, '(Nobody has spoken yet.)'))
     }
-    if (call.machine && !this.heardAnyone(call)) {
+    if (call.machine && !this.introducing && !this.heardAnyone(call)) {
       return after(MACHINE_SILENCE_MS, () => this.leaveMachine(call))
     }
     const { stillThere, goodbye } = PHRASES[call.speaking]
@@ -1029,7 +1032,7 @@ export class CallSession implements DurableObject {
     if (call.holdUntil) {
       // Noises in the kitchen start this again, but the end of the hold does not move.
       const left = call.holdUntil - Date.now()
-      if (this.askedOnHold) return after(Math.max(left, MOMENT_MS), leave)
+      if (this.askedOnHold) return after(Math.max(left, 0), leave)
       return after(Math.max(left - LAST_CHANCE_MS, 0), () => {
         this.askedOnHold = true
         ask()
@@ -1053,11 +1056,13 @@ export class CallSession implements DurableObject {
     // Normally Twilio tells us when our voice stops. This is in case it does not.
     clearTimeout(this.answerTimer)
     this.answerTimer = setTimeout(() => this.introductionOver(call), text.length * 80)
+    this.watchSilence(call)
   }
 
   private introductionOver(call: StoredCall): void {
     if (!this.introducing) return
     this.introducing = false
+    this.watchSilence(call)
     this.answerAfterIntro(call)
   }
 
