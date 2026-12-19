@@ -211,7 +211,8 @@ export function finalFindings(
       status: 'not_asked',
       value: 'unknown',
       text: words.notAsked,
-      caveats: [],
+      // Bad news and warnings noted during the call stay, even if the check cannot confirm them. Good news does not.
+      caveats: [...(draft?.status === 'answered' && draft.value === 'no' ? [draft.text] : []), ...(draft?.caveats ?? [])],
       source: 'staff',
       observedAt: draft?.observedAt ?? now,
       eligibleForSharing: false,

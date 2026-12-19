@@ -607,6 +607,18 @@ describe('ringing back', () => {
     expect(stored(call).transcript).toEqual([])
   })
 
+  it('uses one connection for each attempt', async () => {
+    const call = await connected()
+    await call.relay({ type: 'setup', callSid: 'CA1' }, 1.5)
+    await call.relay({ type: 'prompt', voicePrompt: 'From the second one.', last: true }, 1.5)
+    await call.hangUp(1006, 1.5)
+    expect((await call.state()).state).toBe('connected')
+    expect(JSON.stringify(stored(call).transcript)).not.toContain('second one')
+    turns.push({ text: 'Are there peanuts?' })
+    await call.staffSay('Go on.')
+    expect(call.spoken()).toContain('Are there peanuts?')
+  })
+
   it('keeps the alarm of a call that was cancelled while the waiting time was being reported', async () => {
     let release: () => void = () => undefined
     reportGate = new Promise((resolve) => (release = resolve))

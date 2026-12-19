@@ -816,6 +816,7 @@ export class CallSession implements DurableObject {
     const { call } = this
     const { attempt } = (socket.deserializeAttachment() ?? {}) as Partial<Connection>
     if (!call || call.ringAt || attempt !== call.attempt || call.oldSids.includes(callSid)) return false
+    if (this.ctx.getWebSockets().some((other) => other !== socket && this.isCurrent(other))) return false // one is enough
     if (callSid !== (call.twilioCallSid ??= callSid)) return false
     socket.serializeAttachment({ attempt, callSid } satisfies Connection)
     this.socket = socket

@@ -660,6 +660,19 @@ describe('answers', () => {
     expect(end.summaryText).toBe(`${summary} ${RESULT_WORDS['en-GB'].readWarnings}`)
   })
 
+  it.each([
+    ['cannot be matched with what staff said', { staff_quote: 'Yes, the fryer.' }],
+    ['says that it was not asked', { status: 'not_asked', value: 'unknown', staff_quote: '' }],
+    ['says that staff did not answer', { status: 'no_answer', value: 'unknown', staff_quote: '' }],
+  ])('a danger noted during the call is still shown when the check %s', async (_, changes) => {
+    const danger = answer({ value: 'no', text: 'Staff said the fryer is shared.', caveats: ['Not sure about utensils.'] })
+    const call = await afterCall({ answers: [answer(changes)], summary: 'x' }, undefined, [danger])
+    await call.alarm()
+    expect((await call.state()).findings[0]).toMatchObject({
+      value: 'unknown', caveats: ['Staff said the fryer is shared.', 'Not sure about utensils.'], eligibleForSharing: false,
+    })
+  })
+
   it('shows a warning once when both agree on its words', async () => {
     const reviewed = { answers: [answer({ caveats: ['the frying oil is shared'] })], summary: 'x' }
     const call = await afterCall(reviewed, undefined, [answer({ caveats: ['The frying oil is shared.'] })])

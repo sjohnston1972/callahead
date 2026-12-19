@@ -23,7 +23,8 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
   const socketOf = (attempt = (disk.get('call') as { attempt: number } | undefined)?.attempt ?? 0): WebSocket => {
     const known = sockets.get(attempt)
     if (known) return known
-    let attachment: unknown = { attempt }
+    // A second connection of the same attempt has half a number more.
+    let attachment: unknown = { attempt: Math.floor(attempt) }
     const socket = {
       send: (text: string) => void sent.push(JSON.parse(text) as Sent),
       close: () => undefined,
