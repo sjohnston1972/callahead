@@ -18,7 +18,25 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
   const sent: Sent[] = []
   let alarmAt: number | undefined
   let ready: Promise<unknown> = Promise.resolve()
-  const socket = { send: (text: string) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }
+  /** Each phone attempt has its own connection. By default, messages come from the one that is going on now. */
+  const socketOf = (attempt?: number) => ({
+    send: (text: string) => void sent.push(JSON.parse(text) as Sent),
+    close: () => undefined,
+    serializeAttachment: () => undefined,
+    deserializeAttachment: () => ({ attempt: attempt ?? (disk.get('call') as { attempt: number } | undefined)?.attempt }),
+  })
+  const socket = socketOf()
+  const database = {
+    optedOut: false,
+    works: true,
+    prepare: () => database,
+    bind: () => database,
+    batch: async () => [],
+    first: async () => {
+      if (!database.works) throw new Error('D1 is down')
+      return { do_not_call: database.optedOut ? 1 : 0 }
+    },
+  }
   const ctx = {
     storage: {
       get: async (key: string) => structuredClone(disk.get(key)),
@@ -38,6 +56,7 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
     TWILIO_AUTH_TOKEN: 'token',
     TWILIO_FROM_NUMBER: '+1',
     REAL_CALLS_ENABLED: 'true',
+    DB: database,
     ANTHROPIC_API_KEY: 'test',
     CALL_MODEL: 'claude-haiku-5-5',
     OFFLINE_MODEL: 'claude-sonnet-5-5',
@@ -55,11 +74,13 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
     )
   }
   /** A message from Twilio. Resolves when the session has finished dealing with it. */
-  const relay = (message: object) => session.webSocketMessage(socket as unknown as WebSocket, JSON.stringify(message))
+  const relay = (message: object, attempt?: number) =>
+    session.webSocketMessage(socketOf(attempt) as unknown as WebSocket, JSON.stringify(message))
 
   return {
     sent,
     env,
+    database,
     ask,
     relay,
     disk,
@@ -67,9 +88,9 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
     start: (more: object = {}) =>
       ask('start', { callId: 'c1', kind: 'real', to: '+447700900123', timeZone: 'Europe/Lisbon', plan, ...more }),
     status: (status: string, sequence: number, callSid?: string) => ask('status', { status, sequence, callSid }),
-    staffSay: (voicePrompt: string, last = true) => relay({ type: 'prompt', voicePrompt, lang: 'en', last }),
+    staffSay: (voicePrompt: string, last = true, lang?: string) => relay({ type: 'prompt', voicePrompt, lang, last }),
     followUp: (text: string, clientMessageId = 'm1') => ask('messages', { text, clientMessageId }),
-    hangUp: (code = 1000) => session.webSocketClose(socket as unknown as WebSocket, code),
+    hangUp: (code = 1000, attempt?: number) => session.webSocketClose(socketOf(attempt) as unknown as WebSocket, code),
     /** Twilio tells us when our own voice starts and stops. */
     voice: (value: 'on' | 'off') => relay({ type: 'info', name: 'agentSpeaking', value }),
     alarm: () => session.alarm(),

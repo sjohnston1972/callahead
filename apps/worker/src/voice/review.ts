@@ -25,6 +25,7 @@ const ReviewSchema = z.object({
       text: z.string(),
       caveats: z.array(z.string()),
       staff_quote: z.string(),
+      checked_caveats: z.array(z.object({ number: z.int(), result: z.enum(['kept', 'taken_back']), words: z.string() })),
       personal: z.boolean(),
     }),
   ),
@@ -144,6 +145,7 @@ ${KNOWN_PROBLEM_RULE}
 - text: one or two plain sentences with exactly what staff said. If staff did not say it, leave it out. Never write that food is safe or free from something unless staff said exactly that, and then write "Staff said".
 - caveats: every limit or warning staff gave that matters to this question, such as shared equipment.
 - staff_quote: the whole sentence, or sentences next to each other, from one staff line that best support the answer, copied exactly, in the language staff used. Never part of a sentence. Empty if there was no answer.
+- checked_caveats: one entry for every caveat in the note of this question. number: its place in the list, from 1. result: "kept" if your text or caveats still say it, and then words is the part of your own text or caveats that says it, copied exactly. "taken_back" only if staff later said that it is not so, and then words is the whole sentence in which staff said that, copied exactly. Never drop a warning for any other reason.
 - personal: true if your text or caveats contain the name of a person, an address, a phone number in any form, or anything about the customer. Leave such things out if you can.
 Never mention one question, or its answer, in the answer to another if its key is "custom" or starts with F.
 The notes were written quickly during the call. Correct them where the transcript disagrees.
@@ -177,6 +179,17 @@ const plain = (text: string) => text.toLowerCase().normalize('NFKC').replace(/[^
 
 /** "We do not. Sorry!" becomes "|we do not|sorry|". So only whole sentences match, and a "not" cannot be left out. */
 const sentences = (text: string) => `|${text.split(/[.?!]+/).map(plain).filter(Boolean).join('|')}|`
+
+/** Warnings in the note that the check after the call has lost, without showing that staff took them back. */
+function lostCaveats(draft: Finding | undefined, answer: Review['answers'][number], staffLines: string[]): string[] {
+  const own = plain([answer.text, ...answer.caveats].join(' '))
+  return (draft?.caveats ?? []).filter((caveat, index) => {
+    if (own.includes(plain(caveat))) return false
+    const check = answer.checked_caveats.find(({ number }) => number === index + 1)
+    if (!check || !plain(check.words)) return true
+    return check.result === 'kept' ? !own.includes(plain(check.words)) : !staffLines.some((line) => line.includes(sentences(check.words)))
+  })
+}
 
 /** How good an answer is for the customer. */
 const RANK = { no: 0, partial: 1, yes: 2 }
@@ -246,6 +259,12 @@ export function finalFindings(
         said = draft?.text ?? words.disagree
         caveats = [...new Set([...(draft?.caveats ?? []), ...answer.caveats])]
       }
+    }
+    const lost = lostCaveats(draft, answer, staffLines)
+    if (lost.length) {
+      caveats = [...new Set([...caveats, ...lost])]
+      // With a "no", one warning more changes nothing. With better news, it does.
+      if (value !== 'no') agreed = false
     }
     if (!agreed) doubts += 1
     // A typed question is not shown next to its answer, so say what was asked.

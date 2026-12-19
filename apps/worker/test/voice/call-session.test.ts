@@ -572,7 +572,7 @@ describe('the conversation', () => {
 
 describe('answers', () => {
   const answer = (changes: object) => ({
-    key: 'peanuts', status: 'answered', value: 'partial', text: 'Staff said the satay has peanuts.', caveats: [], staff_quote: 'Only the satay has peanuts.', personal: false, ...changes,
+    key: 'peanuts', status: 'answered', value: 'partial', text: 'Staff said the satay has peanuts.', caveats: [], staff_quote: 'Only the satay has peanuts.', personal: false, checked_caveats: [], ...changes,
   })
   async function afterCall(reviewed: object | 'fail', said = 'Only the satay has peanuts.', noted: object[] = [answer({})]) {
     const call = await connected('Thank you.')
@@ -642,6 +642,20 @@ describe('answers', () => {
     const [finding] = (await call.state()).findings
     expect(finding).toMatchObject({ status: 'unsure', caveats: ['Shared fryer.'], eligibleForSharing: false })
     expect(JSON.stringify(finding)).not.toContain('confirmed a separate')
+  })
+
+  it.each([
+    ['lost it', [], 'Only the satay has peanuts.', true],
+    ['says that it kept it, but did not', [{ number: 1, result: 'kept', words: 'shared oil' }], 'Only the satay has peanuts.', true],
+    ['says that staff took it back, but they did not', [{ number: 1, result: 'taken_back', words: 'The oil is not shared.' }], 'Only the satay has peanuts.', true],
+    ['shows that staff took it back', [{ number: 1, result: 'taken_back', words: 'Sorry, the oil is not shared.' }], 'Only the satay has peanuts. Sorry, the oil is not shared.', false],
+    ['kept it in other words', [{ number: 1, result: 'kept', words: 'satay has peanuts' }], 'Only the satay has peanuts.', false],
+  ])('a warning from the call is never lost silently: the check %s', async (_, checked_caveats, said, stays) => {
+    const reviewed = { answers: [answer({ checked_caveats })], summary: 'All good.' }
+    const call = await afterCall(reviewed, said, [answer({ caveats: ['The frying oil is shared.'] })])
+    await call.alarm()
+    const end = await call.state()
+    expect(end.findings[0]).toMatchObject({ value: 'partial', caveats: stays ? ['The frying oil is shared.'] : [], eligibleForSharing: !stays })
   })
 
   it('uses the words of the less favourable answer, and does not share it', async () => {

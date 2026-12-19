@@ -294,7 +294,7 @@ Rules:
    <Response>
      <Connect action="https://callahead.clydeford.net/twilio/connect-ended/{callId}">
        <ConversationRelay url="wss://callahead.clydeford.net/twilio/relay/{callId}"
-         transcriptionLanguage="multi" ttsLanguage="{spoken_lang}"
+         transcriptionLanguage="{spoken_lang}" ttsLanguage="{spoken_lang}"
          interruptible="speech" dtmfDetection="true">
          <Language code="{spoken_lang}" voice="{voice}" />
          <Language code="en-GB" voice="{voice}" />
@@ -349,10 +349,10 @@ Public `CallState` values are exactly those in `Frontend.md`. Internal sub-state
 | Tool | Effect |
 |---|---|
 | `send_digits(digits)` | Navigates a phone menu with ConversationRelay digit sending |
-| `switch_language(code)` | Changes speech and transcription language |
-| `schedule_callback(local_time_text)` | Ends politely; call returns to `queued` |
-| `mark_do_not_call()` | Branch asked not to be called again |
-| `end_call(outcome)` | Ends with a public state from 11.3 |
+| `switch_language(language)` | Changes speech and transcription language |
+| `hold()` | Staff asked us to wait: stay silent for up to 2 minutes |
+| `schedule_callback(time, days_from_today)` | Ends politely; call returns to `queued`. At most 2 times, never between 23:00 and 08:00 local time, and not in the demo |
+| `end_call(outcome)` | `completed`, `declined`, `staff_ended`, `voicemail` (no message is left) or `do_not_call` (never ring this branch again, which wins over every other outcome) |
 
 The speaking model does not take notes. In rehearsals on 19 Dec 2026, saving findings through a tool made each reply 1.3 to 2.3 s slower, and a typed question was once marked as asked when it was not. Instead:
 - **Findings:** a second fast request runs beside the conversation after each thing staff say. It updates the answers and emits `finding` events.
@@ -363,7 +363,9 @@ The speaking model does not take notes. In rehearsals on 19 Dec 2026, saving fin
 - **Interruptions:** when Twilio reports an interruption, trim the agent's last turn in the history to what was actually spoken.
 - **Latency:** target under 1 s from end of staff speech to first agent audio. If no token within 1.5 s, speak a short pre-translated filler ("Um momento, por favor").
 - **Silence:** after 30 s without a sound, ask "are you still there?". After 2 minutes, say goodbye and end the call.
-- **Hold:** raise the silence timeout; wait up to 2 minutes, then end politely.
+- **Hold:** wait up to 2 minutes in all, ask "are you still there?" 20 seconds before the end, then end politely.
+- **Machines:** Twilio's machine detection is often wrong, so it never ends a call alone. A greeting that is long, or sounds like a recording, is checked by the fast model before we introduce ourselves. If that check fails, we stay silent. We hang up after 60 seconds without a person.
+- **Before every real dial**, including retries and scheduled calls, `do_not_call` is read again. If it cannot be read, we do not ring.
 - **Errors:** model timeout over 6 s or WebSocket failure: speak a pre-translated apology and goodbye, end the call, state `failed`, keep partial findings.
 - Hard cap: 5 minutes per call.
 - **User hang-up** (`POST /api/v1/calls/:id/end`): the Durable Object asks Twilio to end the call, emits `ending`, then the final state once Twilio confirms.
@@ -378,7 +380,7 @@ The speaking model does not take notes. In rehearsals on 19 Dec 2026, saving fin
 - `GET /api/v1/calls/:id` returns the snapshot: state, `lastSeq`, final captions, findings, follow-ups, `revision`.
 
 ### 11.8 After the call
-1. Claude Sonnet writes the summary and checks every finding against the staff's original words. Unsupported findings are downgraded to `unsure` with value `unknown`. Our code enforces this: the check must quote whole sentences that staff really said, and a `yes` or `partial` must also agree with the notes made during the call by the other model. If they differ, the less favourable answer wins. If any answer was downgraded, the model's summary is replaced by a neutral one.
+1. Claude Sonnet writes the summary and checks every finding against the staff's original words. Unsupported findings are downgraded to `unsure` with value `unknown`. Our code enforces this: the check must quote whole sentences that staff really said, and a `yes` or `partial` must also agree with the notes made during the call by the other model. If they differ, the less favourable answer wins. A warning noted during the call stays, unless the check quotes staff taking it back. If any answer was downgraded, the model's summary is replaced by a neutral one.
 2. Questions never reached become `not_asked`; questions asked with no reply become `no_answer`. Unknown is never converted to no.
 3. Eligibility for sharing: findings with status `answered` or `unsure` and no personal text are `eligibleForSharing`. Personal text is found by a pattern for contact details and by the check after the call, which also looks for names. Custom-question findings are never eligible.
 4. Increment `revision`. State `complete`.

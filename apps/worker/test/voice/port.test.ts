@@ -8,7 +8,8 @@ import { fakeCall, testPlan } from './fake-call'
 
 const reports: CallReport[] = []
 let databaseWorks = true
-vi.mock('../../src/api/call-store', () => ({
+vi.mock('../../src/api/call-store', async (original) => ({
+  ...(await original<typeof import('../../src/api/call-store')>()),
   recordCall: async (_env: Env, report: CallReport) => {
     if (!databaseWorks) throw new Error('secret words')
     reports.push(structuredClone(report))

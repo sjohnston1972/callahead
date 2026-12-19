@@ -53,8 +53,10 @@ export const HINTS: Record<Language, string> = {
   'fr-FR': 'menu des allergènes,allergènes,cacahuètes,arachides,fruits à coque,sésame,gluten,cœliaque,contamination croisée,friteuse,ustensiles,fauteuil roulant,rampe,marches,toilettes',
 }
 
-/** Tells Twilio to connect the answered call to our ConversationRelay WebSocket. */
-/** Deepgram listens for one language. Its "multi" setting wrote Portuguese down as English nonsense (19 Dec 2026). */
+/**
+ * Tells Twilio to connect the answered call to our ConversationRelay WebSocket.
+ * Deepgram listens for one language. Its "multi" setting wrote Portuguese down as English nonsense (19 Dec 2026).
+ */
 export function relayTwiml(host: string, callId: string, spokenLang: Language): string {
   const id = encodeURIComponent(callId)
   // All of them, so that the call can change to any other language.

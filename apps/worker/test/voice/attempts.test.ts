@@ -10,15 +10,22 @@ import { mayBeRecording } from '../../src/voice/who-answered'
 import { fakeCall, testPlan } from './fake-call'
 
 const reports: CallReport[] = []
-vi.mock('../../src/api/call-store', () => ({
-  recordCall: async (_env: unknown, report: CallReport) => void reports.push(structuredClone(report)),
+let reportGate: Promise<void> = Promise.resolve()
+vi.mock('../../src/api/call-store', async (original) => ({
+  ...(await original<typeof import('../../src/api/call-store')>()),
+  recordCall: async (_env: unknown, report: CallReport) => {
+    await reportGate
+    reports.push(structuredClone(report))
+  },
 }))
 
 // ---------- A pretend Claude and Twilio ----------
 
-type Turn = { text?: string; tool?: string; input?: object }
+type Turn = { text?: string; tool?: string; input?: object; also?: { tool: string; input: object } }
 let turns: Turn[]
-let answered: { who: string; digits: string }
+let answered: { who: string; digits: string } | 'fail'
+let whoIsIt: (heard: string) => Promise<typeof answered>
+let noteGate: Promise<void>
 let translation: (line: string) => Promise<object | 'fail'>
 let notes: object[]
 let systems: string[]
@@ -28,12 +35,13 @@ let calls: number
 const bytes = (events: { type: string }[]) =>
   events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
 
-function speak({ text, tool, input = {} }: Turn): Response {
+function speak({ text, tool, input = {}, also }: Turn): Response {
+  const tools = [...(tool ? [{ tool, input }] : []), ...(also ? [also] : [])]
   const blocks = [
     ...(text ? [{ start: { type: 'text', text: '' }, delta: { type: 'text_delta', text } }] : []),
-    ...(tool
-      ? [{ start: { type: 'tool_use', id: `t${Math.random()}`, name: tool, input: {} }, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } }]
-      : []),
+    ...tools.map(({ tool: name, input: given }) => (
+      { start: { type: 'tool_use', id: `t${Math.random()}`, name, input: {} }, delta: { type: 'input_json_delta', partial_json: JSON.stringify(given) } }
+    )),
   ]
   const usage = { input_tokens: 1, output_tokens: 1 }
   const message = { id: 'm', type: 'message', role: 'assistant', model: 'm', content: [], stop_reason: null, stop_sequence: null, usage }
@@ -61,8 +69,11 @@ beforeEach(() => {
   notes = []
   systems = []
   reports.length = 0
+  reportGate = Promise.resolve()
   calls = 0
   answered = { who: 'person', digits: '' }
+  whoIsIt = async () => answered
+  noteGate = Promise.resolve()
   translation = async (line) => ({ translation: `EN ${line}`, uncertain: false })
   vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
     if (String(input).includes('api.twilio.com')) {
@@ -77,12 +88,20 @@ beforeEach(() => {
       const turn = turns.shift()
       return turn ? speak(turn) : Response.json({}, { status: 400 })
     }
-    if (system.includes('Decide who or what is talking')) return answer(answered)
+    if (system.includes('Decide who or what is talking')) {
+      const result = await whoIsIt((JSON.parse(request.messages[0]?.content ?? '{}') as { heard: string }).heard)
+      return result === 'fail' ? Response.json({}, { status: 400 }) : answer(result)
+    }
     if (system.includes('You translate a phone call')) {
       const result = await translation((JSON.parse(request.messages[0]?.content ?? '{}') as { line: string }).line)
       return result === 'fail' ? Response.json({}, { status: 400 }) : answer(result)
     }
-    if (system.includes('You take notes')) return answer(notes.shift() ?? { answers: [] })
+    if (system.includes('A customer typed a question')) return answer({ personal: false, suitable: true })
+    if (system.includes('You take notes')) {
+      const note = notes.shift() ?? { answers: [] }
+      await noteGate
+      return answer(note)
+    }
     return answer({ answers: [], summary: 'A summary.' })
   })
 })
@@ -184,6 +203,13 @@ describe('languages', () => {
     expect(captions(call).at(-1)).toMatchObject({ originalLang: 'en-GB', translationStatus: 'not_needed' })
   })
 
+  it('believes Twilio about the language that staff spoke', async () => {
+    const call = await connected({ ...portuguese, readingLang: 'pt-PT' }, {}, { text: 'Há amendoins?' })
+    await call.staffSay('Do you speak English?', true, 'en-GB')
+    await vi.waitFor(() => expect(captions(call).some(({ original, translationStatus }) => original === 'Do you speak English?' && translationStatus === 'ok')).toBe(true))
+    expect(captions(call).find(({ original }) => original === 'Do you speak English?')).toMatchObject({ originalLang: 'en-GB' })
+  })
+
   it('writes fixed results in the language of the customer', async () => {
     const call = await connected({ ...testPlan, readingLang: 'fr-FR' })
     await call.hangUp()
@@ -220,10 +246,15 @@ describe('machines', () => {
   it('does not count a note about a recording that arrives late', async () => {
     const call = await connected(testPlan, {}, { tool: 'end_call', input: { outcome: 'voicemail' } })
     notes = [{ answers: [{ key: 'peanuts', status: 'answered', value: 'yes', text: 'No peanuts.', caveats: [] }] }]
+    let release: () => void = () => undefined
+    noteGate = new Promise((resolve) => (release = resolve))
     const said = call.staffSay('Please leave a message after the tone.')
     await vi.waitFor(async () => expect((await call.state()).outcome).toBe('voicemail'))
     await call.hangUp()
+    expect((await call.state()).state).toBe('queued')
+    release()
     await said
+    expect(notes).toEqual([]) // it was asked for
     expect(stored(call).findings).toEqual({})
   })
 
@@ -262,6 +293,72 @@ describe('machines', () => {
     expect(call.spoken()).toContain('automated assistant')
   })
 
+  const menu = 'For reservations press one.'
+  const answerPhone = async () => {
+    const call = fakeCall()
+    await call.start()
+    await call.relay({ type: 'setup', callSid: 'CA1' })
+    return call
+  }
+
+  it('checks a short recording, and stays silent when the check fails', async () => {
+    vi.useFakeTimers()
+    answered = 'fail'
+    const call = await answerPhone()
+    await call.staffSay('We are closed right now.')
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(call.sent).toEqual([])
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect((await call.state()).outcome).toBe('voicemail')
+    expect(call.spoken()).toBe('')
+  })
+
+  it('says nothing to a machine that has not spoken yet, or while it finds out who is speaking', async () => {
+    vi.useFakeTimers()
+    const call = await answerPhone()
+    await call.ask('amd', { answeredBy: 'machine_start', callSid: 'CA1' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(call.sent).toEqual([])
+
+    let release: () => void = () => undefined
+    whoIsIt = async () => {
+      await new Promise<void>((resolve) => (release = resolve))
+      return { who: 'person', digits: '' }
+    }
+    const said = call.staffSay('Hello, Casa Lima.')
+    await call.relay({ type: 'info', name: 'clientSpeaking', value: 'off' })
+    await vi.advanceTimersByTimeAsync(3_500)
+    expect(call.sent).toEqual([])
+    release()
+    await said
+    expect(call.spoken()).toContain('automated assistant')
+  })
+
+  it('presses one key for a menu that arrives in two parts', async () => {
+    const heard: string[] = []
+    const release: (() => void)[] = []
+    whoIsIt = async (text) => {
+      heard.push(text)
+      await new Promise<void>((resolve) => release.push(resolve))
+      return { who: 'menu', digits: String(heard.length) }
+    }
+    const call = await answerPhone()
+    const first = call.staffSay(menu)
+    const second = call.staffSay('For opening hours press two.')
+    await vi.waitFor(() => expect(release).toHaveLength(2))
+    release.forEach((go) => go())
+    await Promise.all([first, second])
+    expect(call.sent).toEqual([{ type: 'sendDigits', digits: '2' }])
+    expect(heard[1]).toBe(`${menu} For opening hours press two.`)
+  })
+
+  it('presses nothing for a recording that is not a menu', async () => {
+    answered = { who: 'recording', digits: '1' }
+    const call = await answerPhone()
+    await call.staffSay('This call may be recorded.')
+    expect(call.sent).toEqual([])
+  })
+
   it('does not hang up on a person only because Twilio thinks it is a machine', async () => {
     const call = await connected(testPlan, {}, { text: 'Are there peanuts?' })
     await call.ask('amd', { answeredBy: 'machine_start', callSid: 'CA1' })
@@ -281,17 +378,21 @@ describe('machines', () => {
 })
 
 describe('hold', () => {
-  it('waits in silence for two minutes, asks once, and then says goodbye', async () => {
+  it('waits for two minutes in all, asks once before that, and then says goodbye', async () => {
     vi.useFakeTimers()
     const call = await connected(testPlan, {}, { text: 'Of course.', tool: 'hold' })
     await call.staffSay('One moment, I will ask the kitchen.')
     expect(call.events().filter(({ type }) => type === 'state').at(-1)).toMatchObject({ state: 'connected', statusDetail: 'On hold' })
-    await vi.advanceTimersByTimeAsync(115_000)
+    await vi.advanceTimersByTimeAsync(95_000)
     expect(call.spoken()).not.toContain('still there')
     await vi.advanceTimersByTimeAsync(10_000)
     expect(call.spoken()).toContain('still there')
-    await vi.advanceTimersByTimeAsync(20_000)
+    expect((await call.state()).state).toBe('connected')
+    await call.relay({ type: 'info', name: 'clientSpeaking', value: 'off' }) // a noise in the kitchen
+    await vi.advanceTimersByTimeAsync(16_000)
     expect(await call.state()).toMatchObject({ state: 'ending', outcome: 'staff_ended' })
+    expect(call.spoken().match(/still there/g)).toHaveLength(1)
+    expect(call.spoken()).toContain(PHRASES['en-GB'].goodbye)
   })
 
   it('carries on when staff come back', async () => {
@@ -348,14 +449,107 @@ describe('ringing back', () => {
     expect((await call.state()).state).toBe('connected')
   })
 
-  it('keeps its promise when Claude also ends the call', async () => {
-    const call = await connected(testPlan, {}, { tool: 'schedule_callback', input: tomorrow })
+  const callback = { tool: 'schedule_callback', input: tomorrow }
+  const ended = (outcome: string) => ({ tool: 'end_call', input: { outcome } })
+
+  it.each([
+    ['ring, then end', { ...callback, also: ended('staff_ended') }],
+    ['end, then ring', { ...ended('staff_ended'), also: callback }],
+  ])('keeps its promise when Claude also ends the call: %s', async (_, turn) => {
+    const call = await connected(testPlan, {}, { text: 'Goodbye.', ...turn })
     await call.staffSay('Ring tomorrow after four.')
-    expect((await call.state()).outcome).toBe('callback')
-    turns.push({ text: 'Goodbye.', tool: 'end_call', input: { outcome: 'staff_ended' } })
-    await call.staffSay('Bye.')
+    expect((await call.state()).timeline.filter(({ event }) => event.startsWith('tool'))).toHaveLength(2)
     await call.hangUp()
     expect((await call.state()).state).toBe('queued')
+  })
+
+  it.each([
+    ['ring, then never', { ...callback, also: ended('do_not_call') }],
+    ['never, then ring', { ...ended('do_not_call'), also: callback }],
+  ])('"never ring again" always wins: %s', async (_, turn) => {
+    const call = await connected(testPlan, {}, { text: 'Goodbye.', ...turn })
+    await call.staffSay('Never ring again.')
+    expect((await call.state()).timeline.filter(({ event }) => event.startsWith('tool'))).toHaveLength(2)
+    await call.hangUp()
+    expect(stored(call).ringAt).toBeUndefined()
+    await call.alarm()
+    expect((await call.state()).state).toBe('declined')
+    expect(reports.at(-1)).toMatchObject({ doNotCall: true })
+    expect(calls).toBe(1)
+  })
+
+  it('does not ring again when the user pressed End after the promise', async () => {
+    const call = await connected(testPlan, {}, { text: 'Goodbye.', ...callback })
+    await call.staffSay('Ring tomorrow after four.')
+    await call.ask('end', {})
+    await call.hangUp()
+    expect((await call.state()).state).toBe('summarising')
+    expect(stored(call).ringAt).toBeUndefined()
+  })
+
+  it('asks again when the agreed time is in the night', async () => {
+    const call = await connected(testPlan, {}, { tool: 'schedule_callback', input: { time: '04:00', days_from_today: 1 } }, { text: 'Do you mean four in the afternoon?' })
+    await call.staffSay('Ring tomorrow at four.')
+    expect(lastMessages).toContain('Nobody is there at that time')
+    expect((await call.state()).state).toBe('connected')
+  })
+
+  it('does not ring in the night because an alarm came late', async () => {
+    const call = fakeCall()
+    vi.useFakeTimers({ now: Date.parse('2026-12-21T12:00:00Z'), toFake: ['Date'] })
+    await call.start({ scheduledFor: '2026-12-21T16:00:00.000Z' })
+    vi.setSystemTime(Date.parse('2026-12-22T02:00:00Z'))
+    await call.alarm()
+    expect(calls).toBe(0)
+    expect(stored(call).ringAt).toBe(Date.parse('2026-12-22T10:30:00Z'))
+    expect(call.alarmAt()).toBe(Date.parse('2026-12-22T10:30:00Z'))
+  })
+
+  it('does not ring a branch that has opted out since, or when we cannot check that', async () => {
+    for (const change of [{ optedOut: true }, { works: false }]) {
+      const call = fakeCall()
+      await call.start({ scheduledFor: new Date(Date.now() + 60_000).toISOString() })
+      Object.assign(call.database, change)
+      await nextAlarm(call)
+      expect((await call.state()).state).toBe('failed')
+    }
+    expect(calls).toBe(0)
+  })
+
+  it('rings once when the same call is started twice at the same moment', async () => {
+    const call = fakeCall({}, { ...testPlan, customQuestion: 'Is there a garden?' })
+    const replies = await Promise.all([call.start(), call.start()])
+    expect(replies.map(({ status }) => status).sort()).toEqual([201, 409])
+    expect(calls).toBe(1)
+  })
+
+  it('ignores the connection of an earlier attempt', async () => {
+    const call = fakeCall()
+    await call.start()
+    await call.status('no-answer', 2, 'CA1')
+    await nextAlarm(call)
+    await call.relay({ type: 'setup', callSid: 'CA1' }, 1)
+    await call.relay({ type: 'setup', callSid: 'CA1' })
+    expect((await call.state()).state).toBe('queued')
+    await call.relay({ type: 'setup', callSid: 'CA2' })
+    await call.relay({ type: 'prompt', voicePrompt: 'Old words.', last: true }, 1)
+    await call.hangUp(1006, 1)
+    expect((await call.state()).state).toBe('connected')
+    expect(stored(call).transcript).toEqual([])
+  })
+
+  it('keeps the alarm of a call that was cancelled while the waiting time was being reported', async () => {
+    let release: () => void = () => undefined
+    reportGate = new Promise((resolve) => (release = resolve))
+    const call = fakeCall()
+    const scheduledFor = new Date(Date.now() + 5 * 24 * 3_600_000).toISOString()
+    const starting = call.start({ scheduledFor })
+    await vi.waitFor(() => expect(stored(call)?.ringAt).toBeDefined())
+    const ending = call.ask('end', {})
+    release()
+    await Promise.all([starting, ending])
+    expect((await call.state()).state).toBe('cancelled')
+    expect(call.alarmAt()).toBeLessThan(Date.now() + 60_000)
   })
 
   it('does not ring a judge again', async () => {
