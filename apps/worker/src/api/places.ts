@@ -1,0 +1,194 @@
+import {
+  HttpsUrlSchema, PhotoSchema, PublicFindingSchema, SearchRequestSchema,
+  SearchResponseSchema, TimeZoneSchema, type Topic
+} from '@callahead/contract'
+import { z } from 'zod'
+import type { Env } from '../env'
+import { encoder, Failure, hash, iso, limit } from './common'
+
+const CARD_FIELDS = [
+  'places.id', 'places.displayName', 'places.addressComponents', 'places.location',
+  'places.timeZone', 'places.primaryTypeDisplayName', 'places.photos', 'nextPageToken',
+].join(',')
+const base = 'https://places.googleapis.com/v1/'
+const coords = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) })
+const resource = z.string().max(4096).regex(/^places\/[\w-]+\/photos\/[\w-]+$/)
+const localized = z.object({ text: z.string().min(1) })
+const placeSchema = z.object({
+  id: z.string().min(1), displayName: localized, primaryTypeDisplayName: localized.optional(),
+  location: coords.optional(), timeZone: z.object({ id: TimeZoneSchema }).optional(),
+  addressComponents: z.array(z.object({
+    // Google sometimes leaves this out.
+    types: z.array(z.string()).default([]), shortText: z.string().optional(),
+    longText: z.string().optional()
+  })).default([]),
+  photos: z.array(z.object({
+    name: resource, authorAttributions: z.array(z.object({
+      displayName: z.string(), uri: z.string().optional(),
+    })).default([])
+  })).default([]),
+})
+const pageToken = z.string().min(1).max(4096)
+const page = z.object({ places: z.array(z.unknown()).max(20).default([]), nextPageToken: pageToken.optional() })
+const photoPayload = z.object({ name: resource, expiresAt: z.int(), attributions: PhotoSchema.shape.attributions })
+
+async function encryptionKey(secret: string) {
+  if (!secret) throw new Failure('internal')
+  const bytes = await crypto.subtle.digest('SHA-256', encoder.encode('places:' + secret))
+  return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt'])
+}
+function encode(bytes: Uint8Array) {
+  return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+}
+async function seal(key: CryptoKey, purpose: string, value: unknown) {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(purpose) },
+    key, encoder.encode(JSON.stringify(value)))
+  return encode(new Uint8Array([...iv, ...new Uint8Array(encrypted)]))
+}
+async function open<T>(key: CryptoKey, purpose: string, ref: string, schema: z.ZodType<T>) {
+  try {
+    const bytes = Uint8Array.from(atob(ref.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0))
+    if (encode(bytes) !== ref) throw new Failure('invalid_request')
+    const data = await crypto.subtle.decrypt({
+      name: 'AES-GCM', iv: bytes.slice(0, 12),
+      additionalData: encoder.encode(purpose)
+    }, key, bytes.slice(12))
+    return schema.parse(JSON.parse(new TextDecoder().decode(data)))
+  } catch {
+    throw new Failure('invalid_request')
+  }
+}
+
+export async function photo(env: Env, ref: string) {
+  const payload = await open(await encryptionKey(env.SESSION_SECRET), 'photo', ref, photoPayload)
+  if (payload.expiresAt <= Date.now()) throw new Failure('invalid_request')
+  // Follow the media redirect without forwarding our API key.
+  let response = await fetch(base + payload.name + '/media?maxWidthPx=800', {
+    headers: { 'X-Goog-Api-Key': env.GOOGLE_PLACES_API_KEY }, redirect: 'manual',
+  })
+  if ([301, 302, 303, 307, 308].includes(response.status)) {
+    await response.body?.cancel()
+    const url = new URL(HttpsUrlSchema.parse(response.headers.get('Location')))
+    if (!url.hostname.endsWith('.googleusercontent.com') || url.port) throw new Failure('internal')
+    response = await fetch(url.href, { redirect: 'manual' })
+  }
+  const type = response.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase()
+  if (!response.ok || !type || !/^image\/(jpeg|png|webp|gif|avif)$/.test(type)) {
+    if (!response.ok) console.error('Google', response.status)
+    await response.body?.cancel()
+    throw new Failure('internal')
+  }
+  // The browser cache must not extend the life of the photo link.
+  const remaining = Math.floor((payload.expiresAt - Date.now()) / 1000)
+  const maxAge = Math.max(0, Math.min(3600, remaining))
+  return new Response(response.body, {
+    headers: {
+      'Content-Type': type, 'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': `private, max-age=${maxAge}`,
+      'X-Photo-Attribution': encodeURIComponent(JSON.stringify(payload.attributions)),
+    }
+  })
+}
+
+type Point = z.infer<typeof coords>
+function distance(a: Point, b: Point) {
+  const rad = Math.PI / 180
+  const h = Math.sin((a.latitude - b.latitude) * rad / 2) ** 2 + Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad) *
+    Math.sin((a.longitude - b.longitude) * rad / 2) ** 2
+  return Math.round(12742000 * Math.asin(Math.sqrt(Math.min(1, h))))
+}
+
+const findings = z.array(PublicFindingSchema)
+const publication = z.union([findings, z.object({ findings }).transform(r => r.findings)])
+function classify(topics: Topic[], rows: { published_json: string }[]) {
+  if (!topics.length) return 'not_filtered'
+  const answers = rows.flatMap(r => publication.parse(JSON.parse(r.published_json)))
+  let match = true
+  for (const topic of new Set(topics)) {
+    const values = new Set(answers.filter(a => a.topic === topic).map(a => a.value))
+    // Unsure reports cannot undo a refusal, but they prevent a definite match.
+    const known = [...values].filter(value => value !== 'unknown')
+    if (known.length === 1 && known[0] === 'no') return null
+    if (values.size !== 1 || !values.has('yes')) match = false
+  }
+  return match ? 'match' : 'unknown'
+}
+
+const languages = new Map([['PT', 'pt-PT'], ['ES', 'es-ES'], ['FR', 'fr-FR'], ['GB', 'en-GB']])
+export async function search(env: Env, ip: string, data: z.output<typeof SearchRequestSchema>) {
+  await limit(env, 'search', ip, 30, 60)
+  const key = await encryptionKey(env.SESSION_SECRET)
+  const { coordinates, city, query, topics, cursor } = data
+  const body = {
+    textQuery: [query || 'restaurants', city].filter(Boolean).join(' in '),
+    includedType: 'restaurant', strictTypeFiltering: true,
+    locationBias: coordinates ? { circle: { center: coordinates, radius: 5000 } } : undefined,
+  }
+  const purpose = 'cursor:' + await hash(JSON.stringify(body))
+  const token = cursor ? await open(key, purpose, cursor, pageToken) : undefined
+  const response = await fetch(base + 'places:searchText', {
+    method: 'POST', redirect: 'manual', headers: {
+      'Content-Type': 'application/json',
+      'X-Goog-Api-Key': env.GOOGLE_PLACES_API_KEY, 'X-Goog-FieldMask': CARD_FIELDS
+    },
+    body: JSON.stringify({ ...body, pageToken: token }),
+  })
+  if (!response.ok) {
+    console.error('Google', response.status)
+    await response.body?.cancel()
+    throw new Failure('internal')
+  }
+  const { places: found, nextPageToken } = page.parse(await response.json())
+  // One restaurant with odd details must not break the whole search, so skip it.
+  const places = found.flatMap(place => placeSchema.safeParse(place).data ?? [])
+  if (places.length < found.length) console.error('Google places skipped', found.length - places.length)
+  // If every one was skipped, something is wrong. Never show that as "no restaurants".
+  if (found.length && !places.length) throw new Failure('internal')
+  const results = []
+  if (places.length) {
+    const branches = await env.DB.batch<{ id: string }>(places.map(p => {
+      const country = p.addressComponents.find(c => c.types.includes('country'))?.shortText ?? null
+      return env.DB.prepare(`INSERT INTO venues(id,google_place_id,country_code,timezone,default_spoken_lang,created_at)
+        VALUES(?,?,?,?,?,?) ON CONFLICT(google_place_id) DO UPDATE SET
+        country_code=coalesce(excluded.country_code,venues.country_code),
+        timezone=coalesce(excluded.timezone,venues.timezone),
+        default_spoken_lang=CASE WHEN excluded.country_code IS NULL THEN venues.default_spoken_lang
+          ELSE excluded.default_spoken_lang END RETURNING id`)
+        .bind(crypto.randomUUID(), p.id, country, p.timeZone?.id ?? null, languages.get(country ?? '') ?? null, iso())
+    }))
+    const ids = branches.map(b => z.string().parse(b.results[0]?.id))
+    const placeholders = ids.map(() => '?').join(',')
+    const checks = await env.DB.prepare(`SELECT id,(SELECT status FROM website_checks WHERE venue_id=venues.id
+      ORDER BY checked_at DESC NULLS FIRST,rowid DESC LIMIT 1) AS status FROM venues WHERE id IN (${placeholders})`)
+      .bind(...ids).all<{ id: string; status: string | null }>()
+    const reports = topics.length ? (await env.DB.prepare(`SELECT venue_id,published_json FROM reports
+      WHERE withdrawn_at IS NULL AND published_at IS NOT NULL AND venue_id IN (${placeholders})`)
+      .bind(...ids).all<{ venue_id: string; published_json: string }>()).results : []
+    for (const [index, p] of places.entries()) {
+      const id = ids[index]
+      const filterResult = classify(topics, reports.filter(r => r.venue_id === id))
+      if (!filterResult) continue
+      const first = p.photos[0]
+      const attributions = first?.authorAttributions.map(a => ({
+        name: a.displayName, url: HttpsUrlSchema.safeParse(a.uri?.startsWith('//') ? 'https:' + a.uri : a.uri).data,
+      })) ?? []
+      results.push({
+        id, name: p.displayName.text, cuisine: p.primaryTypeDisplayName?.text ?? null,
+        neighbourhood: p.addressComponents.find(c =>
+          c.types.some(t => ['neighborhood', 'sublocality'].includes(t))
+        )?.longText ?? null,
+        websiteStatus: checks.results.find(c => c.id === id)?.status ?? 'not_checked', filterResult,
+        distanceMetres: coordinates && p.location ? distance(coordinates, p.location) : undefined,
+        photo: first ? {
+          ref: await seal(key, 'photo', { name: first.name, expiresAt: Date.now() + 86400000, attributions }),
+          attributions,
+        } : null,
+      })
+    }
+  }
+  return Response.json(SearchResponseSchema.parse({
+    results,
+    nextCursor: nextPageToken ? await seal(key, purpose, nextPageToken) : null,
+  }), { headers: { 'Cache-Control': 'no-store' } })
+}
