@@ -14,6 +14,11 @@ export class LiveEvents {
 
   constructor(private readonly storage: DurableObjectStorage) {}
 
+  /** How many pages are open on this call. */
+  get watching(): number {
+    return this.watchers.size
+  }
+
   /** Saves the event first, so that a browser which reconnects misses nothing. */
   publish(event: CallEvent, keep: boolean): void {
     if (keep) void this.storage.put(`event:${String(event.seq).padStart(8, '0')}`, event)
@@ -78,6 +83,14 @@ export class LiveEvents {
       if (event.type === 'caption') latest.set(event.utteranceId, CaptionSchema.parse(event))
     }
     return [...latest.values()]
+  }
+
+  /** Deletes these captions for good, in every version. */
+  async eraseCaptions(utteranceIds: string[]): Promise<void> {
+    const gone = new Set(utteranceIds)
+    const saved = await this.storage.list<CallEvent>({ prefix: 'event:' })
+    const keys = [...saved].flatMap(([key, event]) => (event.type === 'caption' && gone.has(event.utteranceId) ? [key] : []))
+    await Promise.all(keys.map((key) => this.storage.delete(key)))
   }
 
   closeAll(): void {

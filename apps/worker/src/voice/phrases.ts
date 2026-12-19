@@ -79,6 +79,9 @@ export const PHRASES: Record<Language, Phrases> = {
 }
 
 type ResultWords = {
+  /** Shown instead of the real ones in captions. */
+  yourName: string
+  yourNumber: string
   notAsked: string
   noAnswer: string
   unconfirmed: string
@@ -93,6 +96,8 @@ type ResultWords = {
 /** Written in the results, in the language that the customer reads. */
 export const RESULT_WORDS: Record<Language, ResultWords> = {
   'en-GB': {
+    yourName: '[your name]',
+    yourNumber: '[your number]',
     notAsked: 'This question was not asked.',
     noAnswer: 'Staff did not answer this question.',
     unconfirmed: 'We could not confirm this answer from what staff said.',
@@ -104,6 +109,8 @@ export const RESULT_WORDS: Record<Language, ResultWords> = {
       `Staff clearly answered ${answered} of ${all} questions. We could not fully confirm the rest, so please read each answer.`,
   },
   'pt-PT': {
+    yourName: '[o seu nome]',
+    yourNumber: '[o seu número]',
     notAsked: 'Esta pergunta não foi feita.',
     noAnswer: 'O restaurante não respondeu a esta pergunta.',
     unconfirmed: 'Não conseguimos confirmar esta resposta com o que o restaurante disse.',
@@ -115,6 +122,8 @@ export const RESULT_WORDS: Record<Language, ResultWords> = {
       `O restaurante respondeu claramente a ${answered} de ${all} perguntas. Não conseguimos confirmar o resto por completo, por isso leia cada resposta.`,
   },
   'es-ES': {
+    yourName: '[su nombre]',
+    yourNumber: '[su número]',
     notAsked: 'Esta pregunta no se hizo.',
     noAnswer: 'El restaurante no respondió a esta pregunta.',
     unconfirmed: 'No pudimos confirmar esta respuesta con lo que dijo el restaurante.',
@@ -126,6 +135,8 @@ export const RESULT_WORDS: Record<Language, ResultWords> = {
       `El restaurante respondió con claridad a ${answered} de ${all} preguntas. No pudimos confirmar del todo el resto, así que lea cada respuesta.`,
   },
   'fr-FR': {
+    yourName: '[votre nom]',
+    yourNumber: '[votre numéro]',
     notAsked: "Cette question n'a pas été posée.",
     noAnswer: "Le restaurant n'a pas répondu à cette question.",
     unconfirmed: "Nous n'avons pas pu confirmer cette réponse d'après ce que le restaurant a dit.",

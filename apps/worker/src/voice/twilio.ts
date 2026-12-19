@@ -97,7 +97,7 @@ async function twilioPost(env: Env, path: string, fields: [string, string][]): P
 }
 
 /** Places the call and returns Twilio's ID for it. */
-export async function createCall(env: Env, callId: string, to: string): Promise<string> {
+export async function createCall(env: Env, callId: string, to: string, extraSeconds = 0): Promise<string> {
   const base = `https://${env.APP_HOST}/twilio`
   const id = encodeURIComponent(callId)
   const result = (await twilioPost(env, '/Calls.json', [
@@ -114,7 +114,7 @@ export async function createCall(env: Env, callId: string, to: string): Promise<
     ['AsyncAmd', 'true'],
     ['AsyncAmdStatusCallback', `${base}/amd/${id}`],
     // Twilio itself cuts the call off at this length, even if our code has failed.
-    ['TimeLimit', env.MAX_CALL_SECONDS],
+    ['TimeLimit', String(Number(env.MAX_CALL_SECONDS) + extraSeconds)],
   ])) as { sid: string }
   return result.sid
 }
