@@ -14,4 +14,5 @@ export default tseslint.config(
   },
   { files: ['apps/web/**'], languageOptions: { globals: globals.browser } },
   { files: ['apps/worker/**'], languageOptions: { globals: globals.serviceworker } },
+  { files: ['scripts/**'], languageOptions: { globals: globals.node } },
 )

@@ -25,6 +25,9 @@ export interface Env {
   RESEND_API_KEY: string
   SESSION_SECRET: string
   DEMO_ACCESS_CODE: string
+  /** Unlocks /dev routes, which can only ring DEV_CALL_NUMBER. Removed in I1. */
+  DEV_TOOLS_KEY?: string
+  DEV_CALL_NUMBER?: string
 
   // Cloudflare resources
   ASSETS: Fetcher
