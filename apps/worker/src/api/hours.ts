@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { Failure, iso } from './common'
 
 const point = z.object({
-  day: z.int().min(0).max(6), hour: z.int().min(0).max(23).default(0),
+  day: z.int().min(0).max(6).default(0), hour: z.int().min(0).max(23).default(0),
   minute: z.int().min(0).max(59).default(0),
 })
 export const periodsSchema = z.array(z.object({ open: point, close: point.optional() })).max(100)

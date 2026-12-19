@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { schedule } from '../../src/api/hours'
+import { periodsSchema, schedule } from '../../src/api/hours'
 import { demoNumber } from '../../src/api/numbers'
 
 const periods = [
@@ -32,4 +32,12 @@ it('allows geographic 5xx codes and excludes German premium and toll-free ranges
   expect(demoNumber('+15145550123')).toBe(true)
   expect(demoNumber('+499001234567')).toBe(false)
   expect(demoNumber('+498001234567')).toBe(false)
+})
+
+it('defaults an omitted day to Sunday midnight', () => {
+  expect(periodsSchema.parse([{ open: {} }])).toEqual([{ open: { day: 0, hour: 0, minute: 0 } }])
+})
+it.each(['+353700123456', '+17005550123', '+17105550123'])('blocks %s', n => {
+  expect(demoNumber(n)).toBe(false)
+  expect(demoNumber('+441534123456')).toBe(true)
 })

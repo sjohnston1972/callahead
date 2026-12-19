@@ -6,7 +6,7 @@ import { z } from 'zod'
 import type { Env } from '../env'
 import { dailyLimit, encoder, Failure, hash, input, iso, limit, logUnexpected, randomToken } from './common'
 
-import { active, cutoff } from './admission'
+import { active, cutoffs } from './admission'
 
 const cookieName = '__Host-callahead'
 const lifetime = 30 * 86400
@@ -79,7 +79,7 @@ export async function session(env: Env, existing: Session | null, ip: string) {
     activeCallId = await env.DB.prepare(`SELECT id FROM calls WHERE user_id=? AND is_demo=?
       AND (?=0 OR session_id=?) AND ${active}
       ORDER BY created_at DESC,rowid DESC LIMIT 1`)
-      .bind(user.id, Number(demo), Number(demo), existing?.id_hash ?? null,cutoff(Date.now())).first<string>('id')
+      .bind(user.id, Number(demo), Number(demo), existing?.id_hash ?? null, ...cutoffs(Date.now())).first<string>('id')
   }
   calling.allowed = !calling.reason
   const languages = z.array(LanguageSchema).parse(env.SUPPORTED_LANGUAGES.split(',').map(s => s.trim()))

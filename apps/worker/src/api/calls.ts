@@ -2,10 +2,11 @@ import { CallListResponseSchema, CallSnapshotSchema, EndCallResponseSchema, Foll
   FollowUpResponseSchema, isTerminalState, type CallState } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
-import { endCall, readCall, sendFollowUp, watchCall } from '../voice/session'
+import { retentionMs } from './cleanup'
+import { askSession, endCall, readCall, sendFollowUp, watchCall } from '../voice/session'
 import { idempotencyOwner, type Session } from './auth'
 import { demoName } from './branch'
-import { abandoned, cutoff } from './admission'
+import { abandoned, cutoffs } from './admission'
 import { Failure, idempotent, input, iso } from './common'
 import { cachedDetails, details } from './places'
 
@@ -22,7 +23,7 @@ function owned(env: Env, s: Session, clause: string, ...args: string[]) {
     LEFT JOIN reports r ON r.id=(SELECT id FROM reports WHERE call_id=c.id AND published_at IS NOT NULL
       ORDER BY withdrawn_at IS NULL DESC,published_at DESC,rowid DESC LIMIT 1)
     WHERE c.user_id=? AND c.is_demo=? AND (c.is_demo=0 OR c.session_id=?) ${clause}`)
-    .bind(cutoff(Date.now()), s.user_id, s.is_demo, s.id_hash, ...args)
+    .bind(...cutoffs(Date.now()), s.user_id, s.is_demo, s.id_hash, ...args)
 }
 
 export async function ownedCall(env: Env, s: Session, id: string) {
@@ -42,7 +43,7 @@ async function header(env: Env, c: Row, ip?: string) {
     branch: { id: c.venue_id, name: c.is_demo ? demoName : p?.name ?? 'Branch ' + c.venue_id.slice(0, 8),
       address: p?.address ?? '', timeZone: c.timezone ?? p?.zone ?? 'UTC' },
     createdAt: c.created_at, startedAt: c.started_at ?? undefined, endedAt: c.ended_at ?? undefined,
-    scheduledFor: c.scheduled_for ?? undefined,
+    scheduledFor: c.abandoned ? undefined : c.scheduled_for ?? undefined,
     sharing: c.report_id ? { reportId: c.report_id, status: c.withdrawn_at ? 'withdrawn' : 'published' } : { status: 'private' },
   }
 }
@@ -64,9 +65,11 @@ function decodeCursor(value: string): unknown {
 
 export async function snapshot(env: Env, c: Row, ip: string) {
   const base = await header(env, c, ip)
-  const live = await readCall(env, c.id)
+  const live = c.abandoned ? null : await readCall(env, c.id)
+  let endedAt = c.ended_at
   let parts
-  if (live && live.lastSeq >= c.last_seq && (!c.abandoned || live.lastSeq > c.last_seq)) {
+  if (live && live.lastSeq >= c.last_seq && (!isTerminalState(c.state) || live.state === c.state)) {
+    endedAt = live.endedAt ?? endedAt
     parts = { ...live, scheduledFor: live.scheduledFor }
   } else {
     const findings = await env.DB.prepare(`SELECT id,question_id AS questionId,topic,status,value,coalesce(text,'') AS text,
@@ -79,8 +82,8 @@ export async function snapshot(env: Env, c: Row, ip: string) {
   }
   return Response.json(CallSnapshotSchema.parse({...base, spokenLang: c.spoken_lang, readingLang: c.reading_lang,
     questionIds: JSON.parse(c.question_ids_json), customQuestion: c.custom_question ?? undefined,
-    summaryText: c.summary_text ?? undefined, captionsExpireAt: c.ended_at ? iso(Date.parse(c.ended_at) + 30 * 86400000) : undefined,
-    ...parts}))
+    summaryText: c.summary_text ?? undefined, ...parts,
+    captionsExpireAt: endedAt ? iso(Date.parse(endedAt) + retentionMs(env)) : undefined}))
 }
 
 export async function events(env: Env, c: Row, req: Request) {
@@ -101,7 +104,21 @@ export async function followUp(env: Env, s: Session, c: Row, body: unknown) {
 }
 
 export async function end(env: Env, c: Row) {
-  const state = isTerminalState(c.state) ? c.state : await endCall(env, c.id)
+  let state: CallState | null
+  if (c.abandoned) state = 'failed'
+  else if (isTerminalState(c.state)) state = c.state
+  else if (c.state !== 'queued') state = await endCall(env, c.id)
+  else {
+    // endCall collapses every error to null. Only a confirmed 404 permits local cancellation.
+    const reply = await askSession(env, c.id, 'end', { method: 'POST', body: '{}' })
+    if (reply.ok) state = EndCallResponseSchema.parse(await reply.json()).state
+    else if (reply.status === 404) {
+      const now = Date.now()
+      state = await env.DB.prepare(`UPDATE calls SET state='cancelled',ended_at=?,updated_at=?,scheduled_for=NULL
+        WHERE id=? AND state='queued' AND last_seq=? AND created_at<? RETURNING state`)
+        .bind(iso(now), iso(now), c.id, c.last_seq, iso(now - 30000)).first<CallState>('state')
+    } else throw new Failure('internal')
+  }
   if (!state) throw new Failure('not_found')
   return Response.json(EndCallResponseSchema.parse({ state }), { status: 202 })
 }

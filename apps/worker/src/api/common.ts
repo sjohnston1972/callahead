@@ -126,3 +126,15 @@ export async function idempotent(db: D1Database, owner: string, route: string, k
 export function logUnexpected(route: string, error: unknown) {
   console.error(route, error instanceof Error ? error.constructor.name : 'Unknown')
 }
+
+export function screenContact(text: string, kind: 'correction' | 'report') {
+  const normalized = text.normalize('NFKC').replace(/\p{Cf}/gu, '')
+  const withoutDates = normalized.replace(/\b(?:\d{4}-\d\d-\d\d|\d{1,2}[/.-]\d{1,2}[/.-](?:\d{4}|\d\d))\b/g, ' ')
+  const domain = kind === 'report'
+    ? /[\p{L}\d-]+[.\u3002]\p{L}{2,}/u
+    : /[\p{L}\d-]+[.\u3002](?!\p{Lu}\p{Ll}+\b)\p{L}{2,}/u
+  if (/@|https?:|www\.|:\/\//iu.test(normalized) ||
+    domain.test(normalized) ||
+    /(?:\p{Nd}[\s().+\p{Pd}/]*){7}/u.test(withoutDates))
+    throw new Failure('invalid_request')
+}

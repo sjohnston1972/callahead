@@ -404,7 +404,7 @@ it('isolates ordinary users and counts UTC days, months and the shared daily cap
   sql.exec(`INSERT INTO users(id,email) VALUES('a','a@example.test'),('b','b@example.test');
     INSERT INTO venues(id,created_at) VALUES('v','now');
     INSERT INTO calls(id,user_id,venue_id,state,created_at,idempotency_key) VALUES
-      ('active','a','v','connected','2026-05-12T00:00:00Z','same'),
+      ('active','a','v','connected','2026-05-12T12:00:00Z','same'),
       ('yesterday','a','v','complete','2026-05-11T23:59:59Z',NULL),
       ('old','a','v','complete','2026-04-30T23:59:59Z',NULL),
       ('other','b','v','complete','2026-05-12T01:00:00Z','same')`)
@@ -1019,7 +1019,7 @@ import * as contract from '@callahead/contract'
 import { recordCall } from '../../src/api/call-store'
 import * as voice from '../../src/voice/session'
 vi.mock('../../src/voice/session', () => ({
-  startCall: vi.fn(), readCall: vi.fn(), watchCall: vi.fn(), sendFollowUp: vi.fn(), endCall: vi.fn()
+  askSession: vi.fn(), startCall: vi.fn(), readCall: vi.fn(), watchCall: vi.fn(), sendFollowUp: vi.fn(), endCall: vi.fn()
 }))
 
 const plan = { branchId: 'v', readingLang: 'en-GB', spokenLang: 'en-GB', questionIds: ['peanuts'] }
@@ -1137,6 +1137,7 @@ it('passes events, deduplicates follow-ups, accepts end and maps port failures',
   voice.sendFollowUp.mockResolvedValueOnce('not_connected').mockResolvedValueOnce('too_many')
   await send('b', 409)
   await send('c', 429)
+  sql.exec("UPDATE calls SET state='connected'")
   voice.endCall.mockResolvedValue('ending')
   for (let i = 0; i < 2; i++) await checkResponse(post(path + '/end', {}, keyed(h)), 202, contract.EndCallResponseSchema)
 })
@@ -1153,7 +1154,7 @@ it('freezes approved answers, enforces revision, expiry and ownership, retains r
   const h = await setupCalls(), other = await actor('b'), { callId } = await start(h, 201, { ...plan, customQuestion: 'More?' })
   await finish(callId)
   const preview = (status = 200, revision = 1, id = 'f' + callId) => checkResponse(post('/calls/' + callId + '/preview', { revision, findingIds: [id] }, h), status, contract.PreviewResponseSchema)
-  const publish = (p, status = 201, user = h) => checkResponse(post('/reports', { previewId: p.previewId }, keyed(user)), status, contract.PublishResponseSchema)
+  const publish = (p, status = 201, user = h, key) => checkResponse(post('/reports', { previewId: p.previewId }, keyed(user, key)), status, contract.PublishResponseSchema)
   await preview(409, 0)
   const second = await start(other, 201, { ...plan, confirmRecentCheck: true })
   await finish(second.callId)
@@ -1166,7 +1167,7 @@ it('freezes approved answers, enforces revision, expiry and ownership, retains r
   await publish(expired, 409)
   const p = await preview(200, 2)
   await publish(p, 404, other)
-  const { reportId } = await publish(p)
+  const { reportId } = await publish(p, 201, h, 'original')
   expect(await publish(p)).toEqual({ reportId })
   const remove = (user, status) => checkResponse(request('/reports/' + reportId, user, undefined, 'DELETE'), status)
   await remove(other, 404)
@@ -1180,6 +1181,8 @@ it('freezes approved answers, enforces revision, expiry and ownership, retains r
   expect(await reports()).toMatchObject([{ ...p.report, id: reportId }])
   await remove(h, 204)
   await remove(h, 204)
+  expect((await publish(p, 409)).error.code).toBe('stale_preview')
+  expect((await publish(p, 409, h, 'original')).error.code).toBe('stale_preview')
   expect(await reports()).toEqual([])
 })
 it('saves and clears preferences', async () => {
@@ -1301,4 +1304,86 @@ it('replays simultaneous starts and enforces one published report per call', asy
   const first = await checkResponse(results[i], 201, contract.PublishResponseSchema)
   await checkResponse(results[1 - i], 409)
   expect(await checkResponse(publish(previews[i], String(i)), 201, contract.PublishResponseSchema)).toEqual(first)
+})
+
+it('loads 0003 without a byte order mark', () => {
+  expect(readFileSync(new URL('../../migrations/0003_calls.sql', import.meta.url), 'utf8').charCodeAt(0)).not.toBe(0xfeff)
+})
+it.each(['queued','ringing','connected','ending','summarising'])('expires stuck %s consistently', async state => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const h = await setupCalls(), { callId } = await start(h)
+  const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString()
+  const queued = state === 'queued'
+  sql.prepare('UPDATE calls SET state=?,updated_at=?,scheduled_for=?').run(state, ago(queued ? 100 : 29), queued ? ago(-10) : null)
+  await cleanupExpired(env)
+  expect((await session(h.Cookie)).data.activeCallId).toBe(callId)
+  await start(h, 409)
+  if (queued) {
+    sql.prepare('UPDATE calls SET updated_at=?,scheduled_for=?').run(ago(9), ago(20))
+    expect((await session(h.Cookie)).data.activeCallId).toBe(callId)
+  }
+  sql.prepare('UPDATE calls SET updated_at=?,scheduled_for=?').run(ago(30), queued ? ago(10) : null)
+  expect((await session(h.Cookie)).data.activeCallId).toBeNull()
+  expect((await snapshot(h, callId)).state).toBe('failed')
+  expect((await checkResponse(request('/calls', h), 200, contract.CallListResponseSchema)).calls[0].state).toBe('failed')
+  await start(h)
+  await cleanupExpired(env)
+  const row = () => sql.prepare('SELECT * FROM calls WHERE id=?').get(callId)
+  expect(row().state).toBe('failed')
+  expect(row().to_number).toBeTruthy()
+  vi.setSystemTime(Date.now() + 31 * 86400000)
+  await cleanupExpired(env)
+  expect(row().to_number).toBeNull()
+})
+it('ends an abandoned call without the session', async () => {
+  const h = await setupCalls(), { callId } = await start(h)
+  sql.exec("UPDATE calls SET scheduled_for=NULL,created_at='2020-01-01'")
+  expect(await checkResponse(post('/calls/'+callId+'/end', {}, keyed(h)), 202, contract.EndCallResponseSchema)).toEqual({ state: 'failed' })
+})
+it('conditionally cancels only an old unknown queue', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const h = await setupCalls(), { callId } = await start(h)
+  const end = status => checkResponse(post('/calls/'+callId+'/end', {}, keyed(h)), status, contract.EndCallResponseSchema)
+  voice.askSession.mockImplementation(async () => new Response(null, { status: 404 }))
+  vi.setSystemTime(Date.now()+30000)
+  await end(404)
+  vi.setSystemTime(Date.now()+1)
+  voice.askSession.mockResolvedValueOnce(new Response(null, { status: 503 }))
+  await end(500)
+  expect((await snapshot(h, callId)).state).toBe('queued')
+  expect(await end(202)).toEqual({ state: 'cancelled' })
+  expect((await snapshot(h, callId)).state).toBe('cancelled')
+})
+it('protects a queue that advances during end', async () => {
+  const h = await setupCalls(), { callId } = await start(h)
+  sql.prepare('UPDATE calls SET created_at=?').run(new Date(Date.now()-60000).toISOString())
+  voice.askSession.mockImplementation(async () => {
+    sql.exec("UPDATE calls SET state='ringing',last_seq=1")
+    return new Response(null, { status: 404 })
+  })
+  await checkResponse(post('/calls/'+callId+'/end', {}, keyed(h)), 404)
+  expect((await snapshot(h, callId)).state).toBe('ringing')
+})
+it('applies configured retention and falls back safely', async () => {
+  const h = await setupCalls(), { callId } = await start(h)
+  await finish(callId)
+  const ended = Date.now()-3*86400000
+  sql.prepare('UPDATE calls SET ended_at=?').run(new Date(ended).toISOString())
+  for (const days of ['0','-1','NaN','Infinity']) {
+    env.CAPTION_RETENTION_DAYS = days
+    await cleanupExpired(env)
+    expect((await snapshot(h, callId)).summaryText).toBe('Summary')
+  }
+  env.CAPTION_RETENTION_DAYS = '2'
+  expect((await snapshot(h, callId)).captionsExpireAt).toBe(new Date(ended+2*86400000).toISOString())
+  await cleanupExpired(env)
+  expect((await snapshot(h, callId)).summaryText).toBeUndefined()
+})
+it('screens preview fields independently and permits dates', async () => {
+  const h = await setupCalls(), { callId } = await start(h)
+  await finish(callId)
+  for (const fields of [['1234','567','8901'], ['2026-12-19','19/12/2026']]) {
+    sql.prepare('UPDATE findings SET text=?,caveats_json=?').run(fields[0], JSON.stringify(fields.slice(1)))
+    await checkResponse(post('/calls/'+callId+'/preview', { revision: 1, findingIds: ['f'+callId] }, h), 200, contract.PreviewResponseSchema)
+  }
 })

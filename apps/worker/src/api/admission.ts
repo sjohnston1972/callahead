@@ -8,10 +8,13 @@ import { schedule } from './hours'
 import { branchNumber, demoNumber } from './numbers'
 import { details, spokenLanguage } from './places'
 
-// The cutoff parameter is shared with /session. Never free a scheduled retry.
-export const abandoned = "state='queued' AND scheduled_for IS NULL AND coalesce(updated_at,created_at)<=?"
-export const active = `state IN ('queued','ringing','connected','ending','summarising') AND NOT (${abandoned})`
-export const cutoff = (now: number) => iso(now - 600000)
+// A scheduled retry gets its full grace period even if it was queued days ago.
+const updated = 'coalesce(updated_at,created_at)'
+export const lastActivity = `CASE WHEN state='queued' THEN max(${updated},coalesce(scheduled_for,'')) ELSE ${updated} END`
+const running = "state IN ('ringing','connected','ending','summarising')"
+export const abandoned = `((state='queued' AND ${lastActivity}<=?) OR (${running} AND ${updated}<=?))`
+export const active = `(state='queued' OR ${running}) AND NOT ${abandoned}`
+export const cutoffs = (now: number) => [iso(now - 10 * 60000), iso(now - 30 * 60000)]
 
 async function destination(env: Env, id: string, ip: string, demoPhone?: string) {
   const row = await venue(env, id)
@@ -57,7 +60,7 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       : `(SELECT count(*) FROM calls WHERE is_demo=0 AND user_id=? AND created_at>=?)>=?
       OR (SELECT count(*) FROM calls WHERE is_demo=0 AND user_id=? AND created_at>=?)>=?`} THEN 'quota_reached'
     WHEN (SELECT count(*) FROM calls WHERE is_demo=? AND created_at>=?)>=? THEN 'global' END`
-  const args = [branchId, s.user_id, +demo, +demo, s.id_hash, cutoff(now),
+  const args = [branchId, s.user_id, +demo, +demo, s.id_hash, ...cutoffs(now),
     Number(demo || !!data.confirmRecentCheck), branchId, iso(now - 14 * 86400000),
     ...demo ? [to, today, Number(env.DEMO_CALLS_PER_NUMBER_PER_DAY)]
       : [s.user_id, today, Number(env.USER_CALLS_PER_DAY), s.user_id, month, Number(env.USER_CALLS_PER_MONTH)],

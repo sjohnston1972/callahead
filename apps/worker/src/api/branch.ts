@@ -5,7 +5,7 @@ import {
 import type { Env } from '../env'
 import { automatic, evidence, start } from './checks'
 import { address } from './crawl'
-import { Failure, iso, limit } from './common'
+import { screenContact, Failure, iso, limit } from './common'
 import { details, spokenLanguage } from './places'
 
 import { branchNumber } from './numbers'
@@ -89,12 +89,7 @@ export async function correct(env: Env, id: string, ip: string, user: string | n
   await limit(env, 'corrections', ip, 5, 3600)
   await venue(env, id)
   const { targetType, targetId, topic, text } = data
-  const normalized = text.normalize('NFKC').replace(/\p{Cf}/gu, '')
-  const withoutDates = normalized.replace(/\b(?:\d{4}-\d\d-\d\d|\d{1,2}[/.-]\d{1,2}[/.-](?:\d{4}|\d\d))\b/g, ' ')
-  if (/@|https?:|www\.|:\/\//iu.test(normalized) ||
-    /[\p{L}\d-]+[.。](?!\p{Lu}\p{Ll}+\b)[\p{L}]{2,}/u.test(normalized) ||
-    /(?:\p{Nd}[\s().+\p{Pd}/]*){7}/u.test(withoutDates))
-    throw new Failure('invalid_request')
+  screenContact(text, 'correction')
   const valid = targetType === 'report' ? (await reports(env,id)).some(r => r.id === targetId)
     : targetType === 'website_claim' ? (await evidence(env,id)).claims.some(c => c.id === targetId)
     : targetId === undefined || targetId === id

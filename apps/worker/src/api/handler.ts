@@ -1,6 +1,6 @@
 import {
   API_BASE, CSRF_HEADER, DemoCodeRequestSchema, MagicLinkRequestSchema,
-  SearchRequestSchema, CorrectionRequestSchema, IdSchema
+  SearchRequestSchema, CorrectionRequestSchema, IdSchema, PublishResponseSchema
 } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
@@ -32,7 +32,15 @@ async function privateRoute(request: Request, env: Env, path: string, ip: string
   if (method === 'POST') {
     if (path === '/calls' || path === '/demo/calls')
       return run(async key => admit(env, s, ip, path === '/demo/calls', key, await readBody(request, path)))
-    if (path === '/reports') return run(async () => publish(env, user, await readBody(request, path)))
+    if (path === '/reports') {
+      const response = await run(async () => publish(env, user, await readBody(request, path)))
+      // A replay may return a cached 201 even after the owner withdrew the report.
+      const { reportId } = PublishResponseSchema.parse(await response.clone().json())
+      const withdrawn = await env.DB.prepare('SELECT 1 FROM reports WHERE id=? AND user_id=? AND withdrawn_at IS NOT NULL')
+        .bind(reportId, user).first()
+      if (withdrawn) throw new Failure('stale_preview')
+      return response
+    }
   }
   const report = /^\/reports\/([^/]+)$/.exec(path)
   if (method === 'DELETE' && report && !s.is_demo) return withdraw(env, user, input(IdSchema, report[1]))

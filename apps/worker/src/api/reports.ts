@@ -2,13 +2,7 @@ import { PreviewRequestSchema, PreviewResponseSchema, PublicFindingSchema, Publi
   PublishResponseSchema, isTerminalState } from '@callahead/contract'
 import type { Env } from '../env'
 import type { Row } from './calls'
-import { Failure, input, iso } from './common'
-
-function screen(text: string) {
-  const normalized = text.normalize('NFKC').replace(/\p{Cf}/gu, '')
-  if (/@|https?:|www\.|:\/\/|[\p{L}\d-]+[.。]\p{L}{2,}|(?:\p{Nd}[\s().+\p{Pd}/]*){7}/iu.test(normalized))
-    throw new Failure('invalid_request')
-}
+import { screenContact, Failure, input, iso } from './common'
 
 export async function preview(env: Env, c: Row, user: string, body: unknown) {
   const { findingIds, revision } = input(PreviewRequestSchema, body)
@@ -23,7 +17,7 @@ export async function preview(env: Env, c: Row, user: string, body: unknown) {
     const f = results.find(row => row.id === id)
     if (!f) throw new Failure('invalid_request')
     const finding = input(PublicFindingSchema, { topic: f.topic, status: f.status, value: f.value, text: f.text, caveats: JSON.parse(f.caveats_json) })
-    screen([finding.text, ...finding.caveats].join(' '))
+    for (const field of [finding.text, ...finding.caveats]) screenContact(field, 'report')
     return finding
   })
   const data = PreviewResponseSchema.parse({previewId: crypto.randomUUID(), revision, expiresAt: iso(Date.now() + 600000),
@@ -47,12 +41,12 @@ export async function publish(env: Env, user: string, body: unknown) {
     ON CONFLICT DO NOTHING RETURNING id`).bind(crypto.randomUUID(), now, previewId, user, now).first<{ id: string }>()
   let reportId = row?.id
   if (!reportId) {
-    const existing = await env.DB.prepare(`SELECT p.expires_at,p.call_revision,c.revision,r.id FROM report_previews p
+    const existing = await env.DB.prepare(`SELECT p.expires_at,p.call_revision,c.revision,r.id,r.withdrawn_at FROM report_previews p
       JOIN calls c ON c.id=p.call_id LEFT JOIN reports r ON r.preview_id=p.id
       WHERE p.id=? AND p.user_id=? AND c.user_id=p.user_id AND c.is_demo=0`)
-      .bind(previewId, user).first<{ expires_at: string; call_revision: number; revision: number; id: string | null }>()
+      .bind(previewId, user).first<{ expires_at: string; call_revision: number; revision: number; withdrawn_at: string | null; id: string | null }>()
     if (!existing) throw new Failure('not_found')
-    if (existing.expires_at <= now || existing.call_revision !== existing.revision) throw new Failure('stale_preview')
+    if (existing.withdrawn_at !== null || existing.expires_at <= now || existing.call_revision !== existing.revision) throw new Failure('stale_preview')
     if (!existing.id) throw new Failure('conflict')
     reportId = existing.id
   }

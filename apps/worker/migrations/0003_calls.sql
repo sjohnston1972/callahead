@@ -1,4 +1,4 @@
-﻿INSERT INTO venues(id,country_code,timezone,default_spoken_lang,created_at)
+INSERT INTO venues(id,country_code,timezone,default_spoken_lang,created_at)
 VALUES('casa-lima-demo','PT','Europe/Lisbon','pt-PT',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 
 ALTER TABLE sessions ADD COLUMN demo_preferences TEXT;
