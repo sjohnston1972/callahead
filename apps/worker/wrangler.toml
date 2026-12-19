@@ -2,6 +2,10 @@
 name = "callahead"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
+# Only the real address works, not the workers.dev copies.
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "callahead.clydeford.net", custom_domain = true }]
 
 # Static files for the app. These paths always reach the Worker first.
 [assets]
@@ -35,10 +39,9 @@ class_name = "CallSession"
 tag = "v1"
 new_sqlite_classes = ["CallSession"]
 
-# Placeholder ID: the real database is created before the first deploy.
-# Local development does not need a real one.
+# The ID is not a secret: using it still needs our Cloudflare login.
 [[d1_databases]]
 binding = "DB"
 database_name = "callahead"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "15bf714c-05a5-43fc-8679-0ac8b54fef2b"
 migrations_dir = "migrations"
