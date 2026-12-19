@@ -243,6 +243,8 @@ export class CallSession implements DurableObject {
   private readonly translations = new Set<Promise<void>>()
   /** Set by a tool after which we say nothing, such as pressing a key. */
   private staySilent = false
+  /** We have changed language, and said nothing in it yet. */
+  private mustSpeak = false
   /** Attempts where a machine answered. Notes about them may still arrive, and must not count. */
   private readonly recordings = new Set<number>()
 
@@ -1182,7 +1184,7 @@ export class CallSession implements DurableObject {
     this.heardOurVoice = false
     const speech: Speech = { utteranceId: crypto.randomUUID(), text: '', saved: 0, complete: false, asked: [] }
     this.speech = speech
-    this.staySilent = false
+    this.staySilent = this.mustSpeak = false
     let saidWait = false
 
     // If Claude is slow, say "one moment". If it stays silent, apologise and hang up.
@@ -1357,9 +1359,12 @@ export class CallSession implements DurableObject {
   /** Runs the tools Claude asked for. Returns true if any was refused, so Claude must hear about it now. */
   private useTools(call: StoredCall, blocks: Anthropic.ContentBlock[]): boolean {
     let refused = false
+    const speaks = blocks.some((block) => block.type === 'text' && block.text.trim())
     for (const block of blocks) {
       if (block.type !== 'tool_use') continue
-      const problem = this.useTool(call, block.name, block.input)
+      const problem = this.useTool(call, block.name, block.input, speaks)
+      if (block.name === 'switch_language') this.mustSpeak = !problem
+      else if (speaks) this.mustSpeak = false
       if (problem) refused = true
       this.note(`tool ${block.name}${problem ? ' refused' : ''}`, JSON.stringify(block.input))
       call.toolResults.push({
@@ -1373,7 +1378,7 @@ export class CallSession implements DurableObject {
   }
 
   /** Returns a message for Claude if the tool call was refused. */
-  private useTool(call: StoredCall, name: string, rawInput: unknown): string | undefined {
+  private useTool(call: StoredCall, name: string, rawInput: unknown, speaks: boolean): string | undefined {
     if (name === 'end_call') {
       const input = EndCallSchema.safeParse(rawInput)
       if (!input.success) return 'That input is not valid.'
@@ -1393,6 +1398,7 @@ export class CallSession implements DurableObject {
       return undefined
     }
     if (name === 'hold') {
+      if (this.mustSpeak && !speaks) return 'You have just changed language, and staff are waiting to hear you. Say who you are in that language now.'
       call.holdUntil = Date.now() + END_SILENCE_MS
       this.askedOnHold = false
       this.staySilent = true

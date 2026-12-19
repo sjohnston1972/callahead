@@ -203,6 +203,13 @@ describe('languages', () => {
     expect(captions(call).at(-1)).toMatchObject({ originalLang: 'en-GB', translationStatus: 'not_needed' })
   })
 
+  it('never goes silent right after it has changed language', async () => {
+    const call = await connected(portuguese, {}, { tool: 'switch_language', input: { language: 'en-GB' } }, { tool: 'hold' }, { text: 'Are there peanuts?' })
+    await call.staffSay('Sorry, do you speak English?')
+    expect(call.spoken()).toContain('Are there peanuts?')
+    expect(call.events().at(-1)).not.toMatchObject({ statusDetail: 'On hold' })
+  })
+
   it('believes Twilio about the language that staff spoke', async () => {
     const call = await connected({ ...portuguese, readingLang: 'pt-PT' }, {}, { text: 'Há amendoins?' })
     await call.staffSay('Do you speak English?', true, 'en-US')
