@@ -17,8 +17,13 @@ export function testPhone(env: Env, userId: string | null | undefined): string |
   return undefined
 }
 
-/** REAL_CALLS_ENABLED is the main switch for calls to restaurants and judges. Our own phone and robot always work. */
-export function switchedOn(env: Env, to: string | undefined): boolean {
-  if (env.REAL_CALLS_ENABLED === 'true') return true
-  return !!to && (to === env.DEV_CALL_NUMBER || (!!env.DEV_ROBOT_APP && to === `app:${env.DEV_ROBOT_APP}`))
+/**
+ * May this call ring? REAL_CALLS_ENABLED is the main switch for calls to restaurants and judges.
+ * Without it, only our own phone and the robot can ring, and never because a judge typed our number.
+ * Developer calls ("test") can never ring anything else.
+ */
+export function switchedOn(env: Env, kind: string, to: string | undefined): boolean {
+  if (kind !== 'test' && env.REAL_CALLS_ENABLED === 'true') return true
+  const ours = !!to && (to === env.DEV_CALL_NUMBER || (!!env.DEV_ROBOT_APP && to === `app:${env.DEV_ROBOT_APP}`))
+  return ours && kind !== 'demo'
 }

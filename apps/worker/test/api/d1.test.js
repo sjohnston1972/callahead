@@ -1325,6 +1325,7 @@ it('rings only our own phone from the test restaurant, while restaurants stay sw
   const { callId } = await start(h, 201, testPlan)
   expect(voice.startCall.mock.lastCall[1]).toMatchObject({ kind: 'real', to: '+447700900999', timeZone: 'Europe/London' })
   expect(voice.startCall.mock.lastCall[1].scheduledFor).toBeUndefined()
+  expect(sql.prepare('SELECT to_number FROM calls WHERE id=?').get(callId).to_number).toBeNull() // our number is a secret
   expect((await snapshot(h, callId)).branch).toMatchObject({ name: 'Casa Lima (test)' })
   // "Never ring again" from our own phone must not end the testing.
   await recordCall(env, { callId, lastSeq: 9, attempt: 1, state: 'declined', revision: 1, doNotCall: true })
@@ -1333,6 +1334,7 @@ it('rings only our own phone from the test restaurant, while restaurants stay sw
   const robot = await actor('robot')
   await start(robot, 201, testPlan)
   expect(voice.startCall.mock.lastCall[1].to).toBe('app:AP1')
+  await start(await actor('demo'), 503, { ...demoPlan, phoneNumber: '+447700900999' })
   // Without a phone or a robot in the settings, nobody is a tester.
   env.DEV_CALL_NUMBER = ''
   await start(h, 404, testPlan)
@@ -1346,7 +1348,9 @@ it('does not count test calls as calls to restaurants, but has its own daily lim
   expect((await session(h.Cookie)).data.calling).toMatchObject({ allowed: true, quota: { usedToday: 0, usedThisMonth: 0 } })
   env.REAL_CALLS_ENABLED = 'true'
   await finish((await start(await actor('somebody'))).callId)
+  env.GLOBAL_CALLS_PER_DAY = '1' // all used, but not by test calls
   await finish((await start(h, 201, testPlan)).callId)
+  env.GLOBAL_CALLS_PER_DAY = '5'
   expect((await start(h, 429, { ...testPlan, confirmRecentCheck: true })).error.code).toBe('quota_reached')
   await start(h, 201, { ...plan, confirmRecentCheck: true })
 })

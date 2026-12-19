@@ -29,11 +29,12 @@ export function clearPrivateClientState(
 
   void queryClient.cancelQueries({ queryKey: ['calls'] })
   void queryClient.cancelQueries({ queryKey: ['preferences'] })
-  void queryClient.cancelQueries({ queryKey: ['restaurants', 'search'] })
+  void queryClient.cancelQueries({ queryKey: ['restaurants'] })
 
   queryClient.removeQueries({ queryKey: ['calls'] })
   queryClient.removeQueries({ queryKey: ['preferences'] })
-  queryClient.removeQueries({ queryKey: ['restaurants', 'search'] })
+  // Details too: some accounts see a restaurant that others do not.
+  queryClient.removeQueries({ queryKey: ['restaurants'] })
 
   // Remove EVERY private mutation record, including pending ones, so submitted phone numbers,
   // access codes, custom questions, and allergy preferences never linger after sign-out.

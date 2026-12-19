@@ -827,11 +827,19 @@ describe('ringing back', () => {
   it('does not ring if calls were switched off while it was waiting', async () => {
     const env = { REAL_CALLS_ENABLED: 'true' }
     const call = fakeCall(env)
-    await call.start({ scheduledFor: new Date(Date.now() + 60_000).toISOString() })
+    await call.start({ to: '+351211234567', scheduledFor: new Date(Date.now() + 60_000).toISOString() })
     call.env.REAL_CALLS_ENABLED = 'false'
     await nextAlarm(call)
     expect(calls).toBe(0)
     expect((await call.state()).state).toBe('failed')
+  })
+
+  it('does not ring an old developer number after the setting has changed', async () => {
+    const call = fakeCall()
+    await call.start({ kind: 'test', scheduledFor: new Date(Date.now() + 60_000).toISOString() })
+    call.env.DEV_CALL_NUMBER = '+447700900124'
+    await nextAlarm(call)
+    expect(calls).toBe(0)
   })
 })
 

@@ -17,7 +17,7 @@ const post = (env: Env, callId: string, action: string, body: unknown) =>
 /** Takes up to 5 seconds when there is a custom question, because that is checked first. */
 export async function startCall(env: Env, call: NewCall): Promise<StartResult> {
   // Calls to restaurants and judges have one main switch.
-  if (!switchedOn(env, call.to)) return { ok: false, reason: 'calls_disabled' }
+  if (!switchedOn(env, call.kind, call.to)) return { ok: false, reason: 'calls_disabled' }
   const reply = await post(env, call.callId, 'start', call)
   if (reply.ok) return { ok: true, ...(await reply.json<{ state: CallState; scheduledFor?: string }>()) }
   return { ok: false, reason: reply.status === 400 ? 'unfit_question' : 'refused' }

@@ -46,7 +46,7 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
   if (questionIds.length > 24 || !env.SUPPORTED_LANGUAGES.split(',').some(l => l.trim() === spokenLang))
     throw new Failure('invalid_request')
   const { to, timeZone, scheduledFor } = await destination(env, s, branchId, ip, 'phoneNumber' in data ? data.phoneNumber : undefined)
-  if (!switchedOn(env, to)) throw new Failure('calls_disabled')
+  if (!switchedOn(env, demo ? 'demo' : 'real', to)) throw new Failure('calls_disabled')
   if (demo) await limit(env, 'demo-start', ip, 10, 86400)
 
   const now = Date.now()
@@ -64,17 +64,17 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       : branchId === testId ? '(SELECT count(*) FROM calls WHERE venue_id=? AND created_at>=?)>=?'
       : `(SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?
       OR (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?`} THEN 'quota_reached'
-    WHEN (SELECT count(*) FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?)>=? THEN 'global' END`
+    WHEN ?=0 AND (SELECT count(*) FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?)>=? THEN 'global' END`
   const args = [branchId, s.user_id, +demo, +demo, s.id_hash, ...cutoffs(now),
     Number(demo || !!data.confirmRecentCheck), branchId, iso(now - 14 * 86400000),
     ...demo ? [to, today, Number(env.DEMO_CALLS_PER_NUMBER_PER_DAY)]
       : branchId === testId ? [testId, today, TEST_CALLS_PER_DAY]
       : [s.user_id, today, Number(env.USER_CALLS_PER_DAY), s.user_id, month, Number(env.USER_CALLS_PER_MONTH)],
-    +demo, today, Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY)]
+    Number(branchId === testId), +demo, today, Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY)]
   const inserted = await env.DB.prepare(`INSERT INTO calls(id,user_id,venue_id,idempotency_key,to_number,is_demo,
     session_id,spoken_lang,reading_lang,question_ids_json,custom_question,state,scheduled_for,created_at)
     SELECT ?,?,?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (${decision}) IS NULL RETURNING id`)
-    .bind(callId, s.user_id, branchId, key, to, +demo, s.id_hash, spokenLang, readingLang, JSON.stringify(questionIds),
+    .bind(callId, s.user_id, branchId, key, branchId === testId ? null : to, +demo, s.id_hash, spokenLang, readingLang, JSON.stringify(questionIds),
       customQuestion ?? null, scheduledFor ?? null, iso(now), ...args).first()
   if (!inserted) {
     const reason = await env.DB.prepare('SELECT ' + decision + ' AS reason').bind(...args)

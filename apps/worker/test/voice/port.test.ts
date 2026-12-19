@@ -81,10 +81,14 @@ it('tries again when the database was down at the end of the call', async () => 
 
 it('may always ring our own test phone and the robot, and nobody else, while calls are switched off', () => {
   const env = { REAL_CALLS_ENABLED: 'false', DEV_CALL_NUMBER: '+447700900123', DEV_ROBOT_APP: 'AP1' } as Env
-  expect(['+447700900123', 'app:AP1', '+447700900124', 'app:AP2', '', undefined].map((to) => switchedOn(env, to))).toEqual([true, true, false, false, false, false])
+  expect(['+447700900123', 'app:AP1', '+447700900124', 'app:AP2', '', undefined].map((to) => switchedOn(env, 'real', to))).toEqual([true, true, false, false, false, false])
   const bare = { REAL_CALLS_ENABLED: 'false', DEV_CALL_NUMBER: '' } as Env
-  expect(['', 'app:', 'app:undefined', undefined].some((to) => switchedOn(bare, to))).toBe(false)
-  expect(switchedOn({ REAL_CALLS_ENABLED: 'true' } as Env, '+351211234567')).toBe(true)
+  expect(['', 'app:', 'app:undefined', undefined].some((to) => switchedOn(bare, 'real', to))).toBe(false)
+  // A judge who types our number does not ring us.
+  expect(switchedOn(env, 'demo', '+447700900123')).toBe(false)
+  const open = { ...env, REAL_CALLS_ENABLED: 'true' } as Env
+  expect(['real', 'demo', 'test'].map((kind) => switchedOn(open, kind, '+351211234567'))).toEqual([true, true, false])
+  expect(switchedOn(env, 'test', '+447700900123')).toBe(true)
 })
 
 it('never rings anyone while calls are switched off', async () => {
