@@ -85,7 +85,8 @@ const NOTE_INSTRUCTIONS = `You take notes while an automated assistant phones a 
 Look at the last thing staff said. Return one answer for each question that it answers, corrects or adds to. Leave out every question whose note is already right. Return an empty list if nothing changes. One line can answer more than one question. When a question already has a note, return the full new version, with everything staff have said about it.
 - key: the key of the question.
 - status: "answered" for a clear answer, "unsure" if staff were not sure or do not know.
-- value: whether the need of the customer is met, using yes_means for that question. It does not mean that staff said yes. Use "partial" if it is met only for some dishes or with conditions. It must be "unknown" when the status is "unsure".
+- value: whether the need of the customer is met, using yes_means for that question. It does not mean that staff said yes. Use "partial" if it is met only for some dishes or with conditions. It must be "unknown" when the status is "unsure". Example: "No, nothing is shared" meets the need for shared equipment, so the value is "yes".
+- If staff only agree with the summary that the assistant read back, nothing changes: return an empty list. If they correct it, return the corrected answers.
 ${KNOWN_PROBLEM_RULE}
 - text: one plain sentence with only what staff said. Do not fill gaps. Never write that something is safe.
 - caveats: limits and warnings staff gave that matter to this question. Often empty.
@@ -246,7 +247,7 @@ export function finalFindings(
     }
     if (!agreed) doubts += 1
     // A typed question is not shown next to its answer, so say what was asked.
-    const asked = questionId === 'custom' && key !== 'custom' ? `You asked: "${question}" ` : ''
+    const asked = questionId === 'custom' ? `You asked: "${question}" ` : ''
     const text = asked + words
     return {
       ...finding,
