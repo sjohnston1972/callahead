@@ -1,5 +1,6 @@
 import type { Env } from '../env'
 import { iso } from './common'
+import { cleanupBookings } from './bookings'
 import { abandoned, cutoffs, lastActivity } from './admission'
 
 export function retentionMs(env: Env) {
@@ -28,4 +29,5 @@ export async function cleanupExpired(env: Env) {
     ...tables.map(table => env.DB.prepare(`DELETE FROM ${table} WHERE expires_at <= ?`).bind(iso(now))),
     env.DB.prepare('DELETE FROM idempotency_keys WHERE created_at <= ?').bind(iso(now - 86400000)),
   ])
+  await cleanupBookings(env, now)
 }

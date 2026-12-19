@@ -1,6 +1,7 @@
 import type { CallReport } from '../call-port'
 import type { Env } from '../env'
 import { iso } from './common'
+import { sendConfirmation, storeBooking } from './bookings'
 
 // The sequence advances last. All child writes therefore see the same
 // old sequence inside D1's transaction, even on retries and unknown calls.
@@ -12,6 +13,7 @@ export async function recordCall(env: Env, r: CallReport): Promise<void> {
   if (r.doNotCall) statements.push(DB.prepare(`UPDATE venues SET do_not_call=1 WHERE google_place_id IS NOT NULL
     AND id=(SELECT venue_id FROM calls WHERE id=? AND is_demo=0)`).bind(r.callId))
   if (r.result) {
+    if (r.result.booking) statements.push(storeBooking(env, r.callId, r.lastSeq, r.result.booking))
     for (const table of ['findings', 'follow_ups']) {
       statements.push(DB.prepare(`DELETE FROM ${table} WHERE call_id IN (SELECT id ${guard})`).bind(...args))
     }
@@ -32,6 +34,10 @@ export async function recordCall(env: Env, r: CallReport): Promise<void> {
     .bind(r.lastSeq, r.revision, r.state, r.attempt, r.scheduledFor ?? null, r.twilioCallSid ?? null,
       r.startedAt ?? null, r.endedAt ?? null, Number(!!r.result), r.result?.summaryText ?? null, iso(), ...args))
   await DB.batch(statements)
+  if (r.result?.booking?.status === 'confirmed') {
+    // Delivery failures cannot undo a checked result. Cleanup covers a lost acknowledgement.
+    await sendConfirmation(env, r.callId, r.lastSeq).catch(() => undefined)
+  }
 }
 
 /** Asked again right before every real call, because the branch may have opted out while the call was waiting. */
