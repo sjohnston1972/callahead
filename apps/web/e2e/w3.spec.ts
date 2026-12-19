@@ -133,6 +133,9 @@ async function signOutViaHeader(page: Page) {
     await signOutBtn.click()
     await expect(account.getByText('Not signed in')).toBeVisible()
     await expect(page).toHaveURL(/\/$/)
+    // The address changes just before the page does. Until then, "Sign in" still leads back to the old page.
+    await expect(page.getByRole('heading', { level: 1, name: 'Explore' })).toBeVisible()
+    await expect(account.getByRole('link', { name: 'Sign in' })).not.toHaveAttribute('href', /calls/)
   }
 }
 
