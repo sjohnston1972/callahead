@@ -74,9 +74,9 @@ for (const scene of chosen.length ? chosen : Object.keys(checks)) {
   const wrong = checks[scene]({ ...call, log }).filter(Boolean)
   failed += Number(wrong.length > 0)
   console.log(`${wrong.length ? 'FAIL' : 'PASS'} ${scene}${wrong.length ? ': ' + wrong.join(', ') : ''}`)
-  // What the robot says is made up, so it may be shown.
+  // Event names and times only. What was said stays in the call's own log: see the "Call log" tab of /dev/call-test.
   if (wrong.length || process.env.SHOW) {
-    for (const { at, event, text } of log) if (!/partial|Speaking/.test(event)) console.log(`  ${((at - log[0].at) / 1000).toFixed(1)} ${event}${text ? ' | ' + text : ''}`)
+    for (const { at, event } of log) if (!/partial|Speaking/.test(event)) console.log(`  ${((at - log[0].at) / 1000).toFixed(1)} ${event}`)
   }
 }
 process.exitCode = failed ? 1 : 0

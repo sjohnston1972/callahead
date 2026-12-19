@@ -428,6 +428,98 @@ describe('machines', () => {
     expect(systems).toHaveLength(0)
   })
 
+  it('leaves at once when it turns out to be talking to voicemail', async () => {
+    const call = await connected(testPlan, {}, { text: 'Are there peanuts?' })
+    answered = { who: 'voicemail', digits: '' }
+    await call.staffSay('Please leave a message after the tone.')
+    expect((await call.state()).outcome).toBe('voicemail')
+    expect(systems).toHaveLength(0) // it was asked nothing
+  })
+
+  it('asks a recording nothing, and starts again for the person after it', async () => {
+    const call = await connected(testPlan, {}, { text: 'Are there peanuts?' })
+    answered = { who: 'recording', digits: '' }
+    await call.staffSay('This call may be recorded.')
+    expect(systems).toHaveLength(0)
+    answered = { who: 'person', digits: '' }
+    await call.staffSay('Hello, reservations.')
+    expect(call.spoken().match(/automated assistant/g)).toHaveLength(2)
+  })
+
+  it('answers staff when the check fails after our introduction', async () => {
+    const call = await connected(testPlan, {}, { text: 'Are there peanuts?' })
+    answered = 'fail'
+    await call.staffSay('We are nearly closed, but go on.')
+    expect(call.spoken()).toContain('Are there peanuts?')
+  })
+
+  it('loses nothing when a second sentence comes during the check, even if its own check is faster', async () => {
+    vi.useFakeTimers()
+    const release: (() => void)[] = []
+    whoIsIt = async () => {
+      await new Promise<void>((resolve) => release.push(resolve))
+      return { who: 'person', digits: '' }
+    }
+    const call = await connected(testPlan, {}, { text: 'Thank you.' })
+    const first = call.staffSay('All our options contain peanuts.')
+    // The pause after the first sentence is no reason to answer before we know who is speaking.
+    await call.relay({ type: 'info', name: 'clientSpeaking', value: 'off' })
+    await vi.advanceTimersByTimeAsync(2_500)
+    expect(systems).toHaveLength(0)
+    const second = call.staffSay('Yes.')
+    await vi.waitFor(() => expect(release).toHaveLength(2))
+    release[1]?.()
+    await second
+    expect(lastMessages).toContain('All our options contain peanuts.')
+    expect(lastMessages.match(/Yes\./g)).toHaveLength(1)
+    release[0]?.()
+    await first
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(systems).toHaveLength(1)
+  })
+
+  it.each([
+    ['is a recording', { who: 'recording', digits: '' } as const],
+    ['fails', 'fail' as const],
+  ])('introduces itself when only a welcome is followed by silence, and the check %s', async (_, result) => {
+    vi.useFakeTimers()
+    answered = result
+    const call = await answerPhone()
+    await call.staffSay('Welcome to Casa Lima.')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(call.sent).toEqual([])
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(call.spoken()).toContain('automated assistant')
+    // And if it was a menu after all, we still notice.
+    answered = { who: 'menu', digits: '1' }
+    await call.staffSay('For reservations, press 1.')
+    expect(call.sent.at(-1)).toEqual({ type: 'sendDigits', digits: '1' })
+  })
+
+  it('presses the key for a second menu that comes quickly, unless somebody speaks first', async () => {
+    vi.useFakeTimers()
+    const start = async () => {
+      calls = 0 // each of them is CA1
+      const call = await answerPhone()
+      answered = { who: 'menu', digits: '1' }
+      await call.staffSay('For English, press 1.')
+      await vi.advanceTimersByTimeAsync(1_500)
+      answered = { who: 'menu', digits: '2' }
+      await call.staffSay('For reception, press 2.')
+      expect(call.sent).toHaveLength(1)
+      return call
+    }
+    const quiet = await start()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(quiet.sent).toEqual([{ type: 'sendDigits', digits: '1' }, { type: 'sendDigits', digits: '2' }])
+
+    const spoken = await start()
+    answered = { who: 'person', digits: '' }
+    await spoken.staffSay('Hello?')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(JSON.stringify(spoken.sent)).not.toContain('"digits":"2"')
+  })
+
   it('never takes a person for a menu once they have answered', async () => {
     const call = await connected(testPlan, {}, { text: 'Are there peanuts?' }, { text: 'Thank you.' })
     await call.staffSay('Yes, go on.')

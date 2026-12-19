@@ -242,7 +242,7 @@ export function finalFindings(
         status = 'unsure'
         value = 'unknown'
         said = words.disagree
-        caveats = draft?.caveats ?? []
+        caveats = finding.caveats
       } else if (RANK[noted] < RANK[value]) {
         agreed = false
         value = noted
@@ -251,8 +251,10 @@ export function finalFindings(
       }
     }
     // A warning noted during the call always stays, because no code can tell whether other words mean the same.
+    // So does a "no", unless the answer is now "no" itself.
+    const warnings = value === 'no' ? (draft?.caveats ?? []) : finding.caveats
     const known = new Set(caveats.map(plain))
-    const missing = (draft?.caveats ?? []).filter((caveat) => !known.has(plain(caveat)))
+    const missing = warnings.filter((caveat) => !known.has(plain(caveat)))
     caveats = [...caveats, ...missing]
     // Then the model's summary may have lost it too.
     if (missing.length) moreWarnings = true

@@ -42,7 +42,7 @@ import { finalFindings, isFitToAsk, type QuestionToCheck, type Review, reviewCal
 import { atGoodHour, atLocalClock, isNight, localTime, minutesLater } from './times'
 import { sameLanguage, translate } from './translate'
 import { createCall, hangUp, HINTS, relayTwiml, TwilioRefusal } from './twilio'
-import { HELLO, mayBeRecording, soundsRecorded, whoAnswered } from './who-answered'
+import { HELLO, mayBeRecording, onlyWelcome, soundsRecorded, whoAnswered } from './who-answered'
 
 const StartSchema = z.object({
   callId: z.string(),
@@ -85,6 +85,8 @@ const MACHINE_SILENCE_MS = 10_000
 /** In a recording or a phone menu, or after pressing a key: how long we wait for a person. */
 const MENU_SILENCE_MS = 60_000
 const SAME_MENU_MS = 4_000
+/** After only "Welcome to Casa Lima.": a menu goes on sooner than this. A person waits for us. */
+const WELCOME_SILENCE_MS = 6_000
 /** While on hold, this long before the end, we ask "are you still there?". */
 const LAST_CHANCE_MS = 20_000
 /** When the line is busy or nobody answers: how often we ring, and how long we wait in between. */
@@ -236,6 +238,10 @@ export class CallSession implements DurableObject {
   /** When staff began this sentence, and when we last pressed a key. */
   private utteranceBegan = 0
   private keyPressedAt = 0
+  /** A key for a second menu that came quickly. */
+  private keyTimer: Timer
+  /** Set if all we have heard is a welcome. */
+  private welcome = ''
   /** Typed questions that are being checked, so that one sent twice is checked once. */
   private readonly checking = new Map<string, Promise<Response>>()
   /** The newest words of each caption, so that an old translation never replaces a newer one. */
@@ -403,6 +409,7 @@ export class CallSession implements DurableObject {
     call.overdueAt = Date.now() + Number(this.env.MAX_CALL_SECONDS) * 1000 + SPARE_MS
     this.introducing = this.askedIfThere = this.heardOurVoice = false
     this.greeting = []
+    this.welcome = ''
     this.deciding = this.keyPressedAt = 0
     this.saidDuringIntro = []
     this.interruptedAfter = undefined
@@ -498,7 +505,7 @@ export class CallSession implements DurableObject {
   private async finish(call: StoredCall): Promise<void> {
     if (isTerminalState(call.state) || call.state === 'summarising' || call.ringAt) return
     this.stopTurn()
-    for (const timer of [this.introTimer, this.endTimer, this.silenceTimer, this.answerTimer]) clearTimeout(timer)
+    for (const timer of [this.introTimer, this.endTimer, this.silenceTimer, this.answerTimer, this.keyTimer]) clearTimeout(timer)
     if (call.outcome === 'voicemail') {
       // A recording is not staff. Nothing it said may count as an answer.
       this.recordings.add(call.attempt)
@@ -897,6 +904,7 @@ export class CallSession implements DurableObject {
   private async staffSaid(call: StoredCall, message: Extract<RelayMessage, { type: 'prompt' }>): Promise<void> {
     const text = message.voicePrompt.trim()
     if (!text) return
+    clearTimeout(this.keyTimer)
     if (!this.staffUtteranceId) this.utteranceBegan = Date.now()
     const utteranceId = (this.staffUtteranceId ??= crypto.randomUUID())
     const lang = LanguageTagSchema.safeParse(message.lang).data ?? call.speaking
@@ -945,7 +953,7 @@ export class CallSession implements DurableObject {
       if (who === 'voicemail') return this.leaveMachine(call)
       if (who !== 'person') {
         if (who === 'recording') this.greeting = []
-        return this.listenToMenu(call, digits)
+        return this.listenToMenu(call, digits, who === 'recording' ? heard : '')
       }
       call.inMenu = false
       this.setState('connected', 'Asking questions')
@@ -955,22 +963,24 @@ export class CallSession implements DurableObject {
 
   /**
    * "Welcome to Casa Lima.", and then a pause: that sounds like a person, so we introduce ourselves to a recording.
-   * So keep checking until somebody has answered us. True if it is a menu, or if more was said during the check.
+   * So keep checking until somebody has answered us. True if it is a recording, or if more was said during the check.
    */
   private async menuAfterAll(call: StoredCall, text: string): Promise<boolean> {
     this.greeting.push(text)
     if (!this.deciding && !call.machine && !soundsRecorded(text)) return false
     const decision = (this.deciding = ++this.decisions)
-    const { who, digits } = await whoAnswered(this.claude(4_000), this.env.CALL_MODEL, this.greeting.join(' '))
-    if (this.deciding !== decision) {
-      this.saidDuringIntro.push(text) // answered together with what was said since
-      return true
-    }
+    // If more is said during the check, both are answered together, in this order.
+    this.saidDuringIntro.push(text)
+    const { who, digits, failed } = await whoAnswered(this.claude(4_000), this.env.CALL_MODEL, this.greeting.join(' '))
+    if (this.deciding !== decision) return true
     this.deciding = 0
     if (call.state !== 'connected' || call.outcome) return true
-    // Anything but a menu may be a person after all, so they get an answer.
-    if (who !== 'menu') return false
-    this.note('answered by a menu after all')
+    if (who === 'person' || failed) {
+      this.saidDuringIntro.pop() // these words are answered now
+      return false
+    }
+    this.note(`answered by a ${who} after all`)
+    if (who === 'voicemail') return this.leaveMachine(call), true
     this.stopTurn()
     clearTimeout(this.answerTimer)
     // Any new text cuts off our introduction.
@@ -979,20 +989,29 @@ export class CallSession implements DurableObject {
     this.saidDuringIntro = []
     call.history = []
     call.toolResults = []
+    if (who === 'recording') this.greeting = []
     this.listenToMenu(call, digits)
     return true
   }
 
   /** Says nothing until a person speaks. A menu can come in pieces, so we keep what we heard. */
-  private listenToMenu(call: StoredCall, digits: string): void {
+  private listenToMenu(call: StoredCall, digits: string, heard = ''): void {
     call.inMenu = true
+    this.welcome = onlyWelcome(heard) ? heard : ''
     this.setState('connected', 'Navigating phone menu')
-    // Right after a key, we only hear the rest of the same menu. So never press another one then.
-    if (digits && Date.now() - this.keyPressedAt > SAME_MENU_MS) {
+    this.watchSilence(call)
+    if (!digits) return
+    const press = () => {
+      if (call.state !== 'connected' || call.outcome || call.history.length > 0) return
       if (this.pressKeys(call, digits)) return this.leaveMachine(call)
       this.greeting.push(`(We pressed ${digits}.)`)
+      this.watchSilence(call)
     }
-    this.watchSilence(call)
+    // Right after a key, we mostly hear the rest of the same menu. So wait, and press only if nothing more is said.
+    const wait = this.keyPressedAt + SAME_MENU_MS - Date.now()
+    if (wait <= 0) return press()
+    clearTimeout(this.keyTimer)
+    this.keyTimer = setTimeout(press, wait)
   }
 
   /** Returns a message for Claude if that is too many. */
@@ -1064,6 +1083,14 @@ export class CallSession implements DurableObject {
     }
     if (call.history.length === 0) {
       // Never introduce ourselves to a recording. Without a person, hang up.
+      if (this.welcome && !this.deciding && !call.machine) {
+        return after(WELCOME_SILENCE_MS, () => {
+          call.inMenu = false
+          this.greeting = [this.welcome]
+          this.setState('connected', 'Asking questions')
+          this.introduce(call, this.welcome)
+        })
+      }
       if (call.inMenu || this.deciding) return after(MENU_SILENCE_MS, () => this.leaveMachine(call))
       if (call.machine) return after(MACHINE_SILENCE_MS, () => this.leaveMachine(call))
       return after(CHECK_SILENCE_MS, () => this.introduce(call, '(Nobody has spoken yet.)'))
@@ -1102,6 +1129,7 @@ export class CallSession implements DurableObject {
   private introduce(call: StoredCall, greeting: string): void {
     clearTimeout(this.introTimer)
     if (call.history.length > 0 || call.outcome) return
+    this.greeting.push('(We introduced ourselves.)')
     const text = introduction(call.plan, call.speaking)
     call.history.push({ role: 'user', content: greeting }, { role: 'assistant', content: text })
     this.introducing = true
@@ -1121,11 +1149,11 @@ export class CallSession implements DurableObject {
 
   /** Staff spoke during our introduction. If they add nothing now, answer what they said then. */
   private answerAfterIntro(call: StoredCall): void {
-    if (this.introducing || this.saidDuringIntro.length === 0) return
+    if (this.introducing || this.deciding || this.saidDuringIntro.length === 0) return
     clearTimeout(this.answerTimer)
     const onlyHello = this.saidDuringIntro.every((text) => HELLO.test(text))
     this.answerTimer = setTimeout(() => {
-      if (call.state !== 'connected' || call.outcome || this.turn) return
+      if (call.state !== 'connected' || call.outcome || this.turn || this.deciding) return
       const nothingMore = '(Nothing more yet. They have now heard your whole introduction, so repeat none of it. Ask in a few words if you may go on.)'
       void this.reply(call, this.withEarlierWords(nothingMore))
     }, onlyHello ? AFTER_HELLO_MS : AFTER_INTRO_MS)

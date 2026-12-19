@@ -652,7 +652,7 @@ describe('answers', () => {
     const call = await afterCall({ answers: [good], summary: 'x' }, 'Yes. But the fryer is shared.', [bad])
     await call.alarm()
     const [finding] = (await call.state()).findings
-    expect(finding).toMatchObject({ status: 'unsure', caveats: ['Shared fryer.'], eligibleForSharing: false })
+    expect(finding).toMatchObject({ status: 'unsure', caveats: ['Staff said the fryer is shared.', 'Shared fryer.'], eligibleForSharing: false })
     expect(JSON.stringify(finding)).not.toContain('confirmed a separate')
   })
 
@@ -682,6 +682,18 @@ describe('answers', () => {
     expect((await call.state()).findings[0]).toMatchObject({
       value: 'unknown', caveats: ['Staff said the fryer is shared.', 'Not sure about utensils.'], eligibleForSharing: false,
     })
+  })
+
+  it.each([
+    ['says the opposite', { value: 'yes' }],
+    ['is unsure', { status: 'unsure', value: 'unknown' }],
+  ])('a danger noted during the call is still shown when the check %s', async (_, changes) => {
+    const danger = answer({ value: 'no', text: 'Staff said the fryer is shared.', caveats: [] })
+    const call = await afterCall({ answers: [answer({ ...changes, caveats: [] })], summary: 'x' }, undefined, [danger])
+    await call.alarm()
+    const [finding] = (await call.state()).findings
+    expect(finding).toMatchObject({ status: 'unsure', value: 'unknown' })
+    expect(finding?.caveats).toContain('Staff said the fryer is shared.')
   })
 
   it('shows a warning once when both agree on its words', async () => {

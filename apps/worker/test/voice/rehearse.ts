@@ -57,6 +57,7 @@ const scenes: Scene[] = [
 
 // The judgement of who is speaking, on its own. Run it alone with: -t "who is speaking"
 const KEY = '(We pressed 1.)'
+const INTRO = '(We introduced ourselves.)'
 it.each([
   ['recording', '', 'Welcome to Casa Lima.'],
   ['menu', '1', 'Casa Lima. For reservations, press 1.'],
@@ -73,6 +74,19 @@ it.each([
   ['menu', '1', 'Bem-vindo ao Casa Lima. Para reservas, prima 1.'],
   ['person', '', 'Casa Lima, boa tarde, em que posso ajudar?'],
   ['recording', '', 'Please hold. This call may be recorded.'],
+  // A person who says so is not voicemail: we would hang up on them.
+  ['person', '', "Casa Lima. Sorry, we're closed today. Can you ring tomorrow?"],
+  ['person', '', `Casa Lima. ${INTRO} Sorry, we're closed today.`],
+  ['person', '', `Casa Lima. ${INTRO} Yes, but be quick, we are closed in five minutes.`],
+  ['person', '', `Casa Lima. ${INTRO} Can I take a message for the manager?`],
+  ['person', '', 'Casa Lima, boa tarde. Desculpe, estamos fechados hoje.'],
+  ['person', '', `Casa Lima, boa tarde. ${INTRO} Desculpe, estamos fechados hoje.`],
+  ['voicemail', '', `Casa Lima. ${INTRO} Please leave a message after the tone.`],
+  ['voicemail', '', `Casa Lima. ${INTRO} We are closed at the moment. Our opening hours are twelve to ten.`],
+  ['voicemail', '', `Casa Lima. ${INTRO} De momento estamos encerrados. Deixe a sua mensagem após o sinal.`],
+  ['menu', '1', `Casa Lima. ${INTRO} For reservations, press 1.`],
+  ['menu', '1', `Welcome to Casa Lima. ${INTRO} For reservations, press 1.`],
+  ['recording', '', `Casa Lima. ${INTRO} This call may be recorded for training.`],
 ] as const)('who is speaking: %s %s | %s', { timeout: 20_000 }, async (who, digits, heard) => {
   expect(await whoAnswered(claude, 'claude-haiku-5-5', heard)).toMatchObject({ who, ...(digits === undefined ? {} : { digits }) })
 })
