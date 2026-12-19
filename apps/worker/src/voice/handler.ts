@@ -1,16 +1,11 @@
 // Twilio webhooks, the ConversationRelay WebSocket, and developer-only test routes.
 import type { Env } from '../env'
 import { CallPlanSchema } from './agent'
+import { askSession } from './session'
 import { testPage } from './test-page'
 import { isFromTwilio } from './twilio'
 
 const notFound = () => new Response('Not found', { status: 404 })
-
-/** Sends a request to the one CallSession that owns this call. */
-function askSession(env: Env, callId: string, action: string, init?: RequestInit): Promise<Response> {
-  const session = env.CALL_SESSION.get(env.CALL_SESSION.idFromName(callId))
-  return session.fetch(`https://call-session/${action}`, init)
-}
 
 export async function handleVoice(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
   const url = new URL(request.url)

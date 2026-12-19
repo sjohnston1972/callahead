@@ -1,5 +1,5 @@
 // Sends a call's events to every browser that is watching (server-sent events).
-import type { CallEvent } from '@callahead/contract'
+import { CaptionSchema, type CallEvent, type Caption } from '@callahead/contract'
 
 const encoder = new TextEncoder()
 const HEARTBEAT_MS = 15_000
@@ -69,6 +69,15 @@ export class LiveEvents {
     return new Response(readable, {
       headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' },
     })
+  }
+
+  /** The final words of the call, each in its latest version, in the order they were first said. */
+  async captions(): Promise<Caption[]> {
+    const latest = new Map<string, Caption>()
+    for (const event of (await this.storage.list<CallEvent>({ prefix: 'event:' })).values()) {
+      if (event.type === 'caption') latest.set(event.utteranceId, CaptionSchema.parse(event))
+    }
+    return [...latest.values()]
   }
 
   closeAll(): void {

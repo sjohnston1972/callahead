@@ -30,6 +30,7 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
     },
     blockConcurrencyWhile: (work: () => Promise<unknown>) => (ready = work()),
     getWebSockets: () => [socket],
+    waitUntil: () => undefined,
   } as unknown as DurableObjectState
   const env = {
     APP_HOST: 'callahead.test',
