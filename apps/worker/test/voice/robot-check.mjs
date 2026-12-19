@@ -1,6 +1,7 @@
 // Real phone calls without a person: our agent rings the robot restaurant (src/voice/robot.ts), and this checks the log.
 // Costs money, about as much as any test call. Needs DEV_ROBOT_APP and DEV_TOOLS_ENABLED on the live Worker.
 //   node --env-file=<.env> robot-check.mjs <application SID> [menu hold later never]
+// To judge an earlier call again, without ringing: CALL=<its ID> and one scene.
 import process from 'node:process'
 
 const { TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, DEV_TOOLS_KEY } = process.env
@@ -12,7 +13,7 @@ const plan = { spokenLang: 'en-GB', readingLang: 'en-GB', introduceAs: 'cannot_p
 const checks = {
   menu: ({ log }) => {
     const key = log.findIndex(({ event }) => event === 'pressed keys')
-    const person = log.findIndex(({ text }, i) => i > key && /reservations, how can/i.test(text ?? ''))
+    const person = log.findIndex(({ event }, i) => i > key && event === 'answered by a person')
     const introductions = log.filter(({ event, text }, i) => i > key && event === 'said' && /automated assistant/.test(text ?? ''))
     return [
       key < 0 && 'pressed no key',
@@ -48,6 +49,11 @@ const headers = { Authorization: `Bearer ${DEV_TOOLS_KEY}` }
 let failed = 0
 for (const scene of chosen.length ? chosen : Object.keys(checks)) {
   if (!checks[scene]) throw new Error(`Unknown scene ${scene}`)
+  if (process.env.CALL) {
+    const call = await json(`${HOST}/dev/calls/${process.env.CALL}`, { headers })
+    console.log(scene, checks[scene]({ ...call, log: call.timeline }).filter(Boolean))
+    continue
+  }
   await json(`https://api.twilio.com/2010-04-01/Accounts/${TWILIO_ACCOUNT_SID}/Applications/${app}.json`, {
     method: 'POST',
     headers: { Authorization: 'Basic ' + btoa(`${TWILIO_ACCOUNT_SID}:${TWILIO_AUTH_TOKEN}`) },
