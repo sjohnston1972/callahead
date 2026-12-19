@@ -1,6 +1,14 @@
 // Search, branch pages, website evidence, published reports and corrections.
 import { z } from 'zod'
-import { CursorSchema, HttpsUrlSchema, IdSchema, LanguageSchema, TimeZoneSchema, UtcTimeSchema } from './common'
+import {
+  CursorSchema,
+  HttpsUrlSchema,
+  IdSchema,
+  LanguageSchema,
+  LanguageTagSchema,
+  TimeZoneSchema,
+  UtcTimeSchema,
+} from './common'
 import { TopicSchema } from './topics'
 
 // ---------- Findings ----------
@@ -42,6 +50,8 @@ export const WebsiteClaimSchema = z.object({
   pdfPage: z.number().int().positive().optional(),
   /** Exact words found on the website. */
   snippet: z.string(),
+  /** Language of the snippet, so screen readers pronounce it properly. Missing if unknown. */
+  snippetLang: LanguageTagSchema.optional(),
 })
 export type WebsiteClaim = z.infer<typeof WebsiteClaimSchema>
 
@@ -53,6 +63,7 @@ export const WebsiteEvidenceSchema = z.object({
   pdfTexts: z.array(
     z.object({
       sourceUrl: HttpsUrlSchema,
+      lang: LanguageTagSchema.optional(),
       pages: z.array(z.object({ page: z.number().int().positive(), text: z.string() })),
     }),
   ),
