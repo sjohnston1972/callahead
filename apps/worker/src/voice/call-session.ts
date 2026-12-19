@@ -1,112 +1,726 @@
-// One CallSession exists per phone call and holds that call's state.
+// One CallSession exists per phone call. It holds the call's state, talks to
+// Twilio and Claude, and sends live events to the user's browser.
 // The Worker checks Twilio's signature before anything reaches this class.
-import { LanguageSchema, PhoneNumberSchema } from '@callahead/contract'
+import Anthropic from '@anthropic-ai/sdk'
+import {
+  type CallEvent,
+  type CallState,
+  type Caption,
+  type Finding,
+  type FollowUp,
+  FollowUpRequestSchema,
+  type FollowUpStatus,
+  isTerminalState,
+  PhoneNumberSchema,
+} from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
-import { describe, echoReply, parseRelayMessage, spokenText } from './relay-messages'
-import { createCall, relayTwiml } from './twilio'
+import {
+  callInstructions,
+  type CallPlan,
+  CallPlanSchema,
+  EndCallSchema,
+  hasPersonalDetails,
+  introduction,
+  labelRemover,
+  PHRASES,
+  plannedQuestions,
+  questionText,
+  TOOLS,
+} from './agent'
+import { LiveEvents } from './live-events'
+import { describe, parseRelayMessage, type RelayMessage, type RelayReply, spokenText } from './relay-messages'
+import { finalFindings, type QuestionToCheck, type Review, reviewCall, takeNotes, type TranscriptLine } from './review'
+import { createCall, hangUp, relayTwiml } from './twilio'
 
-const StartSchema = z.object({ callId: z.string(), to: PhoneNumberSchema, spokenLang: LanguageSchema })
+const StartSchema = z.object({ callId: z.string(), to: PhoneNumberSchema, plan: CallPlanSchema })
+const StatusSchema = z.object({ status: z.string(), sequence: z.number().int().nonnegative() })
+
+const SPEAK_FIRST_AFTER_MS = 3_000
+const FILLER_AFTER_MS = 1_500
+const GIVE_UP_AFTER_MS = 6_000
+const WRAP_UP_BEFORE_END_MS = 60_000
+const MAX_FOLLOW_UPS = 10
+const MAX_REVIEW_ATTEMPTS = 3
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** A question the user typed during the call. Claude knows it by its label: F1, F2... */
+type TypedQuestion = FollowUp & { label: string; text: string }
 
 type StoredCall = {
   callId: string
-  spokenLang: z.infer<typeof LanguageSchema>
+  plan: CallPlan
   twilioCallSid?: string
   /** Twilio's own word for the state: queued, ringing, in-progress, completed, busy, no-answer... */
   twilioStatus: string
   /** Twilio numbers its status updates, because they can arrive out of order. */
   statusSequence: number
+
+  state: CallState
+  lastSeq: number
+  revision: number
+  connectedAt?: number
+  /** Why the conversation ended. Missing while it is still going. */
+  outcome?: 'completed' | 'declined' | 'staff_ended' | 'failed' | 'user_ended'
+  /** How many times Claude was told that it cannot end the call yet. */
+  endRefusals: number
+
+  /** The conversation as Claude sees it. */
+  history: Anthropic.MessageParam[]
+  /** Results of the last tool calls. They go to Claude with the next thing staff say. */
+  toolResults: Anthropic.ToolResultBlockParam[]
+  /** Who said what, for the check after the call. */
+  transcript: TranscriptLine[]
+  /** Answers so far, by question ID or typed-question label. */
+  findings: Record<string, Finding>
+  followUps: TypedQuestion[]
+
+  summaryText?: string
+  reviewAttempts: number
+  /** When everything about this call is deleted. */
+  deleteAt: number
 }
 
 type LogLine = { at: number; event: string; text?: string }
+type EventBody = CallEvent extends infer E ? (E extends CallEvent ? Omit<E, 'callId' | 'seq' | 'at'> : never) : never
+type Timer = ReturnType<typeof setTimeout> | undefined
 
-const StatusSchema = z.object({ status: z.string(), sequence: z.number().int().nonnegative() })
+/** One thing the agent says. historyIndex is its place in `history`, once it has one. */
+type Speech = { utteranceId: string; text: string; historyIndex?: number }
 
 export class CallSession implements DurableObject {
+  private call: StoredCall | undefined
+  private socket: WebSocket | undefined
+  private readonly events: LiveEvents
   private lineNumber = 0
+
+  // About the current moment in the conversation. Not saved.
+  private turn: AbortController | undefined
+  private speech: Speech | undefined
+  private lastSpeech: Speech | undefined
+  private interruptedAfter: string | undefined
+  private staffUtteranceId: string | undefined
+  private heardOurVoice = false
+  /** Note-taking jobs run one after another, so a later answer is never overwritten by an earlier one. */
+  private notes: Promise<void> = Promise.resolve()
+  private introTimer: Timer
+  private endTimer: Timer
 
   constructor(
     protected readonly ctx: DurableObjectState,
     protected readonly env: Env,
-  ) {}
+  ) {
+    this.events = new LiveEvents(ctx.storage)
+    this.socket = ctx.getWebSockets()[0]
+    void ctx.blockConcurrencyWhile(async () => {
+      this.call = await ctx.storage.get<StoredCall>('call')
+    })
+  }
+
+  /** `this.call` is changed in memory, so two updates cannot undo each other. This writes it to disk. */
+  private save(): void {
+    if (this.call) void this.ctx.storage.put('call', this.call)
+  }
 
   async fetch(request: Request): Promise<Response> {
-    const action = new URL(request.url).pathname
-    if (action === '/start') return this.start(StartSchema.parse(await request.json()))
-    if (action === '/status') return this.updateStatus(StatusSchema.parse(await request.json()))
-
-    const call = await this.ctx.storage.get<StoredCall>('call')
+    const url = new URL(request.url)
+    if (url.pathname === '/start') return this.start(StartSchema.parse(await request.json()))
+    const call = this.call
     if (!call) return new Response('Unknown call', { status: 404 })
 
-    switch (action) {
+    switch (url.pathname) {
+      case '/status':
+        return this.updateStatus(call, StatusSchema.parse(await request.json()))
       case '/voice':
-        return new Response(relayTwiml(this.env.APP_HOST, call.callId, call.spokenLang), {
+        return new Response(relayTwiml(this.env.APP_HOST, call.callId, call.plan.spokenLang), {
           headers: { 'Content-Type': 'text/xml' },
         })
       case '/relay':
         return this.openRelay()
+      case '/events':
+        return this.events.watch(Number(request.headers.get('Last-Event-ID') ?? url.searchParams.get('after')) || 0)
+      case '/messages':
+        return this.addFollowUp(call, await request.json().catch(() => null))
+      case '/end':
+        return this.endByUser(call)
       case '/state':
-        return Response.json({ status: call.twilioStatus, timeline: await this.timeline() })
+        return Response.json({
+          state: call.state,
+          twilioStatus: call.twilioStatus,
+          outcome: call.outcome,
+          findings: Object.values(call.findings),
+          followUps: call.followUps,
+          summaryText: call.summaryText,
+          timeline: await this.timeline(),
+        })
       default:
         return new Response('Not found', { status: 404 })
     }
   }
 
-  /**
-   * Changes part of the saved call. The read and write have nothing else between
-   * them, so two updates at the same moment cannot undo each other.
-   */
-  private async update(change: (call: StoredCall) => Partial<StoredCall>): Promise<boolean> {
-    const call = await this.ctx.storage.get<StoredCall>('call')
-    if (!call) return false
-    await this.ctx.storage.put<StoredCall>('call', { ...call, ...change(call) })
-    return true
-  }
+  // ---------- Starting, Twilio's status, ending ----------
 
-  private async updateStatus({ status, sequence }: z.infer<typeof StatusSchema>): Promise<Response> {
-    const known = await this.update((call) =>
-      sequence > call.statusSequence ? { twilioStatus: status, statusSequence: sequence } : {},
-    )
-    return known ? new Response(null, { status: 204 }) : new Response('Unknown call', { status: 404 })
-  }
-
-  private async start(input: z.infer<typeof StartSchema>): Promise<Response> {
-    if (await this.ctx.storage.get('call')) return new Response('Already started', { status: 409 })
+  private async start({ callId, to, plan }: z.infer<typeof StartSchema>): Promise<Response> {
+    if (this.call) return new Response('Already started', { status: 409 })
     // Save first: Twilio can ask for instructions before createCall returns.
-    await this.ctx.storage.put<StoredCall>('call', {
-      callId: input.callId,
-      spokenLang: input.spokenLang,
+    const call: StoredCall = {
+      callId,
+      plan,
       twilioStatus: 'queued',
       statusSequence: -1,
-    })
-    const days = Number(this.env.CAPTION_RETENTION_DAYS)
-    await this.ctx.storage.setAlarm(Date.now() + days * 24 * 60 * 60 * 1000)
+      state: 'queued',
+      lastSeq: 0,
+      revision: 0,
+      endRefusals: 0,
+      history: [],
+      toolResults: [],
+      transcript: [],
+      findings: {},
+      followUps: [],
+      reviewAttempts: 0,
+      deleteAt: this.retentionEnd(),
+    }
+    this.call = call
+    this.emit({ type: 'state', state: 'queued', statusDetail: 'Dialling' })
+    await this.ctx.storage.setAlarm(call.deleteAt)
     try {
-      const sid = await createCall(this.env, input.callId, input.to)
-      await this.update(() => ({ twilioCallSid: sid }))
-      return Response.json({ callId: input.callId }, { status: 201 })
+      call.twilioCallSid = await createCall(this.env, callId, to)
+      this.save()
+      return Response.json({ callId }, { status: 201 })
     } catch (error) {
       // If Twilio has already sent an update, the call did start and only the reply was lost.
-      await this.update((call) => (call.statusSequence < 0 ? { twilioStatus: 'failed' } : {}))
+      if (call.statusSequence < 0) {
+        call.twilioStatus = 'failed'
+        this.setState('failed')
+      }
       const reason = error instanceof Error ? error.message : 'unknown'
       console.error('Could not place call:', reason)
       return Response.json({ error: reason }, { status: 502 })
     }
   }
 
-  /** Runs when the retention time is up: deletes everything about this call. */
+  private retentionEnd(): number {
+    return Date.now() + Number(this.env.CAPTION_RETENTION_DAYS) * DAY_MS
+  }
+
+  private async updateStatus(call: StoredCall, update: z.infer<typeof StatusSchema>): Promise<Response> {
+    if (update.sequence > call.statusSequence) {
+      call.statusSequence = update.sequence
+      call.twilioStatus = update.status
+      this.save()
+      if (update.status === 'ringing' && call.state === 'queued') this.setState('ringing')
+      if (update.status === 'in-progress') this.markConnected(call)
+      if (['completed', 'busy', 'no-answer', 'failed', 'canceled'].includes(update.status)) await this.finish(call)
+    }
+    return new Response(null, { status: 204 })
+  }
+
+  private markConnected(call: StoredCall): void {
+    if (call.state !== 'queued' && call.state !== 'ringing') return
+    call.connectedAt = Date.now()
+    this.setState('connected', 'Asking questions')
+  }
+
+  private async endByUser(call: StoredCall): Promise<Response> {
+    if (!isTerminalState(call.state) && call.state !== 'summarising') {
+      call.outcome ??= 'user_ended'
+      this.stopTurn()
+      this.setState('ending')
+      try {
+        if (call.twilioCallSid) await hangUp(this.env, call.twilioCallSid)
+      } catch (error) {
+        console.error('Could not hang up:', error instanceof Error ? error.message : 'unknown')
+        this.sendToTwilio({ type: 'end' }) // a second way to end it
+      }
+    }
+    return Response.json({ state: call.state }, { status: 202 })
+  }
+
+  /** The phone call is over. Safe to run more than once. */
+  private async finish(call: StoredCall): Promise<void> {
+    if (isTerminalState(call.state) || call.state === 'summarising') return
+    this.stopTurn()
+    clearTimeout(this.introTimer)
+    clearTimeout(this.endTimer)
+    for (const followUp of call.followUps) if (followUp.status === 'accepted') this.setFollowUp(followUp, 'failed')
+    call.deleteAt = this.retentionEnd()
+
+    if (call.connectedAt) {
+      this.setState('summarising')
+      // An alarm does the checking, because Cloudflare runs an alarm again if it is cut short.
+      await this.ctx.storage.setAlarm(Date.now())
+      return
+    }
+    const reasons: Record<string, CallState> = { busy: 'busy', 'no-answer': 'no_answer', canceled: 'cancelled' }
+    this.setState(call.outcome === 'user_ended' ? 'cancelled' : (reasons[call.twilioStatus] ?? 'failed'))
+    await this.ctx.storage.setAlarm(call.deleteAt)
+  }
+
+  /** Runs just after the call, to check the answers, and 30 days later, to delete everything. */
   async alarm(): Promise<void> {
+    const call = this.call
+    if (call?.state === 'summarising' && !(await this.review(call))) {
+      return this.ctx.storage.setAlarm(Date.now() + 2_000)
+    }
+    if (call && Date.now() < call.deleteAt) return this.ctx.storage.setAlarm(call.deleteAt)
+    this.events.closeAll()
+    this.call = undefined
     await this.ctx.storage.deleteAll()
   }
+
+  /** Every question of this call with its answer so far. */
+  private questions(call: StoredCall): QuestionToCheck[] {
+    return [
+      ...plannedQuestions(call.plan).map((id) => ({ key: id as string, questionId: id, question: questionText(id, call.plan) })),
+      ...call.followUps
+        .filter(({ status }) => status !== 'failed')
+        .map(({ label, text }) => ({ key: label, questionId: 'custom' as const, question: text })),
+    ].map((question) => ({ ...question, draft: call.findings[question.key] }))
+  }
+
+  /** Writes down what staff just said, beside the conversation, so it never delays our reply. */
+  private async writeNotes(call: StoredCall, transcript: TranscriptLine[]): Promise<void> {
+    try {
+      const questions = this.questions(call)
+      for (const note of await takeNotes(this.claude(15_000), this.env.CALL_MODEL, questions, transcript)) {
+        const question = questions.find(({ key }) => key === note.key)
+        // Once the check after the call has started, its answers are the ones that count.
+        if (!question || call.revision > 0) continue
+        const finding: Finding = {
+          id: question.draft?.id ?? crypto.randomUUID(),
+          questionId: question.questionId,
+          topic: question.questionId,
+          status: note.status,
+          // Only a real answer may be yes, no or partial.
+          value: note.status === 'answered' ? note.value : 'unknown',
+          text: note.text,
+          caveats: note.caveats,
+          source: 'staff',
+          observedAt: new Date().toISOString(),
+          eligibleForSharing: false, // decided by the check after the call
+        }
+        call.findings[note.key] = finding
+        this.emit({ type: 'finding', finding })
+        this.note(`noted ${note.key}: ${finding.status}, ${finding.value}`, note.text)
+      }
+    } catch (error) {
+      // Not serious: every answer is worked out again after the call.
+      this.note(`notes failed: ${errorName(error)}`)
+    }
+  }
+
+  /** Checks every answer and writes the summary. Returns false if it should be tried again. */
+  private async review(call: StoredCall): Promise<boolean> {
+    await this.notes
+    const questions = this.questions(call)
+    let review: Review | null = null
+    try {
+      review = await reviewCall(this.claude(45_000), this.env.OFFLINE_MODEL, questions, call.transcript)
+    } catch (error) {
+      console.error('Review failed:', errorName(error))
+      call.reviewAttempts += 1
+      this.save()
+      if (call.reviewAttempts < MAX_REVIEW_ATTEMPTS) return false
+    }
+    const findings = finalFindings(questions, call.transcript, review, new Date().toISOString())
+    for (const [index, finding] of findings.entries()) {
+      const key = questions[index]?.key
+      if (key) call.findings[key] = finding
+    }
+    if (review) call.summaryText = review.summary
+    call.revision += 1
+    for (const finding of findings) this.emit({ type: 'finding', finding })
+    this.setState(call.outcome === 'declined' || call.outcome === 'failed' ? call.outcome : 'complete')
+    return true
+  }
+
+  // ---------- Live events for the browser ----------
+
+  private emit(body: EventBody, keep = true): void {
+    const call = this.call
+    if (!call) return
+    call.lastSeq += 1
+    this.save()
+    this.events.publish(
+      { ...body, callId: call.callId, seq: call.lastSeq, at: new Date().toISOString() } as CallEvent,
+      keep,
+    )
+  }
+
+  private setState(state: CallState, statusDetail?: string): void {
+    if (!this.call || this.call.state === state) return
+    this.call.state = state
+    this.emit({ type: 'state', state, ...(statusDetail ? { statusDetail } : {}) })
+  }
+
+  /** Captions that are not final are sent but not saved. V3 adds translation. */
+  private caption(utteranceId: string, speaker: Caption['speaker'], original: string, final: boolean): void {
+    const originalLang = this.call?.plan.spokenLang ?? 'en-GB'
+    this.emit(
+      { type: 'caption', utteranceId, final, speaker, original, originalLang, translationStatus: 'not_needed' },
+      final,
+    )
+  }
+
+  // ---------- Questions typed by the user ----------
+
+  private addFollowUp(call: StoredCall, body: unknown): Response {
+    const request = FollowUpRequestSchema.safeParse(body)
+    if (!request.success) return new Response('Invalid message', { status: 400 })
+    const { clientMessageId, text } = request.data
+    let followUp = call.followUps.find((known) => known.clientMessageId === clientMessageId)
+    if (!followUp) {
+      if (call.state !== 'connected' || call.outcome) return new Response('The call is not connected', { status: 409 })
+      if (call.followUps.length >= MAX_FOLLOW_UPS) return new Response('Too many messages', { status: 429 })
+      const label = `F${call.followUps.length + 1}`
+      followUp = { label, messageId: crypto.randomUUID(), clientMessageId, text, status: 'accepted' }
+      call.followUps.push(followUp)
+      // Contact details are never read out to staff.
+      this.setFollowUp(followUp, hasPersonalDetails(text) ? 'failed' : 'accepted')
+      this.note(`typed question ${label}: ${followUp.status}`, text)
+    }
+    return Response.json({ messageId: followUp.messageId, status: followUp.status }, { status: 202 })
+  }
+
+  private setFollowUp(followUp: TypedQuestion, status: FollowUpStatus): void {
+    followUp.status = status
+    this.emit({ type: 'message', messageId: followUp.messageId, status })
+  }
+
+  // ---------- Messages from Twilio ----------
 
   private openRelay(): Response {
     // One phone call has one media connection.
     if (this.ctx.getWebSockets().length > 0) return new Response('Already connected', { status: 409 })
     const { 0: client, 1: server } = new WebSocketPair()
     this.ctx.acceptWebSocket(server)
+    this.socket = server
     this.note('connected')
     return new Response(null, { status: 101, webSocket: client })
   }
+
+  async webSocketMessage(_socket: WebSocket, raw: string | ArrayBuffer): Promise<void> {
+    const message = parseRelayMessage(raw)
+    const call = this.call
+    if (!message || !call) return this.note('message not understood')
+    const partial = message.type === 'prompt' && !message.last
+    if (!partial) this.note(describe(message), spokenText(message))
+
+    switch (message.type) {
+      case 'setup':
+        this.markConnected(call)
+        return this.waitToIntroduce(call)
+      case 'prompt':
+        return this.staffSaid(call, message)
+      case 'interrupt':
+        return this.interrupted(call, message.utteranceUntilInterrupt.trim())
+      case 'info':
+        if (message.name === 'clientSpeaking') {
+          if (message.value === 'on') clearTimeout(this.introTimer)
+          else this.waitToIntroduce(call)
+        }
+        if (message.name === 'agentSpeaking') this.ourVoice(call, message.value === 'on')
+        return
+      default:
+        return
+    }
+  }
+
+  async webSocketClose(socket: WebSocket, code: number): Promise<void> {
+    this.note(`connection closed, code ${code}`)
+    this.socket = undefined
+    socket.close()
+    if (this.call) await this.finish(this.call)
+  }
+
+  private async staffSaid(call: StoredCall, message: Extract<RelayMessage, { type: 'prompt' }>): Promise<void> {
+    const text = message.voicePrompt.trim()
+    if (!text) return
+    const utteranceId = (this.staffUtteranceId ??= crypto.randomUUID())
+    this.caption(utteranceId, 'staff', text, message.last)
+    if (!message.last) return
+    this.staffUtteranceId = undefined
+    call.transcript.push({ id: utteranceId, speaker: 'staff', text })
+    this.save()
+    if (call.outcome) return // we are already saying goodbye
+    if (call.history.length === 0) return this.introduce(call, text)
+    const heardSoFar = structuredClone(call.transcript)
+    this.notes = this.notes.then(() => this.writeNotes(call, heardSoFar))
+    await Promise.all([this.reply(call, text), this.notes])
+  }
+
+  // ---------- The conversation ----------
+
+  /** Staff normally speak first. If nobody does, we do. */
+  private waitToIntroduce(call: StoredCall): void {
+    clearTimeout(this.introTimer)
+    if (call.history.length > 0) return
+    this.introTimer = setTimeout(() => this.introduce(call, '(Nobody has spoken yet.)'), SPEAK_FIRST_AFTER_MS)
+  }
+
+  /** The fixed introduction. It cannot be interrupted, because staff must hear that this is a machine. */
+  private introduce(call: StoredCall, greeting: string): void {
+    clearTimeout(this.introTimer)
+    if (call.history.length > 0 || call.outcome) return
+    const text = introduction(call.plan)
+    call.history.push({ role: 'user', content: greeting }, { role: 'assistant', content: text })
+    this.sayFixed(call, text, false)
+  }
+
+  private sayFixed(call: StoredCall, text: string, interruptible = true): void {
+    this.lastSpeech = undefined
+    this.heardOurVoice = false
+    this.sendToTwilio({ type: 'text', token: text, last: true, lang: call.plan.spokenLang, interruptible })
+    this.recordSpeech(call, { utteranceId: crypto.randomUUID(), text })
+  }
+
+  private recordSpeech(call: StoredCall, { utteranceId, text }: Speech): void {
+    call.transcript.push({ id: utteranceId, speaker: 'assistant', text })
+    this.caption(utteranceId, 'assistant', text, true)
+    this.note('said', text)
+  }
+
+  /** Facts that change during the call. Sent with each request, but not kept in the history. */
+  private statusNote(call: StoredCall): string {
+    const lines: string[] = []
+    const next = call.followUps.find(({ status }) => status === 'accepted')
+    if (next) lines.push(`The customer typed a question. Ask it in this turn: [${next.label}] ${JSON.stringify(next.text)}`)
+    if (this.interruptedAfter !== undefined) {
+      lines.push(`Staff interrupted you. They heard only this: ${JSON.stringify(this.interruptedAfter)}`)
+    }
+    const used = Date.now() - (call.connectedAt ?? Date.now())
+    if (Number(this.env.MAX_CALL_SECONDS) * 1000 - used < WRAP_UP_BEFORE_END_MS) {
+      lines.push('Less than a minute is left. Thank staff, say goodbye and call end_call with "staff_ended" now.')
+    }
+    return lines.join('\n') || 'Carry on with the call.'
+  }
+
+  private claude(timeout: number): Anthropic {
+    return new Anthropic({ apiKey: this.env.ANTHROPIC_API_KEY, maxRetries: 1, timeout })
+  }
+
+  /** Staff have finished speaking: get Claude's answer and speak it while it is being written. */
+  private async reply(call: StoredCall, staffText: string): Promise<void> {
+    this.stopTurn()
+    const turn = new AbortController()
+    this.turn = turn
+    const startedAt = Date.now()
+    call.history.push({ role: 'user', content: [...call.toolResults, { type: 'text', text: staffText }] })
+    call.toolResults = []
+    this.save()
+    this.heardOurVoice = false
+    const speech: Speech = { utteranceId: crypto.randomUUID(), text: '' }
+    this.speech = speech
+    const lang = call.plan.spokenLang
+
+    // If Claude is slow, say "one moment". If it stays silent, apologise and hang up.
+    const filler = setTimeout(() => {
+      this.sendToTwilio({ type: 'text', token: `${PHRASES.wait} `, last: false, lang })
+      this.note('slow reply: said one moment')
+    }, FILLER_AFTER_MS)
+    let giveUp: Timer
+    const progress = () => {
+      clearTimeout(giveUp)
+      giveUp = setTimeout(() => this.fail(call, 'timeout'), GIVE_UP_AFTER_MS)
+    }
+    progress()
+
+    // Claude writes a label such as [F1] where it asks a typed question. That is how we know it was asked.
+    const asked = new Set<string>()
+    const removeLabels = labelRemover((label) => asked.add(label))
+
+    // Twilio must be told which piece is the last one, so each piece waits for the next.
+    let held = ''
+    const speak = (piece: string, last: boolean) => {
+      if (held) this.sendToTwilio({ type: 'text', token: held, last, lang })
+      held = piece
+    }
+
+    try {
+      const claude = this.claude(GIVE_UP_AFTER_MS * 2)
+      for (let round = 1; ; round++) {
+        let newRound = true
+        const stream = claude.messages.stream(
+          {
+            model: this.env.CALL_MODEL,
+            max_tokens: 1000,
+            // Measured on 19 Dec 2026: the first words take about 0.4 s like this, and over 1 s with thinking on.
+            thinking: { type: 'disabled' },
+            output_config: { effort: 'low' },
+            system: [{ type: 'text', text: callInstructions(call.plan), cache_control: { type: 'ephemeral' } }],
+            tools: TOOLS,
+            messages: [...call.history, { role: 'system', content: this.statusNote(call) }],
+          },
+          { signal: turn.signal },
+        )
+        stream.on('text', (piece) => {
+          if (turn.signal.aborted) return
+          progress()
+          const words = removeLabels(piece)
+          if (!words) return
+          if (!speech.text) {
+            clearTimeout(filler)
+            this.note(`first words ready after ${Date.now() - startedAt} ms`)
+          }
+          const spaced = newRound && speech.text ? ` ${words}` : words
+          newRound = false
+          speech.text += spaced
+          speak(spaced, false)
+          // Show each sentence as soon as it is complete.
+          if (/[.?!]\s*$/.test(spaced)) this.caption(speech.utteranceId, 'assistant', speech.text, false)
+        })
+        const reply = await stream.finalMessage()
+        if (turn.signal.aborted) return
+        if (reply.stop_reason === 'refusal' || reply.stop_reason === 'max_tokens') throw new Error(reply.stop_reason)
+        progress()
+
+        this.interruptedAfter = undefined
+        if (reply.content.length === 0) throw new Error('empty reply')
+        call.history.push({ role: 'assistant', content: reply.content })
+        if (!newRound) speech.historyIndex = call.history.length - 1
+        const refused = this.useTools(call, reply.content)
+        this.save()
+
+        // Usually Claude speaks and saves in one go. Then the results can wait for the next thing staff say.
+        if (call.outcome || (speech.text && !refused)) break
+        if (call.toolResults.length === 0 || round === 4) throw new Error('nothing to say')
+        call.history.push({ role: 'user', content: call.toolResults })
+        call.toolResults = []
+      }
+      speak('', true)
+      this.endSpeech(call, speech)
+      for (const followUp of call.followUps) {
+        if (asked.has(followUp.label) && followUp.status === 'accepted') this.setFollowUp(followUp, 'spoken')
+      }
+      if (call.outcome) {
+        if (!speech.text) this.sayFixed(call, PHRASES.goodbye)
+        this.hangUpAfterSpeech(speech.text || PHRASES.goodbye)
+      }
+    } catch (error) {
+      if (!turn.signal.aborted) this.fail(call, errorName(error))
+    } finally {
+      clearTimeout(filler)
+      clearTimeout(giveUp)
+      if (this.turn === turn) this.turn = undefined
+    }
+  }
+
+  private endSpeech(call: StoredCall, speech: Speech): void {
+    this.speech = undefined
+    if (!speech.text) return
+    this.lastSpeech = speech
+    this.recordSpeech(call, speech)
+  }
+
+  /** Stops Claude if it is still writing, and keeps what has already been spoken. */
+  private stopTurn(): void {
+    const { turn, speech, call } = this
+    this.turn = undefined
+    if (!turn || !call) return
+    turn.abort()
+    if (!speech) return
+    if (speech.text && speech.historyIndex === undefined) {
+      call.history.push({ role: 'assistant', content: speech.text })
+      speech.historyIndex = call.history.length - 1
+    }
+    this.endSpeech(call, speech)
+  }
+
+  /** Staff spoke over the agent: forget the words they did not hear. */
+  private interrupted(call: StoredCall, heard: string): void {
+    this.stopTurn()
+    const speech = this.lastSpeech
+    this.lastSpeech = undefined
+    if (!speech) return
+    this.interruptedAfter = heard
+    const line = call.transcript.find(({ id }) => id === speech.utteranceId)
+    if (line) line.text = heard
+    // Claude does not accept an empty message, so words nobody heard become "...".
+    const shown = heard ? `${heard}...` : '...'
+    this.caption(speech.utteranceId, 'assistant', shown, true)
+
+    const message = speech.historyIndex === undefined ? undefined : call.history[speech.historyIndex]
+    if (message) {
+      const tools = typeof message.content === 'string' ? [] : message.content.filter(({ type }) => type !== 'text')
+      message.content = [{ type: 'text', text: shown }, ...tools]
+    }
+    this.save()
+  }
+
+  /** Runs the tools Claude asked for. Returns true if any was refused, so Claude must hear about it now. */
+  private useTools(call: StoredCall, blocks: Anthropic.ContentBlock[]): boolean {
+    let refused = false
+    for (const block of blocks) {
+      if (block.type !== 'tool_use') continue
+      const problem = this.useTool(call, block.name, block.input)
+      if (problem) refused = true
+      this.note(`tool ${block.name}${problem ? ' refused' : ''}`, JSON.stringify(block.input))
+      call.toolResults.push({
+        type: 'tool_result',
+        tool_use_id: block.id,
+        content: problem ?? 'Done.',
+        is_error: problem !== undefined,
+      })
+    }
+    return refused
+  }
+
+  /** Returns a message for Claude if the tool call was refused. */
+  private useTool(call: StoredCall, name: string, rawInput: unknown): string | undefined {
+    if (name === 'end_call') {
+      const input = EndCallSchema.safeParse(rawInput)
+      if (!input.success) return 'That input is not valid.'
+      if (input.data.outcome === 'completed' && call.followUps.some(({ status }) => status === 'accepted') && call.endRefusals < 2) {
+        call.endRefusals += 1
+        return 'Do not end yet. The customer has just typed another question. Ask it now.'
+      }
+      call.outcome = input.data.outcome
+      return undefined
+    }
+    return 'There is no such tool.'
+  }
+
+  // ---------- Hanging up ----------
+
+  /** Something broke: apologise, end the call, and keep the answers so far. */
+  private fail(call: StoredCall, reason: string): void {
+    if (call.outcome) return
+    console.error('Conversation failed:', reason)
+    this.note(`failed: ${reason}`)
+    call.outcome = 'failed'
+    this.stopTurn()
+    this.sayFixed(call, PHRASES.apology)
+    this.hangUpAfterSpeech(PHRASES.apology)
+  }
+
+  private hangUpAfterSpeech(text: string): void {
+    this.setState('ending')
+    // Normally Twilio tells us when our voice stops. This is in case it does not.
+    this.hangUpIn(4_000 + text.length * 90)
+  }
+
+  private ourVoice(call: StoredCall, on: boolean): void {
+    if (on) this.heardOurVoice = true
+    else if (this.heardOurVoice && call.state === 'ending') this.hangUpIn(600)
+  }
+
+  private hangUpIn(delay: number): void {
+    clearTimeout(this.endTimer)
+    this.endTimer = setTimeout(() => {
+      this.sendToTwilio({ type: 'end' })
+      this.note('hung up')
+    }, delay)
+  }
+
+  private sendToTwilio(message: RelayReply): void {
+    try {
+      this.socket?.send(JSON.stringify(message))
+    } catch {
+      this.note('could not send: the call has gone')
+    }
+  }
+
+  // ---------- The call's own log ----------
 
   /**
    * Adds a line to this call's own log. `text` is what was said. It is kept here
@@ -122,20 +736,10 @@ export class CallSession implements DurableObject {
     const lines = await this.ctx.storage.list<LogLine>({ prefix: 'log:' })
     return [...lines.values()]
   }
+}
 
-  webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer): void {
-    const message = parseRelayMessage(raw)
-    if (!message) return this.note('message not understood')
-    this.note(describe(message), spokenText(message))
-    for (const reply of echoReply(message)) {
-      socket.send(JSON.stringify(reply))
-      if (reply.type === 'text') this.note(`sent ${reply.token.length} characters, lang=${reply.lang}`, reply.token)
-      else this.note('sent end')
-    }
-  }
-
-  webSocketClose(socket: WebSocket, code: number): void {
-    this.note(`connection closed, code ${code}`)
-    socket.close()
-  }
+/** The kind of error, never its full message, which can contain what was said. */
+function errorName(error: unknown): string {
+  if (error instanceof Anthropic.APIError) return `Claude error ${error.status ?? error.constructor.name}`
+  return error instanceof Error ? error.constructor.name : 'unknown'
 }

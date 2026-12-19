@@ -17,7 +17,9 @@ export const RelayMessageSchema = z.discriminatedUnion('type', [
 ])
 export type RelayMessage = z.infer<typeof RelayMessageSchema>
 
-export type RelayReply = { type: 'text'; token: string; last: boolean; lang?: string } | { type: 'end' }
+export type RelayReply =
+  | { type: 'text'; token: string; last: boolean; lang: string; interruptible?: boolean }
+  | { type: 'end' }
 
 /** Returns null for anything that is not valid. Twilio may add new message types. */
 export function parseRelayMessage(raw: string | ArrayBuffer): RelayMessage | null {
@@ -52,19 +54,4 @@ export function describe(message: RelayMessage): string {
     default:
       return message.type
   }
-}
-
-/** Milestone V1: repeat whatever was said. Saying "goodbye" ends the call. V2 replaces this with Claude. */
-export function echoReply(message: RelayMessage): RelayReply[] {
-  if (message.type !== 'prompt' || !message.last || !message.voicePrompt.trim()) return []
-  if (/^\W*(goodbye|good bye|bye bye|adeus)\W*$/i.test(message.voicePrompt)) return [{ type: 'end' }]
-  const portuguese = message.lang?.toLowerCase().startsWith('pt')
-  return [
-    {
-      type: 'text',
-      token: `${portuguese ? 'Você disse' : 'You said'}: ${message.voicePrompt}`,
-      last: true,
-      lang: portuguese ? 'pt-PT' : 'en-GB',
-    },
-  ]
 }

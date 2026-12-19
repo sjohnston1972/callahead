@@ -56,7 +56,8 @@ export function relayTwiml(host: string, callId: string, spokenLang: Language): 
     `<Connect action="${escapeXml(`https://${host}/twilio/connect-ended/${id}`)}">` +
     `<ConversationRelay url="${escapeXml(`wss://${host}/twilio/relay/${id}`)}"` +
     ` transcriptionLanguage="multi" transcriptionProvider="Deepgram" ttsLanguage="${spokenLang}"` +
-    ` interruptible="speech" dtmfDetection="true" events="speaker-events">${languages}</ConversationRelay>` +
+    ` interruptible="speech" ignoreBackchannel="true" reportInputDuringAgentSpeech="speech"` +
+    ` partialPrompts="true" dtmfDetection="true" events="speaker-events">${languages}</ConversationRelay>` +
     `</Connect></Response>`
   )
 }
@@ -93,4 +94,9 @@ export async function createCall(env: Env, callId: string, to: string): Promise<
     ['TimeLimit', env.MAX_CALL_SECONDS],
   ])) as { sid: string }
   return result.sid
+}
+
+/** Ends a call, whether it is ringing or connected. */
+export async function hangUp(env: Env, callSid: string): Promise<void> {
+  await twilioPost(env, `/Calls/${encodeURIComponent(callSid)}.json`, [['Status', 'completed']])
 }

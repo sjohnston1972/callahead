@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Env } from '../../src/env'
 import { handleVoice } from '../../src/voice/handler'
-import { echoReply, parseRelayMessage } from '../../src/voice/relay-messages'
+import { parseRelayMessage } from '../../src/voice/relay-messages'
 import { createCall, isFromTwilio, relayTwiml } from '../../src/voice/twilio'
 
 const TOKEN = 'test-token'
@@ -13,6 +13,7 @@ const sign = (url: string, fields: Record<string, string> = {}) =>
     .digest('base64')
 
 const reached: string[] = []
+const sentToSession: string[] = []
 const env = {
   APP_HOST: 'callahead.test',
   TWILIO_AUTH_TOKEN: TOKEN,
@@ -20,11 +21,13 @@ const env = {
   TWILIO_FROM_NUMBER: '+441632960000',
   MAX_CALL_SECONDS: '300',
   DEV_TOOLS_ENABLED: 'false',
+  DEV_CALL_NUMBER: '+447700900123',
   CALL_SESSION: {
     idFromName: (name: string) => name,
     get: (id: string) => ({
-      fetch: async (url: string) => {
+      fetch: async (url: string, init?: RequestInit) => {
         reached.push(`${id} ${new URL(url).pathname}`)
+        sentToSession.push(String(init?.body))
         return new Response('session')
       },
     }),
@@ -91,7 +94,11 @@ describe('routes', () => {
   it('hides the developer routes unless switched on with the right key', async () => {
     const call = (overrides: Partial<Env>, key = 'k') =>
       handleVoice(
-        new Request('http://localhost/dev/echo-call', { method: 'POST', headers: { Authorization: `Bearer ${key}` } }),
+        new Request('http://localhost/dev/calls', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}` },
+          body: JSON.stringify({ spokenLang: 'en-GB', readingLang: 'en-GB', questionIds: ['peanuts'], to: '+15550000000' }),
+        }),
         { ...env, ...overrides },
         ctx,
       )
@@ -102,6 +109,19 @@ describe('routes', () => {
     expect(reached).toEqual([])
     expect((await call({ DEV_TOOLS_ENABLED: 'true', DEV_TOOLS_KEY: 'k' })).status).toBe(200)
     expect(reached).toHaveLength(1)
+    // The number always comes from our settings, whatever the request says.
+    expect(sentToSession.at(-1)).toContain('+447700900123')
+    expect(sentToSession.at(-1)).not.toContain('+15550000000')
+  })
+
+  it('serves the test page only when developer tools are on, with scripts locked to our own', async () => {
+    const page = (overrides: Partial<Env>) =>
+      handleVoice(new Request('http://localhost/dev/call-test'), { ...env, ...overrides }, ctx)
+    expect((await page({ DEV_TOOLS_KEY: 'k' })).status).toBe(404)
+    const response = await page({ DEV_TOOLS_ENABLED: 'true', DEV_TOOLS_KEY: 'k' })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Content-Security-Policy')).toContain("script-src 'nonce-")
+    expect(await response.text()).not.toContain('+447700900123')
   })
 })
 
@@ -130,14 +150,6 @@ describe('conversation', () => {
     expect(xml).toContain('url="wss://callahead.test/twilio/relay/c1"')
     expect(xml.match(/<Language /g)).toHaveLength(2)
     expect(relayTwiml('callahead.test', 'c1', 'en-GB').match(/<Language /g)).toHaveLength(1)
-  })
-
-  it('repeats finished speech only, and ends on goodbye', () => {
-    const prompt = { type: 'prompt', voicePrompt: 'Hello there', lang: 'en', last: true } as const
-    expect(echoReply(prompt)).toEqual([{ type: 'text', token: 'You said: Hello there', last: true, lang: 'en-GB' }])
-    expect(echoReply({ ...prompt, last: false })).toEqual([])
-    expect(echoReply({ ...prompt, voicePrompt: 'Goodbye.' })).toEqual([{ type: 'end' }])
-    expect(echoReply({ ...prompt, voicePrompt: 'I said goodbye to her' })[0]?.type).toBe('text')
   })
 
   it('ignores messages it does not understand', () => {
