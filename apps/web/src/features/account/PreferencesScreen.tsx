@@ -11,6 +11,7 @@ import {
   ApiError,
   buildSignInPath,
   DEFAULT_PREFERENCES,
+  getSessionScope,
   savePreferences,
   useSessionQuery,
 } from '../../api'
@@ -22,6 +23,7 @@ export function PreferencesScreen() {
   const { t } = useTranslation()
   const sessionQuery = useSessionQuery()
   const session = sessionQuery.data
+  const sessionScope = getSessionScope(session)
   const user = session?.user ?? null
 
   const {
@@ -38,7 +40,7 @@ export function PreferencesScreen() {
   const [needs, setNeeds] = useState<Topic[]>([])
   const [spokenLang, setSpokenLang] = useState<Language | null>(null)
   const [readingLang, setReadingLang] = useState<Language>('en-GB')
-  const [hydratedUserId, setHydratedUserId] = useState<string | null>(null)
+  const [hydratedScope, setHydratedScope] = useState<string | null>(null)
   const [clearDialogOpen, setClearDialogOpen] = useState(false)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<{
@@ -46,22 +48,22 @@ export function PreferencesScreen() {
     requiresSignIn: boolean
   } | null>(null)
 
-  // Hydrate account form state when server preferences load for the signed-in user.
+  // Hydrate account form state when server preferences load for the active session scope.
   useEffect(() => {
     if (!user) {
       setNeeds([])
       setSpokenLang(null)
       setReadingLang('en-GB')
-      setHydratedUserId(null)
+      setHydratedScope(null)
       return
     }
     if (!serverPrefs) return
-    if (hydratedUserId === user.id) return
+    if (hydratedScope === sessionScope) return
     setNeeds([...serverPrefs.needs])
     setSpokenLang(serverPrefs.spokenLang)
     setReadingLang(serverPrefs.readingLang)
-    setHydratedUserId(user.id)
-  }, [hydratedUserId, serverPrefs, user])
+    setHydratedScope(sessionScope)
+  }, [hydratedScope, serverPrefs, sessionScope, user])
 
   const saveMutation = useMutation({
     networkMode: 'always',
@@ -227,7 +229,7 @@ export function PreferencesScreen() {
       ) : null}
 
       {/* Display settings: available to BOTH guests and signed-in users, applied immediately everywhere */}
-      <section aria-labelledby="display-settings-heading" className="mt-6 space-y-4">
+      <section aria-labelledby="display-settings-heading" className="mt-6 flex flex-col gap-5">
         <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
           <h2 id="display-settings-heading" className="m-0">
             {t('preferences.displayHeading')}
@@ -239,7 +241,7 @@ export function PreferencesScreen() {
         </p>
 
         {/* Text size */}
-        <fieldset className="ca-card m-0 space-y-2.5 rounded-2xl border border-border-subtle bg-surface p-4">
+        <fieldset className="ca-card flex flex-col gap-2.5 rounded-2xl border border-border-subtle bg-surface p-4">
           <legend className="px-1 text-base font-bold text-ink">
             {t('preferences.textSizeHeading')}
           </legend>
@@ -277,7 +279,7 @@ export function PreferencesScreen() {
         </fieldset>
 
         {/* Contrast */}
-        <fieldset className="ca-card m-0 space-y-2.5 rounded-2xl border border-border-subtle bg-surface p-4">
+        <fieldset className="ca-card flex flex-col gap-2.5 rounded-2xl border border-border-subtle bg-surface p-4">
           <legend className="px-1 text-base font-bold text-ink">
             {t('preferences.contrastHeading')}
           </legend>
@@ -425,16 +427,16 @@ export function PreferencesScreen() {
                 </aside>
               ) : null}
 
-              <div className="space-y-4">
+              <div className="flex flex-col gap-5">
                 {groupedTopics.map(({ group, topics }) => (
                   <fieldset
                     key={group}
-                    className="ca-card m-0 space-y-2 rounded-2xl border border-border-subtle bg-surface p-4"
+                    className="ca-card flex flex-col gap-2 rounded-2xl border border-border-subtle bg-surface p-4"
                   >
                     <legend className="px-1 text-base font-bold text-ink">
                       {t(`topicGroups.${group}`)}
                     </legend>
-                    <div className="space-y-2">
+                    <div className="flex flex-col gap-2">
                       {topics.map((topic) => (
                         <CheckboxRow
                           key={topic}

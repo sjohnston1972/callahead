@@ -65,6 +65,7 @@ interface BlockingReason {
   id: string
   message: string
   requiresSignIn?: boolean
+  isDemoAccount?: boolean
   activeCallId?: string
 }
 
@@ -93,6 +94,12 @@ function getBlockingReasons(
         id: 'sign-in',
         message: t('ask.reasonSignIn'),
         requiresSignIn: true,
+      })
+    } else if (session.user.isDemo) {
+      reasons.push({
+        id: 'demo-account',
+        message: t('ask.reasonDemoAccount'),
+        isDemoAccount: true,
       })
     } else {
       if (session.activeCallId) {
@@ -185,6 +192,10 @@ export function AskRestaurantScreen() {
 
   const hadInitialTopicsRef = useRef(initialTopics.length > 0)
   const seededSavedNeedsRef = useRef(false)
+  const topicsTouchedRef = useRef(false)
+  const spokenLangTouchedRef = useRef(false)
+  const readingLangTouchedRef = useRef(false)
+  const syncedPrefLanguagesRef = useRef(false)
 
   // Clear consumed in-memory preselect after initialisation so revisiting later starts fresh.
   useEffect(() => {
@@ -195,14 +206,21 @@ export function AskRestaurantScreen() {
 
   const [draft, dispatch] = useReducer(askDraftReducer, initialTopics, createInitialAskState)
 
-  // If saved preferences arrive asynchronously after mount and nothing was preselected yet,
-  // offer saved needs as a starting selection once (changes stay temporary).
+  // If saved preferences arrive asynchronously after mount, apply saved needs ONLY while
+  // the user is still editing the form and has not touched their topic selection (Finding 3).
   useEffect(() => {
-    if (seededSavedNeedsRef.current || hadInitialTopicsRef.current) return
+    if (
+      seededSavedNeedsRef.current ||
+      hadInitialTopicsRef.current ||
+      topicsTouchedRef.current ||
+      draft.step !== 'form'
+    ) {
+      return
+    }
     if (savedNeeds.length === 0) return
     seededSavedNeedsRef.current = true
     dispatch({ type: 'add_topics', topics: savedNeeds })
-  }, [savedNeeds])
+  }, [draft.step, savedNeeds])
   const [validationError, setValidationError] = useState<string | null>(null)
   const [validationFocusCount, setValidationFocusCount] = useState(0)
   const [submitError, setSubmitError] = useState<{
@@ -266,12 +284,49 @@ export function AskRestaurantScreen() {
             ? 'en-GB'
             : (supportedReading[0] ?? 'en-GB')
 
+    if (savedPreferences) {
+      syncedPrefLanguagesRef.current = true
+    }
+
     dispatch({
       type: 'init_languages',
       spokenLang: defaultSpoken,
       readingLang: defaultReading,
     })
   }, [branch, draft.languagesInitialised, i18n.language, savedPreferences, session])
+
+  // If saved language preferences arrive after initial branch defaults, apply them ONLY to
+  // untouched selectors while the user is still editing step 1 (Finding 3).
+  useEffect(() => {
+    if (
+      !session ||
+      !draft.languagesInitialised ||
+      !savedPreferences ||
+      syncedPrefLanguagesRef.current ||
+      draft.step !== 'form'
+    ) {
+      return
+    }
+    syncedPrefLanguagesRef.current = true
+    const nextSpoken =
+      !spokenLangTouchedRef.current &&
+      savedPreferences.spokenLang &&
+      session.languages.spoken.includes(savedPreferences.spokenLang)
+        ? savedPreferences.spokenLang
+        : undefined
+    const nextReading =
+      !readingLangTouchedRef.current &&
+      session.languages.reading.includes(savedPreferences.readingLang)
+        ? savedPreferences.readingLang
+        : undefined
+    if (nextSpoken || nextReading) {
+      dispatch({
+        type: 'sync_preference_languages',
+        spokenLang: nextSpoken,
+        readingLang: nextReading,
+      })
+    }
+  }, [draft.languagesInitialised, draft.step, savedPreferences, session])
 
   // Move focus cleanly to the review heading when advancing to step 2.
   useEffect(() => {
@@ -475,7 +530,6 @@ export function AskRestaurantScreen() {
     hasUnresolvedStart && unresolvedStart.branchId === branch.id
   const canCall = blockingReasons.length === 0 && !hasUnresolvedStart
   const unansweredSuggestions = getStillUnansweredTopics(branch, exploreState.topics)
-  const severeAllergySelected = hasSevereAllergyTopic(draft.selectedTopics)
   const trimmedCustom = draft.customQuestion.trim()
   const hasAnyQuestion = draft.selectedTopics.length > 0 || trimmedCustom.length > 0
   const allSuggestedSelected =
@@ -491,7 +545,7 @@ export function AskRestaurantScreen() {
     setValidationError(null)
     setSubmitError(null)
 
-    if (!canCall) return
+    if (!branch || !canCall) return
 
     if (recentCheckWithin14Days && !draft.confirmRecentCheck) {
       setValidationError(t('ask.recentCheckRequiredError'))
@@ -505,13 +559,17 @@ export function AskRestaurantScreen() {
       return
     }
 
-    dispatch({ type: 'go_to_review' })
+    // Freeze the reviewed call payload so late async preferences can never mutate what the user confirmed.
+    topicsTouchedRef.current = true
+    const frozenPayload = buildStartCallPayload(draft, branch.id, recentCheckWithin14Days)
+    dispatch({ type: 'go_to_review', payload: frozenPayload })
   }
 
   function handleStartCall() {
     if (!branch || !canCall || isStartingRef.current || startCallMutation.isPending) return
     isStartingRef.current = true
-    const payload = buildStartCallPayload(draft, branch.id, recentCheckWithin14Days)
+    const payload =
+      draft.reviewedPayload ?? buildStartCallPayload(draft, branch.id, recentCheckWithin14Days)
     const resolved = resolveIdempotencyKey(idempotencyRef.current, payload)
     idempotencyRef.current = { fingerprint: resolved.fingerprint, key: resolved.key }
     dispatch({ type: 'set_idempotency', fingerprint: resolved.fingerprint, key: resolved.key })
@@ -611,6 +669,11 @@ export function AskRestaurantScreen() {
                     variant="primary"
                   >
                     {t('ask.openActiveCall')}
+                  </LinkButton>
+                ) : null}
+                {blockingReasons.some((r) => r.isDemoAccount) ? (
+                  <LinkButton to="/demo" variant="primary">
+                    {t('ask.goToDemoLink')}
                   </LinkButton>
                 ) : null}
                 {blockingReasons.some((r) => r.requiresSignIn) ? (
@@ -845,7 +908,7 @@ export function AskRestaurantScreen() {
       ) : null}
 
       {draft.step === 'form' ? (
-        <form onSubmit={handleAdvanceToReview} noValidate className="mt-5 space-y-6">
+        <form onSubmit={handleAdvanceToReview} noValidate className="mt-5 flex flex-col gap-6">
           {/* Languages bar + separate selectors (never flag-only) */}
           <section
             aria-labelledby="languages-heading"
@@ -879,9 +942,10 @@ export function AskRestaurantScreen() {
                   aria-describedby="spoken-lang-hint"
                   value={draft.spokenLang}
                   disabled={!canCall}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    spokenLangTouchedRef.current = true
                     dispatch({ type: 'set_spoken_lang', lang: e.target.value as Language })
-                  }
+                  }}
                   className="min-h-12 w-full rounded-xl border border-border-control bg-surface px-3 py-2 text-base font-semibold text-ink disabled:opacity-60"
                 >
                   {session.languages.spoken.map((lang) => (
@@ -907,9 +971,10 @@ export function AskRestaurantScreen() {
                   aria-describedby="reading-lang-hint"
                   value={draft.readingLang}
                   disabled={!canCall}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    readingLangTouchedRef.current = true
                     dispatch({ type: 'set_reading_lang', lang: e.target.value as Language })
-                  }
+                  }}
                   className="min-h-12 w-full rounded-xl border border-border-control bg-surface px-3 py-2 text-base font-semibold text-ink disabled:opacity-60"
                 >
                   {session.languages.reading.map((lang) => (
@@ -937,6 +1002,7 @@ export function AskRestaurantScreen() {
                     variant="secondary"
                     disabled={!canCall}
                     onClick={() => {
+                      topicsTouchedRef.current = true
                       setValidationError(null)
                       dispatch({
                         type: 'add_topics',
@@ -961,6 +1027,7 @@ export function AskRestaurantScreen() {
                       disabled={!canCall}
                       aria-pressed={selected}
                       onClick={() => {
+                        topicsTouchedRef.current = true
                         setValidationError(null)
                         dispatch({ type: 'toggle_topic', topic: item.topic })
                       }}
@@ -988,6 +1055,7 @@ export function AskRestaurantScreen() {
                   variant="secondary"
                   disabled={!canCall}
                   onClick={() => {
+                    topicsTouchedRef.current = true
                     setValidationError(null)
                     dispatch({ type: 'add_topics', topics: savedNeeds })
                   }}
@@ -1005,21 +1073,23 @@ export function AskRestaurantScreen() {
             customQuestion={draft.customQuestion}
             disabled={!canCall}
             onToggleTopic={(topic) => {
+              topicsTouchedRef.current = true
               setValidationError(null)
               dispatch({ type: 'toggle_topic', topic })
             }}
             onCustomQuestionChange={(value) => {
+              topicsTouchedRef.current = true
               setValidationError(null)
               dispatch({ type: 'set_custom_question', value })
             }}
           />
 
           {/* How should we introduce you? */}
-          <fieldset className="ca-card m-0 space-y-2.5 rounded-2xl border border-border-subtle bg-surface p-4">
+          <fieldset className="ca-card flex flex-col gap-2.5 rounded-2xl border border-border-subtle bg-surface p-4">
             <legend className="px-1 text-lg font-bold text-ink">
               {t('ask.introduceHeading')}
             </legend>
-            <p className="mt-0 mb-2 text-sm text-ink-secondary">{t('ask.introduceHint')}</p>
+            <p className="mt-0 mb-1 text-sm text-ink-secondary">{t('ask.introduceHint')}</p>
 
             {(
               [
@@ -1075,147 +1145,160 @@ export function AskRestaurantScreen() {
           </div>
         </form>
       ) : (
-        /* Step 2: Review before calling */
-        <section
-          aria-labelledby="review-call-heading"
-          className="mt-5 space-y-5"
-        >
-          <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
-            <h2
-              id="review-call-heading"
-              ref={reviewHeadingRef}
-              tabIndex={-1}
-              className="m-0"
-            >
-              {t('ask.reviewHeading')}
-            </h2>
-          </div>
+        /* Step 2: Review before calling (always reflects the frozen reviewed payload) */
+        (() => {
+          const reviewed = draft.reviewedPayload
+          const reviewSpokenLang = reviewed?.spokenLang ?? draft.spokenLang
+          const reviewReadingLang = reviewed?.readingLang ?? draft.readingLang
+          const reviewIntroduceChoice = reviewed
+            ? (reviewed.introduceAs ?? 'none')
+            : draft.introduceChoice
+          const reviewTopics = reviewed?.questionIds ?? draft.selectedTopics
+          const reviewCustom = reviewed ? (reviewed.customQuestion ?? '') : trimmedCustom
+          const reviewSevereAllergy = hasSevereAllergyTopic(reviewTopics)
 
-          <div className="ca-card space-y-4 rounded-2xl border border-border-subtle bg-surface p-4">
-            <dl className="m-0 space-y-3 text-base">
-              <div>
-                <dt className="text-sm font-bold text-ink-secondary">
-                  {t('ask.reviewRestaurantLabel')}
-                </dt>
-                <dd className="m-0 mt-0.5 font-bold text-ink">{branch.name}</dd>
-                <dd className="m-0 text-sm text-ink-secondary">{branch.address}</dd>
+          return (
+            <section aria-labelledby="review-call-heading" className="mt-5 flex flex-col gap-5">
+              <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+                <h2
+                  id="review-call-heading"
+                  ref={reviewHeadingRef}
+                  tabIndex={-1}
+                  className="m-0"
+                >
+                  {t('ask.reviewHeading')}
+                </h2>
               </div>
 
-              <div className="border-t border-border-subtle pt-3">
-                <dt className="text-sm font-bold text-ink-secondary">
-                  {t('ask.reviewLanguagesLabel')}
-                </dt>
-                <dd className="m-0 mt-0.5 text-ink">
-                  {t('ask.reviewSpokenRow', { lang: formatLanguageName(draft.spokenLang) })}
-                </dd>
-                <dd className="m-0 text-ink">
-                  {t('ask.reviewReadingRow', { lang: formatLanguageName(draft.readingLang) })}
-                </dd>
+              <div className="ca-card space-y-4 rounded-2xl border border-border-subtle bg-surface p-4">
+                <dl className="m-0 space-y-3 text-base">
+                  <div>
+                    <dt className="text-sm font-bold text-ink-secondary">
+                      {t('ask.reviewRestaurantLabel')}
+                    </dt>
+                    <dd className="m-0 mt-0.5 font-bold text-ink">{branch.name}</dd>
+                    <dd className="m-0 text-sm text-ink-secondary">{branch.address}</dd>
+                  </div>
+
+                  <div className="border-t border-border-subtle pt-3">
+                    <dt className="text-sm font-bold text-ink-secondary">
+                      {t('ask.reviewLanguagesLabel')}
+                    </dt>
+                    <dd className="m-0 mt-0.5 text-ink">
+                      {t('ask.reviewSpokenRow', { lang: formatLanguageName(reviewSpokenLang) })}
+                    </dd>
+                    <dd className="m-0 text-ink">
+                      {t('ask.reviewReadingRow', { lang: formatLanguageName(reviewReadingLang) })}
+                    </dd>
+                  </div>
+
+                  <div className="border-t border-border-subtle pt-3">
+                    <dt className="text-sm font-bold text-ink-secondary">
+                      {t('ask.reviewIntroduceLabel')}
+                    </dt>
+                    <dd className="m-0 mt-0.5 text-ink">
+                      {getIntroduceLabel(reviewIntroduceChoice)}
+                    </dd>
+                  </div>
+
+                  <div className="border-t border-border-subtle pt-3">
+                    <dt className="text-sm font-bold text-ink-secondary">
+                      {t('ask.reviewQuestionsLabel')}
+                    </dt>
+                    <dd className="m-0 mt-1.5">
+                      <ul className="m-0 space-y-2 pl-5 list-disc">
+                        {reviewTopics.map((topic) => (
+                          <li key={topic}>
+                            <span className="font-bold text-ink">{TOPICS[topic].label}: </span>
+                            <span className="text-ink-secondary">{TOPICS[topic].question}</span>
+                          </li>
+                        ))}
+                        {reviewCustom.length > 0 ? (
+                          <li>
+                            <span className="font-bold text-ink">
+                              {t('ask.reviewCustomQuestionLabel')}:{' '}
+                            </span>
+                            <span className="text-ink-secondary">{reviewCustom}</span>
+                          </li>
+                        ) : null}
+                      </ul>
+                    </dd>
+                  </div>
+
+                  <div className="border-t border-border-subtle pt-3">
+                    <dt className="text-sm font-bold text-ink-secondary">
+                      {t('ask.reviewQuotaLabel')}
+                    </dt>
+                    <dd className="m-0 mt-0.5 flex flex-wrap items-center gap-2">
+                      <StatusBadge
+                        label={t('ask.reviewQuotaUse', { dailyLimit })}
+                        tone="selected"
+                        icon="info"
+                      />
+                    </dd>
+                    <dd className="m-0 mt-1 text-xs text-ink-secondary">
+                      {t('ask.reviewQuotaUsedDetail', {
+                        usedToday,
+                        dailyLimit,
+                        usedThisMonth,
+                        monthlyLimit,
+                      })}
+                    </dd>
+                  </div>
+                </dl>
               </div>
 
-              <div className="border-t border-border-subtle pt-3">
-                <dt className="text-sm font-bold text-ink-secondary">
-                  {t('ask.reviewIntroduceLabel')}
-                </dt>
-                <dd className="m-0 mt-0.5 text-ink">{getIntroduceLabel(draft.introduceChoice)}</dd>
+              {/* Required disclosures & SPEC section 13 retention wording */}
+              <div className="ca-card space-y-2.5 rounded-2xl border border-border-subtle bg-surface p-4">
+                <h3 className="m-0 text-base font-bold text-ink">
+                  {t('ask.reviewBeforeCallHeading')}
+                </h3>
+                <ul className="m-0 list-disc space-y-2 pl-5 text-sm text-ink">
+                  <li>{t('ask.reviewAutomatedDisclosure')}</li>
+                  <li>{t('ask.reviewPrivateByDefault')}</li>
+                  <li className="font-semibold">{t('warnings.callRetention')}</li>
+                </ul>
               </div>
 
-              <div className="border-t border-border-subtle pt-3">
-                <dt className="text-sm font-bold text-ink-secondary">
-                  {t('ask.reviewQuestionsLabel')}
-                </dt>
-                <dd className="m-0 mt-1.5">
-                  <ul className="m-0 space-y-2 pl-5 list-disc">
-                    {draft.selectedTopics.map((topic) => (
-                      <li key={topic}>
-                        <span className="font-bold text-ink">{TOPICS[topic].label}: </span>
-                        <span className="text-ink-secondary">{TOPICS[topic].question}</span>
-                      </li>
-                    ))}
-                    {trimmedCustom.length > 0 ? (
-                      <li>
-                        <span className="font-bold text-ink">
-                          {t('ask.reviewCustomQuestionLabel')}:{' '}
-                        </span>
-                        <span className="text-ink-secondary">{trimmedCustom}</span>
-                      </li>
-                    ) : null}
-                  </ul>
-                </dd>
+              {reviewSevereAllergy ? (
+                <aside
+                  aria-label={t('warnings.importantNotice')}
+                  className="ca-card flex items-start gap-3 rounded-2xl border border-unknown-text/35 bg-unknown px-4 py-3 text-unknown-text"
+                >
+                  <InfoIcon size={20} className="mt-0.5 shrink-0" />
+                  <p className="m-0 text-sm font-semibold">{t('warnings.emergencyMedication')}</p>
+                </aside>
+              ) : null}
+
+              <div className="flex flex-col gap-3 pt-2 pb-[env(safe-area-inset-bottom)] sm:flex-row sm:items-center">
+                <Button
+                  variant="primary"
+                  fullWidth
+                  disabled={!canCall || startCallMutation.isPending}
+                  onClick={handleStartCall}
+                >
+                  <PhoneIcon size={20} />
+                  <span>
+                    {startCallMutation.isPending
+                      ? t('ask.startingCallButton')
+                      : t('ask.startCallButton')}
+                  </span>
+                </Button>
+                <Button
+                  variant="secondary"
+                  fullWidth
+                  disabled={startCallMutation.isPending || hasUnresolvedStart}
+                  onClick={() => {
+                    setSubmitError(null)
+                    dispatch({ type: 'back_to_form' })
+                  }}
+                >
+                  {t('ask.editQuestionsButton')}
+                </Button>
               </div>
-
-              <div className="border-t border-border-subtle pt-3">
-                <dt className="text-sm font-bold text-ink-secondary">
-                  {t('ask.reviewQuotaLabel')}
-                </dt>
-                <dd className="m-0 mt-0.5 flex flex-wrap items-center gap-2">
-                  <StatusBadge
-                    label={t('ask.reviewQuotaUse', { dailyLimit })}
-                    tone="selected"
-                    icon="info"
-                  />
-                </dd>
-                <dd className="m-0 mt-1 text-xs text-ink-secondary">
-                  {t('ask.reviewQuotaUsedDetail', {
-                    usedToday,
-                    dailyLimit,
-                    usedThisMonth,
-                    monthlyLimit,
-                  })}
-                </dd>
-              </div>
-            </dl>
-          </div>
-
-          {/* Required disclosures & SPEC section 13 retention wording */}
-          <div className="ca-card space-y-2.5 rounded-2xl border border-border-subtle bg-surface p-4">
-            <h3 className="m-0 text-base font-bold text-ink">
-              {t('ask.reviewBeforeCallHeading')}
-            </h3>
-            <ul className="m-0 list-disc space-y-2 pl-5 text-sm text-ink">
-              <li>{t('ask.reviewAutomatedDisclosure')}</li>
-              <li>{t('ask.reviewPrivateByDefault')}</li>
-              <li className="font-semibold">{t('warnings.callRetention')}</li>
-            </ul>
-          </div>
-
-          {severeAllergySelected ? (
-            <aside
-              aria-label={t('warnings.importantNotice')}
-              className="ca-card flex items-start gap-3 rounded-2xl border border-unknown-text/35 bg-unknown px-4 py-3 text-unknown-text"
-            >
-              <InfoIcon size={20} className="mt-0.5 shrink-0" />
-              <p className="m-0 text-sm font-semibold">{t('warnings.emergencyMedication')}</p>
-            </aside>
-          ) : null}
-
-          <div className="flex flex-col gap-3 pt-2 pb-[env(safe-area-inset-bottom)] sm:flex-row sm:items-center">
-            <Button
-              variant="primary"
-              fullWidth
-              disabled={!canCall || startCallMutation.isPending}
-              onClick={handleStartCall}
-            >
-              <PhoneIcon size={20} />
-              <span>
-                {startCallMutation.isPending
-                  ? t('ask.startingCallButton')
-                  : t('ask.startCallButton')}
-              </span>
-            </Button>
-            <Button
-              variant="secondary"
-              fullWidth
-              disabled={startCallMutation.isPending || hasUnresolvedStart}
-              onClick={() => {
-                setSubmitError(null)
-                dispatch({ type: 'back_to_form' })
-              }}
-            >
-              {t('ask.editQuestionsButton')}
-            </Button>
-          </div>
-        </section>
+            </section>
+          )
+        })()
       )}
     </div>
   )

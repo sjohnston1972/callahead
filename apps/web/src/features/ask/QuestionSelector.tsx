@@ -57,11 +57,11 @@ export function QuestionSelector({
           </aside>
         ) : null}
 
-        <div className="space-y-5">
+        <div className="flex flex-col gap-5">
           {groupedTopics.map(({ group, topics }) => (
             <fieldset
               key={group}
-              className="ca-card m-0 space-y-2.5 rounded-2xl border border-border-subtle bg-surface p-4"
+              className="ca-card flex flex-col gap-2.5 rounded-2xl border border-border-subtle bg-surface p-4"
             >
               <legend className="px-1 text-base font-bold text-ink">
                 {t(`topicGroups.${group}`)}

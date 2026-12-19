@@ -185,12 +185,23 @@ export function SignInScreen() {
     setMockVerifying(true)
     setSubmitError(null)
     try {
-      const response = await fetch(`${API_BASE}/auth/verify?mockLatest=1`, {
+      // Match the real server flow: GET renders the confirmation page without consuming the token,
+      // then POST consumes the single-use token and redirects to returnTo.
+      const pageResponse = await fetch(`${API_BASE}/auth/verify?mockLatest=1`, {
         method: 'GET',
-        headers: { Accept: 'application/json' },
+        headers: { Accept: 'text/html' },
         credentials: 'same-origin',
       })
-      if (!response.ok) {
+      if (!pageResponse.ok) {
+        setSubmitError(t('signIn.mockLinkExpired'))
+        return
+      }
+      const verifyResponse = await fetch(`${API_BASE}/auth/verify?mockLatest=1`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        redirect: 'manual',
+      })
+      if (verifyResponse.status >= 400) {
         setSubmitError(t('signIn.mockLinkExpired'))
         return
       }
@@ -260,8 +271,8 @@ export function SignInScreen() {
       </h1>
 
       {step === 'form' ? (
-        <section className="ca-card mt-5 space-y-4 rounded-2xl border border-border-subtle bg-surface p-5">
-          <p className="m-0 text-base text-ink">{t('signIn.intro')}</p>
+        <section className="ca-card mt-5 flex flex-col gap-5 rounded-2xl border border-border-subtle bg-surface p-5">
+          <p className="m-0 text-base leading-relaxed text-ink">{t('signIn.intro')}</p>
 
           {returnTo !== '/' ? (
             <div className="flex items-start gap-2.5 rounded-xl bg-surface-subtle px-3.5 py-2.5 text-sm text-ink-secondary">
@@ -274,9 +285,9 @@ export function SignInScreen() {
             <ErrorNotice title={t('signIn.errorTitle')} message={submitError} />
           ) : null}
 
-          <form onSubmit={handleSubmitEmail} noValidate className="space-y-4">
-            <div>
-              <label htmlFor="sign-in-email" className="mb-1.5 block text-sm font-bold text-ink">
+          <form onSubmit={handleSubmitEmail} noValidate className="flex flex-col gap-5">
+            <div className="pt-1">
+              <label htmlFor="sign-in-email" className="mb-2 block text-sm font-bold text-ink">
                 {t('signIn.emailLabel')}
               </label>
               <input

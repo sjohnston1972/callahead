@@ -48,14 +48,12 @@ export async function requestMagicLink(
 }
 
 export async function logout(signal?: AbortSignal): Promise<void> {
-  try {
-    await apiRequestVoid('/auth/logout', {
-      method: 'POST',
-      signal,
-    })
-  } finally {
-    setCsrfToken(null)
-  }
+  await apiRequestVoid('/auth/logout', {
+    method: 'POST',
+    signal,
+  })
+  // Clear CSRF token only after the server acknowledges logout so failed attempts can retry cleanly.
+  setCsrfToken(null)
 }
 
 export async function submitDemoCode(

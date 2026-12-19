@@ -102,7 +102,7 @@ const startCallIdempotency = new Map<string, StartCallResponse>()
 let forcedSpeed: MockCallSpeed | null = null
 let forcedScenarioOverride: MockCallScenario | null = null
 let followUpBehaviorOverride: MockFollowUpBehavior = {}
-let defaultCallsPageSize = 10
+let defaultCallsPageSize = 20
 
 function isOwnedBy(call: MockCallRecord, owner?: MockCallOwner): boolean {
   if (!owner) return true
@@ -166,7 +166,7 @@ export function resetMockCalls(): void {
   forcedSpeed = null
   forcedScenarioOverride = null
   followUpBehaviorOverride = {}
-  defaultCallsPageSize = 10
+  defaultCallsPageSize = 20
   seedDefaultCalls()
 }
 
@@ -229,12 +229,11 @@ export function listMockCalls(
   cursor?: string | null,
 ): CallListResponse | null {
   const owned = Array.from(calls.values()).filter((call) => isOwnedBy(call, owner))
-  // Active calls first, then past calls newest first.
+  // Match real worker GET /calls ordering: created_at DESC, id DESC.
   owned.sort((a, b) => {
-    const aActive = !isTerminalState(a.state)
-    const bActive = !isTerminalState(b.state)
-    if (aActive !== bActive) return aActive ? -1 : 1
-    return Date.parse(b.createdAt) - Date.parse(a.createdAt)
+    const byCreated = Date.parse(b.createdAt) - Date.parse(a.createdAt)
+    if (byCreated !== 0) return byCreated
+    return b.id.localeCompare(a.id)
   })
 
   let offset = 0
@@ -673,7 +672,7 @@ export async function addMockFollowUp(
   if (existingMessageId) {
     const live = call.followUps.find((f) => f.messageId === existingMessageId)
     if (live) {
-      return { status: 201, body: { messageId: live.messageId, status: live.status } }
+      return { status: 202, body: { messageId: live.messageId, status: live.status } }
     }
   }
 
@@ -681,7 +680,7 @@ export async function addMockFollowUp(
   if (existingByClientId) {
     call.followUpIdempotency.set(idempotencyKey, existingByClientId.messageId)
     return {
-      status: 201,
+      status: 202,
       body: { messageId: existingByClientId.messageId, status: existingByClientId.status },
     }
   }
@@ -756,7 +755,7 @@ export async function addMockFollowUp(
 
   if (httpStatus === 'failed' || emitBeforeReply === 'failed') {
     call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
-    return { status: 201, body: { messageId, status: httpStatus } }
+    return { status: 202, body: { messageId, status: httpStatus } }
   }
 
   const finishSpeakingAndAnswer = () => {
@@ -873,7 +872,7 @@ export async function addMockFollowUp(
 
   call.pendingFollowUpTimers.add(t1)
 
-  return { status: 201, body: { messageId, status: httpStatus } }
+  return { status: 202, body: { messageId, status: httpStatus } }
 }
 
 export function requestEndMockCall(

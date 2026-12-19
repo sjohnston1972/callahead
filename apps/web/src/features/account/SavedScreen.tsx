@@ -7,6 +7,7 @@ import {
   ApiError,
   buildSignInPath,
   getRestaurant,
+  getSessionScope,
   listCalls,
   queryKeys,
   useSessionQuery,
@@ -31,6 +32,7 @@ export function SavedScreen() {
   const { savedIds, toggleSaved } = useSavedBranches()
   const sessionQuery = useSessionQuery()
   const user = sessionQuery.data?.user ?? null
+  const sessionScope = getSessionScope(sessionQuery.data)
 
   const [visibleCount, setVisibleCount] = useState(SAVED_PAGE_SIZE)
   const visibleIds = savedIds.slice(0, visibleCount)
@@ -52,7 +54,7 @@ export function SavedScreen() {
 
   const recentCallsQuery = useQuery({
     queryKey: user
-      ? [...queryKeys.callsList(user.id), 'saved-preview']
+      ? [...queryKeys.callsList(sessionScope), 'saved-preview']
       : ['guest', 'saved-calls-disabled'],
     queryFn: ({ signal }) => listCalls(undefined, signal),
     enabled: Boolean(user),

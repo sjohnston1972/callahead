@@ -14,6 +14,7 @@ import {
   buildSignInPath,
   createReportPreview,
   getCallSnapshot,
+  getSessionScope,
   publishReport,
   queryKeys,
   useSessionQuery,
@@ -23,6 +24,7 @@ import {
   formatLocalDateTime,
   generateClientId,
   isInPast,
+  isOlderThan90Days,
 } from '../../lib/format'
 import {
   AlertIcon,
@@ -59,10 +61,11 @@ export function ShareReportScreen() {
   const queryClient = useQueryClient()
 
   const sessionQuery = useSessionQuery()
+  const sessionScope = getSessionScope(sessionQuery.data)
   const snapshotQuery = useQuery({
-    queryKey: queryKeys.callSnapshot(callId),
+    queryKey: queryKeys.callSnapshot(sessionScope, callId),
     queryFn: ({ signal }) => getCallSnapshot(callId, signal),
-    enabled: Boolean(callId),
+    enabled: Boolean(callId) && !sessionQuery.isPending,
     refetchOnMount: 'always',
   })
 
@@ -169,7 +172,7 @@ export function ShareReportScreen() {
 
     try {
       const fresh = await getCallSnapshot(callId)
-      queryClient.setQueryData(queryKeys.callSnapshot(callId), fresh)
+      queryClient.setQueryData(queryKeys.callSnapshot(sessionScope, callId), fresh)
 
       if (fresh.sharing.status === 'published' || fresh.kind !== 'real') {
         setStaleNotice(null)
@@ -434,6 +437,8 @@ export function ShareReportScreen() {
 
   const eligibleFindings = snapshot.findings.filter((f) => f.eligibleForSharing)
   const ineligibleFindings = snapshot.findings.filter((f) => !f.eligibleForSharing)
+  const callObservedAt = snapshot.endedAt ?? snapshot.startedAt ?? snapshot.createdAt
+  const callIsOlderThan90Days = isOlderThan90Days(callObservedAt)
 
   function toggleFinding(findingId: string) {
     setValidationError(null)
@@ -544,7 +549,7 @@ export function ShareReportScreen() {
 
       {!preview ? (
         /* Step 1: Select individual eligible findings */
-        <form onSubmit={handleCreatePreview} noValidate className="mt-5 space-y-6">
+        <form onSubmit={handleCreatePreview} noValidate className="mt-6 flex flex-col gap-6">
           {eligibleFindings.length === 0 ? (
             <section className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-5">
               <p className="m-0 text-base text-ink">{t('share.noEligibleFindings')}</p>
@@ -553,13 +558,18 @@ export function ShareReportScreen() {
               </Button>
             </section>
           ) : (
-            <fieldset className="m-0 space-y-3 border-0 p-0">
-              <legend className="ca-band mb-3 w-full rounded-xl bg-section-band px-4 py-2.5 text-lg font-bold text-ink">
+            <fieldset className="flex flex-col gap-4 border-0 p-0">
+              <legend className="ca-band mb-2 w-full rounded-xl bg-section-band px-4 py-2.5 text-lg font-bold text-ink">
                 {t('share.eligibleHeading')}
               </legend>
-              <p className="m-0 text-sm text-ink-secondary">{t('share.eligibleHint')}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="m-0 text-sm text-ink-secondary">{t('share.eligibleHint')}</p>
+                {callIsOlderThan90Days ? (
+                  <StatusBadge label={t('warnings.outOfDate')} tone="unknown" icon="info" />
+                ) : null}
+              </div>
 
-              <div className="space-y-3">
+              <div className="flex flex-col gap-3">
                 {eligibleFindings.map((finding) => {
                   const checked = selectedIds.includes(finding.id)
                   const topicLabel =
@@ -595,6 +605,13 @@ export function ShareReportScreen() {
                                 icon="info"
                               />
                             ) : null}
+                            {callIsOlderThan90Days ? (
+                              <StatusBadge
+                                label={t('warnings.outOfDate')}
+                                tone="unknown"
+                                icon="info"
+                              />
+                            ) : null}
                           </span>
                           <span className="block text-base font-medium">{finding.text}</span>
                           {finding.caveats.length > 0 ? (
@@ -619,13 +636,16 @@ export function ShareReportScreen() {
           )}
 
           {ineligibleFindings.length > 0 ? (
-            <section aria-labelledby="ineligible-findings-heading" className="space-y-3">
+            <section
+              aria-labelledby="ineligible-findings-heading"
+              className="flex flex-col gap-3 pt-2"
+            >
               <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
                 <h2 id="ineligible-findings-heading" className="m-0">
                   {t('share.ineligibleHeading')}
                 </h2>
               </div>
-              <ul className="m-0 list-none space-y-2.5 p-0">
+              <ul className="m-0 flex list-none flex-col gap-3 p-0">
                 {ineligibleFindings.map((finding) => {
                   const topicLabel =
                     finding.questionId === 'custom'
@@ -660,7 +680,7 @@ export function ShareReportScreen() {
           ) : null}
 
           {eligibleFindings.length > 0 ? (
-            <div className="flex flex-col gap-3 sm:flex-row">
+            <div className="flex flex-col gap-3 pt-1 sm:flex-row">
               <Button
                 type="submit"
                 variant="primary"
@@ -685,7 +705,7 @@ export function ShareReportScreen() {
         </form>
       ) : (
         /* Step 2: Public preview & explicit publish confirmation */
-        <section aria-labelledby="share-preview-heading" className="mt-5 space-y-5">
+        <section aria-labelledby="share-preview-heading" className="mt-6 flex flex-col gap-5">
           <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
             <h2
               id="share-preview-heading"
@@ -707,14 +727,19 @@ export function ShareReportScreen() {
             <header className="space-y-1 border-b border-border-subtle pb-3">
               <p className="m-0 text-xl font-bold text-ink">{snapshot.branch.name}</p>
               <p className="m-0 text-sm text-ink-secondary">{snapshot.branch.address}</p>
-              <p className="m-0 pt-1 text-sm font-bold text-ink">
-                <span>{t('summary.sourceStaffReport')}</span>
-                <span aria-hidden="true"> · </span>
-                <span>{formatLocalDate(preview.report.observedAt, snapshot.branch.timeZone)}</span>
-              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <p className="m-0 text-sm font-bold text-ink">
+                  <span>{t('summary.sourceStaffReport')}</span>
+                  <span aria-hidden="true"> · </span>
+                  <span>{formatLocalDate(preview.report.observedAt, snapshot.branch.timeZone)}</span>
+                </p>
+                {isOlderThan90Days(preview.report.observedAt) ? (
+                  <StatusBadge label={t('warnings.outOfDate')} tone="unknown" icon="info" />
+                ) : null}
+              </div>
             </header>
 
-            <div className="space-y-3">
+            <div className="flex flex-col gap-3">
               {preview.report.findings.map((finding, index) => (
                 <div
                   key={`${finding.topic}-${index}`}
@@ -757,7 +782,7 @@ export function ShareReportScreen() {
             </aside>
           </article>
 
-          <p className="m-0 text-xs text-ink-secondary">
+          <p className="my-1 text-sm text-ink-secondary">
             {t('share.previewExpiresAt', {
               time: formatLocalDateTime(preview.expiresAt, snapshot.branch.timeZone),
             })}

@@ -13,12 +13,15 @@ export interface AskDraftState {
   confirmRecentCheck: boolean
   /** Tracks whether defaults from branch/session have been applied. */
   languagesInitialised: boolean
+  /** Frozen payload captured when advancing to step 2 (Review), so late preference loads cannot alter it. */
+  reviewedPayload: StartCallRequest | null
   /** Cached idempotency key bound to the exact canonical payload fingerprint. */
   idempotency: { fingerprint: string; key: string } | null
 }
 
 export type AskDraftAction =
   | { type: 'init_languages'; spokenLang: Language; readingLang: Language }
+  | { type: 'sync_preference_languages'; spokenLang?: Language; readingLang?: Language }
   | { type: 'toggle_topic'; topic: Topic }
   | { type: 'add_topics'; topics: readonly Topic[] }
   | { type: 'set_custom_question'; value: string }
@@ -26,7 +29,7 @@ export type AskDraftAction =
   | { type: 'set_reading_lang'; lang: Language }
   | { type: 'set_introduce'; choice: IntroduceChoice }
   | { type: 'set_confirm_recent_check'; confirmed: boolean }
-  | { type: 'go_to_review' }
+  | { type: 'go_to_review'; payload: StartCallRequest }
   | { type: 'back_to_form' }
   | { type: 'set_idempotency'; fingerprint: string; key: string }
 
@@ -40,6 +43,7 @@ export function createInitialAskState(initialTopics: readonly Topic[]): AskDraft
     introduceChoice: 'none',
     confirmRecentCheck: false,
     languagesInitialised: false,
+    reviewedPayload: null,
     idempotency: null,
   }
 }
@@ -53,6 +57,13 @@ export function askDraftReducer(state: AskDraftState, action: AskDraftAction): A
         spokenLang: action.spokenLang,
         readingLang: action.readingLang,
         languagesInitialised: true,
+      }
+    case 'sync_preference_languages':
+      if (state.step !== 'form') return state
+      return {
+        ...state,
+        spokenLang: action.spokenLang ?? state.spokenLang,
+        readingLang: action.readingLang ?? state.readingLang,
       }
     case 'toggle_topic': {
       const exists = state.selectedTopics.includes(action.topic)
@@ -81,9 +92,9 @@ export function askDraftReducer(state: AskDraftState, action: AskDraftAction): A
     case 'set_confirm_recent_check':
       return { ...state, confirmRecentCheck: action.confirmed }
     case 'go_to_review':
-      return { ...state, step: 'review' }
+      return { ...state, step: 'review', reviewedPayload: action.payload }
     case 'back_to_form':
-      return { ...state, step: 'form' }
+      return { ...state, step: 'form', reviewedPayload: null }
     case 'set_idempotency':
       return {
         ...state,

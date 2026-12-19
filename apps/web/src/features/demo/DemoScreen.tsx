@@ -1,9 +1,8 @@
-import {
-  PhoneNumberSchema,
-  type Language,
-  type SessionResponse,
-  type StartDemoCallRequest,
-  type Topic,
+import type {
+  Language,
+  SessionResponse,
+  StartDemoCallRequest,
+  Topic,
 } from '@callahead/contract'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
@@ -11,6 +10,7 @@ import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import {
   ApiError,
+  DEMO_BRANCH_ID,
   queryKeys,
   refreshSession,
   startDemoCall,
@@ -18,10 +18,16 @@ import {
   useSessionQuery,
 } from '../../api'
 import { isMocksEnabled } from '../../app/env'
+import {
+  buildE164PhoneNumber,
+  DEMO_COUNTRIES,
+  isValidDemoPhoneNumber,
+} from '../../lib/demoPhone'
 import { formatLanguageName, generateClientId } from '../../lib/format'
-import { DEMO_BRANCH_ID, MOCK_DEMO_ACCESS_CODE } from '../../mocks/fixtures/lisbon'
 import { Button, CheckboxRow, ErrorNotice, InfoIcon, LinkButton, PhoneIcon } from '../../ui'
 import { QuestionSelector } from '../ask/QuestionSelector'
+
+export { buildE164PhoneNumber }
 
 const DEMO_SUGGESTED_TOPICS: readonly Topic[] = [
   'peanuts',
@@ -31,28 +37,9 @@ const DEMO_SUGGESTED_TOPICS: readonly Topic[] = [
   'accessible_toilet',
 ]
 
-const COUNTRY_CODES = [
-  { dialCode: '+44', label: 'United Kingdom (+44)' },
-  { dialCode: '+1', label: 'United States / Canada (+1)' },
-  { dialCode: '+351', label: 'Portugal (+351)' },
-  { dialCode: '+34', label: 'Spain (+34)' },
-  { dialCode: '+33', label: 'France (+33)' },
-  { dialCode: '+49', label: 'Germany (+49)' },
-  { dialCode: '+353', label: 'Ireland (+353)' },
-  { dialCode: '+39', label: 'Italy (+39)' },
-  { dialCode: '+31', label: 'Netherlands (+31)' },
-  { dialCode: '+61', label: 'Australia (+61)' },
-  { dialCode: '+55', label: 'Brazil (+55)' },
-] as const
-
-export function buildE164PhoneNumber(countryDialCode: string, localInput: string): string {
-  const cleaned = localInput.trim().replace(/[\s().-]+/g, '')
-  if (!cleaned) return ''
-  if (cleaned.startsWith('+')) {
-    return cleaned
-  }
-  const withoutLeadingZero = cleaned.startsWith('0') ? cleaned.slice(1) : cleaned
-  return `${countryDialCode}${withoutLeadingZero}`
+function isExactDemoPreset(topics: readonly Topic[]): boolean {
+  if (topics.length !== DEMO_SUGGESTED_TOPICS.length) return false
+  return DEMO_SUGGESTED_TOPICS.every((topic) => topics.includes(topic))
 }
 
 export function DemoScreen() {
@@ -71,7 +58,8 @@ export function DemoScreen() {
   const [localPhone, setLocalPhone] = useState('')
   const [answerLang, setAnswerLang] = useState<'en-GB' | 'pt-PT'>('en-GB')
   const [readingLang, setReadingLang] = useState<Language>('en-GB')
-  const [selectedTopics, setSelectedTopics] = useState<Topic[]>([])
+  // Pre-tick the five Lisbon demo questions from the start so a judge can begin at once.
+  const [selectedTopics, setSelectedTopics] = useState<Topic[]>(() => [...DEMO_SUGGESTED_TOPICS])
   const [customQuestion, setCustomQuestion] = useState('')
   const [consent, setConsent] = useState(false)
   const [formValidationError, setFormValidationError] = useState<string | null>(null)
@@ -84,8 +72,19 @@ export function DemoScreen() {
   const isStartingRef = useRef(false)
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null)
   const previousIsDemoRef = useRef(false)
+  const previousDestinationRef = useRef('')
 
   const isDemoSignedIn = Boolean(session?.user?.isDemo)
+  const normalizedPhone = buildE164PhoneNumber(countryDialCode, localPhone)
+  const isPhoneValid = isValidDemoPhoneNumber(normalizedPhone)
+
+  // Reset consent immediately whenever the effective destination phone number changes (Finding 6).
+  useEffect(() => {
+    if (previousDestinationRef.current !== normalizedPhone) {
+      previousDestinationRef.current = normalizedPhone
+      setConsent(false)
+    }
+  }, [normalizedPhone])
 
   useEffect(() => {
     if (isDemoSignedIn && !previousIsDemoRef.current) {
@@ -116,8 +115,9 @@ export function DemoScreen() {
     },
     onSuccess: (freshSession) => {
       setAccessCode('')
+      // AccountTransitionMonitor clears all private queries, filters, drafts, and mutation records
+      // as soon as the new demo session scope is stored.
       queryClient.setQueryData(queryKeys.session(), freshSession)
-      queryClient.removeQueries({ queryKey: ['calls'] })
     },
     onError: (error) => {
       if (error instanceof Error && error.message === 'offline') {
@@ -163,6 +163,7 @@ export function DemoScreen() {
     onSuccess: (response) => {
       // Clear sensitive phone number from state before navigating away.
       setLocalPhone('')
+      setConsent(false)
       queryClient.setQueryData<SessionResponse>(queryKeys.session(), (current) => {
         if (!current) return current
         return { ...current, activeCallId: response.callId }
@@ -182,6 +183,15 @@ export function DemoScreen() {
         }
         if (error.code === 'quota_reached') {
           setCallError(t('demo.limitsReachedError'))
+          return
+        }
+        if (error.code === 'conflict') {
+          setCallError(t('ask.reasonActiveCall'))
+          void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
+          return
+        }
+        if (error.code === 'invalid_request') {
+          setCallError(t('demo.invalidPhoneError'))
           return
         }
         if (error.code === 'rate_limited') {
@@ -238,9 +248,7 @@ export function DemoScreen() {
     setFormValidationError(null)
     setCallError(null)
 
-    const e164 = buildE164PhoneNumber(countryDialCode, localPhone)
-    const parsedPhone = PhoneNumberSchema.safeParse(e164)
-    if (!parsedPhone.success) {
+    if (!isPhoneValid) {
       setFormValidationError(t('demo.invalidPhoneError'))
       setFormValidationFocusCount((c) => c + 1)
       return
@@ -261,7 +269,7 @@ export function DemoScreen() {
 
     const payload: StartDemoCallRequest = {
       branchId: DEMO_BRANCH_ID,
-      phoneNumber: parsedPhone.data,
+      phoneNumber: normalizedPhone,
       answerLang,
       readingLang,
       questionIds: [...selectedTopics],
@@ -287,9 +295,7 @@ export function DemoScreen() {
     'es-ES',
     'fr-FR',
   ]
-  const allDemoSuggestedSelected = DEMO_SUGGESTED_TOPICS.every((topic) =>
-    selectedTopics.includes(topic),
-  )
+  const showResetPresetBox = !isExactDemoPreset(selectedTopics)
 
   return (
     <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
@@ -301,28 +307,34 @@ export function DemoScreen() {
       {/* Plain-English explanation for a judge arriving cold */}
       <section
         aria-labelledby="demo-how-it-works-heading"
-        className="ca-card mt-5 space-y-3 rounded-2xl border border-border-subtle bg-surface p-5"
+        className="ca-card mt-6 flex flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-5"
       >
         <h2 id="demo-how-it-works-heading" className="m-0 text-lg font-bold text-ink">
           {t('demo.howItWorksHeading')}
         </h2>
         <p className="m-0 text-base text-ink">{t('demo.howItWorksBody')}</p>
-        <p className="m-0 text-sm font-bold text-ink">{t('demo.ideasHeading')}</p>
-        <ul className="m-0 list-disc space-y-1.5 pl-5 text-sm text-ink-secondary">
-          <li>{t('demo.idea1')}</li>
-          <li>{t('demo.idea2')}</li>
-          <li>{t('demo.idea3')}</li>
-        </ul>
-        <p className="m-0 text-xs text-ink-secondary">{t('demo.privacyAndLimitsNote')}</p>
+
+        <div className="mt-1 space-y-2">
+          <p className="m-0 text-sm font-bold text-ink">{t('demo.ideasHeading')}</p>
+          <ul className="m-0 list-disc space-y-2 pl-5 text-sm text-ink-secondary">
+            <li>{t('demo.idea1')}</li>
+            <li>{t('demo.idea2')}</li>
+            <li>{t('demo.idea3')}</li>
+          </ul>
+        </div>
+
+        <p className="m-0 border-t border-border-subtle pt-3 text-xs leading-relaxed text-ink-secondary">
+          {t('demo.privacyAndLimitsNote')}
+        </p>
       </section>
 
       {sessionQuery.isPending ? (
-        <p className="mt-5 text-base text-ink-secondary">{t('common.loading')}</p>
+        <p className="mt-6 text-base text-ink-secondary">{t('common.loading')}</p>
       ) : !isDemoSignedIn ? (
         /* Step 1: Demo access code */
         <section
           aria-labelledby="demo-code-heading"
-          className="ca-card mt-5 space-y-4 rounded-2xl border border-border-subtle bg-surface p-5"
+          className="ca-card mt-6 flex flex-col gap-4 rounded-2xl border border-border-subtle bg-surface p-5"
         >
           <h2 id="demo-code-heading" className="m-0 text-lg font-bold text-ink">
             {t('demo.step1Heading')}
@@ -332,17 +344,15 @@ export function DemoScreen() {
           {isMocksEnabled ? (
             <div className="flex items-start gap-2 rounded-xl border border-unknown-text/35 bg-unknown px-3.5 py-2.5 text-sm font-semibold text-unknown-text">
               <InfoIcon size={18} className="mt-0.5 shrink-0" />
-              <p className="m-0">
-                {t('demo.mockCodeHint', { code: MOCK_DEMO_ACCESS_CODE })}
-              </p>
+              <p className="m-0">{t('demo.mockCodeHint')}</p>
             </div>
           ) : null}
 
           {codeError ? <ErrorNotice title={t('demo.codeErrorTitle')} message={codeError} /> : null}
 
-          <form onSubmit={handleSubmitCode} noValidate className="space-y-4">
-            <div>
-              <label htmlFor="demo-access-code" className="mb-1.5 block text-sm font-bold text-ink">
+          <form onSubmit={handleSubmitCode} noValidate className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2">
+              <label htmlFor="demo-access-code" className="block text-sm font-bold text-ink">
                 {t('demo.codeLabel')}
               </label>
               <input
@@ -372,13 +382,9 @@ export function DemoScreen() {
         </section>
       ) : (
         /* Step 2: Demo call form */
-        <form onSubmit={handleStartDemoCall} noValidate className="mt-5 space-y-6">
-          <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
-            <h2
-              ref={formHeadingRef}
-              tabIndex={-1}
-              className="m-0"
-            >
+        <form onSubmit={handleStartDemoCall} noValidate className="mt-6 flex flex-col gap-6">
+          <div className="ca-band rounded-xl bg-section-band px-4 py-3">
+            <h2 ref={formHeadingRef} tabIndex={-1} className="m-0">
               {t('demo.step2Heading')}
             </h2>
             <p className="mt-1 mb-0 text-sm font-semibold text-ink-secondary">
@@ -387,36 +393,42 @@ export function DemoScreen() {
           </div>
 
           {session?.activeCallId ? (
-            <section className="ca-card space-y-3 rounded-2xl border-2 border-unknown-text/45 bg-unknown p-4 text-unknown-text">
+            <section className="ca-card flex flex-col gap-3 rounded-2xl border-2 border-unknown-text/45 bg-unknown p-4 text-unknown-text">
               <p className="m-0 text-sm font-bold">{t('ask.reasonActiveCall')}</p>
-              <LinkButton to={`/calls/${session.activeCallId}/live`} variant="primary">
-                {t('ask.openActiveCall')}
-              </LinkButton>
+              <div>
+                <LinkButton to={`/calls/${session.activeCallId}/live`} variant="primary">
+                  {t('ask.openActiveCall')}
+                </LinkButton>
+              </div>
             </section>
           ) : null}
 
           {callError ? <ErrorNotice title={t('demo.callErrorTitle')} message={callError} /> : null}
 
           {/* Phone number with country picker */}
-          <fieldset className="ca-card m-0 space-y-3 rounded-2xl border border-border-subtle bg-surface p-4">
+          <fieldset className="ca-card flex flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-4">
             <legend className="px-1 text-base font-bold text-ink">
               {t('demo.phoneHeading')}
             </legend>
-            <p className="mt-0 mb-1 text-sm text-ink-secondary">{t('demo.phoneHint')}</p>
+            <p className="m-0 text-sm text-ink-secondary">{t('demo.phoneHint')}</p>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="min-w-0">
-                <label htmlFor="demo-country-code" className="mb-1 block text-sm font-bold text-ink">
+                <label htmlFor="demo-country-code" className="mb-1.5 block text-sm font-bold text-ink">
                   {t('demo.countryLabel')}
                 </label>
                 <select
                   id="demo-country-code"
                   value={countryDialCode}
-                  onChange={(event) => setCountryDialCode(event.target.value)}
+                  onChange={(event) => {
+                    setCountryDialCode(event.target.value)
+                    setConsent(false)
+                    if (formValidationError) setFormValidationError(null)
+                  }}
                   className="min-h-12 w-full rounded-xl border border-border-control bg-canvas px-3 py-2 text-base font-semibold text-ink"
                 >
-                  {COUNTRY_CODES.map((country) => (
-                    <option key={country.dialCode} value={country.dialCode}>
+                  {DEMO_COUNTRIES.map((country) => (
+                    <option key={country.key} value={country.dialCode}>
                       {country.label}
                     </option>
                   ))}
@@ -424,7 +436,7 @@ export function DemoScreen() {
               </div>
 
               <div className="min-w-0">
-                <label htmlFor="demo-phone-number" className="mb-1 block text-sm font-bold text-ink">
+                <label htmlFor="demo-phone-number" className="mb-1.5 block text-sm font-bold text-ink">
                   {t('demo.phoneNumberLabel')}
                 </label>
                 <input
@@ -435,6 +447,7 @@ export function DemoScreen() {
                   value={localPhone}
                   onChange={(event) => {
                     setLocalPhone(event.target.value)
+                    setConsent(false)
                     if (formValidationError) setFormValidationError(null)
                   }}
                   placeholder={t('demo.phonePlaceholder')}
@@ -447,7 +460,7 @@ export function DemoScreen() {
           {/* Languages */}
           <section
             aria-labelledby="demo-languages-heading"
-            className="ca-card space-y-4 rounded-2xl border border-border-subtle bg-surface p-4"
+            className="ca-card flex flex-col gap-4 rounded-2xl border border-border-subtle bg-surface p-4"
           >
             <h2 id="demo-languages-heading" className="m-0 text-lg font-bold text-ink">
               {t('ask.languagesHeading')}
@@ -458,7 +471,7 @@ export function DemoScreen() {
                 <label htmlFor="demo-answer-lang" className="mb-1 block text-sm font-bold text-ink">
                   {t('demo.answerLangLabel')}
                 </label>
-                <p id="demo-answer-lang-hint" className="mt-0 mb-1.5 text-xs text-ink-secondary">
+                <p id="demo-answer-lang-hint" className="mt-0 mb-2 text-xs text-ink-secondary">
                   {t('demo.answerLangHint')}
                 </p>
                 <select
@@ -477,7 +490,7 @@ export function DemoScreen() {
                 <label htmlFor="demo-reading-lang" className="mb-1 block text-sm font-bold text-ink">
                   {t('ask.readingLangLabel')}
                 </label>
-                <p id="demo-reading-lang-hint" className="mt-0 mb-1.5 text-xs text-ink-secondary">
+                <p id="demo-reading-lang-hint" className="mt-0 mb-2 text-xs text-ink-secondary">
                   {t('ask.readingLangHint')}
                 </p>
                 <select
@@ -497,21 +510,21 @@ export function DemoScreen() {
             </div>
           </section>
 
-          {/* Quick preset for judges + full shared QuestionSelector */}
-          <div className="ca-card flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-surface p-4">
-            <p className="m-0 text-sm text-ink-secondary">{t('demo.suggestedHint')}</p>
-            {!allDemoSuggestedSelected ? (
+          {/* Reset box shown ONLY after the judge changes away from the five default Lisbon questions */}
+          {showResetPresetBox ? (
+            <div className="ca-card flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-subtle bg-surface p-4">
+              <p className="m-0 text-sm text-ink-secondary">{t('demo.suggestedHint')}</p>
               <Button
                 variant="secondary"
                 onClick={() => {
                   setFormValidationError(null)
-                  setSelectedTopics((prev) => Array.from(new Set([...prev, ...DEMO_SUGGESTED_TOPICS])))
+                  setSelectedTopics([...DEMO_SUGGESTED_TOPICS])
                 }}
               >
                 {t('demo.selectSuggestedButton')}
               </Button>
-            ) : null}
-          </div>
+            </div>
+          ) : null}
 
           <QuestionSelector
             idPrefix="demo"
@@ -530,8 +543,22 @@ export function DemoScreen() {
             }}
           />
 
-          {/* Required consent tick box */}
-          <div className="ca-card rounded-2xl border border-border-subtle bg-surface p-4">
+          {/* Mandatory SPEC section 13 retention disclosure + consent with normalised destination */}
+          <div className="ca-card flex flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-start gap-2.5 rounded-xl border border-unknown-text/35 bg-unknown px-3.5 py-3 text-sm font-semibold text-unknown-text">
+              <InfoIcon size={18} className="mt-0.5 shrink-0" />
+              <p className="m-0">{t('warnings.callRetention')}</p>
+            </div>
+
+            {normalizedPhone ? (
+              <p
+                data-testid="demo-normalised-phone"
+                className="m-0 text-sm font-semibold text-ink"
+              >
+                {t('demo.destinationPreview', { phone: normalizedPhone })}
+              </p>
+            ) : null}
+
             <CheckboxRow
               id="demo-consent"
               label={t('demo.consentLabel')}

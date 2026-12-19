@@ -34,6 +34,14 @@ describe('Judge demo screen (/demo)', () => {
       await screen.findByRole('heading', { level: 1, name: 'Try a live demo call' }),
     ).toBeInTheDocument()
 
+    // Copy checks: updated demo tip, no hardcoded 5/50 limits, daily per-number limit notice
+    expect(
+      screen.getByText(/say 'one moment' and stay quiet for a while/i),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/ask it to call back later/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/There is a daily limit for each phone number\./i)).toBeInTheDocument()
+    expect(screen.queryByText(/5 demo calls|50 per day/i)).not.toBeInTheDocument()
+
     // Wrong code shows plain-English message
     await user.type(screen.getByLabelText('Demo access code'), 'WRONG-CODE')
     await user.click(screen.getByRole('button', { name: 'Continue' }))
@@ -51,11 +59,37 @@ describe('Judge demo screen (/demo)', () => {
       }),
     ).toBeInTheDocument()
 
-    // Fill phone number, answer language, questions, and required consent
+    // Five Lisbon demo questions are pre-ticked on arrival; reset preset button is hidden until changed
+    expect(screen.getByLabelText(/^Peanuts/i)).toBeChecked()
+    expect(screen.getByLabelText(/^Shared equipment/i)).toBeChecked()
+    expect(screen.getByLabelText(/^Allergen menu/i)).toBeChecked()
+    expect(screen.getByLabelText(/^Step-free route to a table/i)).toBeChecked()
+    expect(screen.getByLabelText(/^Accessible toilet/i)).toBeChecked()
+    expect(
+      screen.queryByRole('button', { name: 'Select Lisbon demo questions' }),
+    ).not.toBeInTheDocument()
+
+    // Unchecking one reveals the reset button, and clicking it restores all five questions
+    await user.click(screen.getByLabelText(/^Peanuts/i))
+    expect(screen.getByLabelText(/^Peanuts/i)).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Select Lisbon demo questions' }))
+    expect(screen.getByLabelText(/^Peanuts/i)).toBeChecked()
+    expect(
+      screen.queryByRole('button', { name: 'Select Lisbon demo questions' }),
+    ).not.toBeInTheDocument()
+
+    // Fill phone number, answer language, and required consent
     await user.selectOptions(screen.getByLabelText('Country'), '+44')
     await user.type(screen.getByLabelText('Phone number'), '07700 900123')
+    expect(screen.getByTestId('demo-normalised-phone')).toHaveTextContent('+447700900123')
     await user.selectOptions(screen.getByLabelText('Language you will answer in'), 'pt-PT')
-    await user.click(screen.getByRole('button', { name: 'Select Lisbon demo questions' }))
+
+    // Mandatory call retention warning shown before consent
+    expect(
+      screen.getByText(
+        'We keep the text of your call for 30 days. The person who runs CallAhead can read it to fix faults.',
+      ),
+    ).toBeInTheDocument()
 
     // Submitting without consent fails validation
     await user.click(screen.getByRole('button', { name: 'Start demo call' }))
@@ -227,7 +261,9 @@ describe('Saved restaurants screen (/saved)', () => {
     const firstRender = renderAt('/saved', client)
 
     expect(await screen.findByText('Restaurant branch-casa-lima')).toBeInTheDocument()
-    expect(screen.getByText(/Saved restaurants are kept on this device only/i)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Saved restaurants are kept on this device only, and anyone who uses this browser can see them/i),
+    ).toBeInTheDocument()
     expect(screen.getByText('Showing 8 of 10')).toBeInTheDocument()
 
     // Must fetch ONLY the first 8 initially (never 9 or 10)

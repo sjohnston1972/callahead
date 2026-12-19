@@ -27,6 +27,7 @@ import {
 } from '@callahead/contract'
 import { http, HttpResponse } from 'msw'
 import { DEFAULT_PREFERENCES } from '../api/account'
+import { isValidDemoPhoneNumber } from '../lib/demoPhone'
 import { generateClientId, isWithin14Days } from '../lib/format'
 import {
   addMockFollowUp,
@@ -57,9 +58,21 @@ import { renderMockPhotoSvg } from './photos'
 
 const DEFAULT_PREVIEW_TTL_MS = 10 * 60 * 1000
 const MAGIC_LINK_TTL_MS = 15 * 60 * 1000
+const MAGIC_LINK_EMAIL_LIMIT = 3
 const DEMO_PER_NUMBER_DAILY_LIMIT = 5
 const DEMO_TOTAL_DAILY_LIMIT = 50
 const DEMO_CODE_MAX_ATTEMPTS = 5
+// Matches apps/worker/src/api/reports.ts contact-info screening regex.
+const PUBLIC_CONTACT_INFO_RE =
+  /@|https?:|www\.|:\/\/|[\p{L}\d-]+[.。]\p{L}{2,}|(?:\p{Nd}[\s().+\p{Pd}/]*){7}/iu
+
+function containsContactInfo(text: string): boolean {
+  return PUBLIC_CONTACT_INFO_RE.test(text.normalize('NFKC').replace(/\p{Cf}/gu, ''))
+}
+
+function preferencesKeyForOwner(owner: MockCallOwner): string {
+  return owner.isDemo ? `demo:${owner.sessionId}` : owner.userId
+}
 
 interface MockMagicLinkRecord {
   token: string
@@ -98,7 +111,7 @@ let expectedDemoCode = MOCK_DEMO_ACCESS_CODE
 let demoCodeFailedAttempts = 0
 let demoTotalCallsToday = 0
 const demoCallsPerNumber = new Map<string, number>()
-let magicLinkRequestCount = 0
+const magicLinkEmailCounts = new Map<string, number>()
 const magicLinks = new Map<string, MockMagicLinkRecord>()
 let latestMagicLinkToken: string | null = null
 const userPreferences = new Map<string, Preferences>()
@@ -178,7 +191,7 @@ export function resetMockState(): void {
   demoCodeFailedAttempts = 0
   demoTotalCallsToday = 0
   demoCallsPerNumber.clear()
-  magicLinkRequestCount = 0
+  magicLinkEmailCounts.clear()
   magicLinks.clear()
   latestMagicLinkToken = null
   userPreferences.clear()
@@ -446,24 +459,26 @@ export const handlers = [
       )
     }
 
-    magicLinkRequestCount += 1
-    if (magicLinkRequestCount > 10) {
+    const normalizedEmail = parsed.data.email.trim().toLowerCase()
+    const emailAttempts = (magicLinkEmailCounts.get(normalizedEmail) ?? 0) + 1
+    magicLinkEmailCounts.set(normalizedEmail, emailAttempts)
+    if (emailAttempts > MAGIC_LINK_EMAIL_LIMIT) {
       return HttpResponse.json(
         {
           error: {
             code: 'rate_limited',
             message: 'Too many sign-in emails requested. Please wait before trying again.',
-            retryAfterSeconds: 60,
+            retryAfterSeconds: 900,
           },
         },
-        { status: 429, headers: { 'Retry-After': '60' } },
+        { status: 429, headers: { 'Retry-After': '900' } },
       )
     }
 
     const token = generateClientId('ml')
     magicLinks.set(token, {
       token,
-      email: parsed.data.email.trim().toLowerCase(),
+      email: normalizedEmail,
       returnTo: parsed.data.returnTo,
       expiresAtMs: Date.now() + MAGIC_LINK_TTL_MS,
       used: false,
@@ -474,6 +489,7 @@ export const handlers = [
     return new HttpResponse(null, { status: 202 })
   }),
 
+  // GET renders the confirmation page without consuming the single-use token (matches worker auth.ts).
   http.get(`${API_BASE}/auth/verify`, ({ request }) => {
     const url = new URL(request.url)
     const mockLatest = url.searchParams.get('mockLatest') === '1'
@@ -481,14 +497,60 @@ export const handlers = [
     const record = token ? magicLinks.get(token) : undefined
 
     if (!record || record.used || Date.now() >= record.expiresAtMs) {
+      return new HttpResponse(
+        '<!doctype html><html><body><h1>Link expired</h1><p>This sign-in link has expired or has already been used.</p></body></html>',
+        {
+          status: 403,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        },
+      )
+    }
+
+    return new HttpResponse(
+      `<!doctype html><html><body><h1>Sign in to CallAhead</h1><form method="POST" action="${API_BASE}/auth/verify?token=${encodeURIComponent(record.token)}"><button type="submit">Continue to CallAhead</button></form></body></html>`,
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      },
+    )
+  }),
+
+  // POST consumes the single-use token, rotates the session, and redirects 303 to returnTo.
+  http.post(`${API_BASE}/auth/verify`, ({ request }) => {
+    const url = new URL(request.url)
+    const origin = request.headers.get('Origin')
+    if (origin !== null && origin !== url.origin) {
       return HttpResponse.json(
         {
           error: {
             code: 'not_allowed',
-            message: 'This sign-in link has expired or has already been used.',
+            message: 'Invalid request origin.',
           },
         },
-        { status: 400 },
+        { status: 403 },
+      )
+    }
+
+    const mockLatest = url.searchParams.get('mockLatest') === '1'
+    const token = mockLatest ? latestMagicLinkToken : url.searchParams.get('token')
+    const record = token ? magicLinks.get(token) : undefined
+
+    if (!record || record.used || Date.now() >= record.expiresAtMs) {
+      return new HttpResponse(
+        '<!doctype html><html><body><h1>Link expired</h1><p>This sign-in link has expired or has already been used.</p></body></html>',
+        {
+          status: 403,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        },
       )
     }
 
@@ -503,10 +565,13 @@ export const handlers = [
     browserSessionId = generateClientId('sess')
     rotateCsrfToken()
 
-    return HttpResponse.json(
-      { returnTo: record.returnTo },
-      { status: 200, headers: { 'Cache-Control': 'no-store' } },
-    )
+    return new HttpResponse(null, {
+      status: 303,
+      headers: {
+        Location: record.returnTo,
+        'Cache-Control': 'no-store',
+      },
+    })
   }),
 
   http.post(`${API_BASE}/auth/logout`, ({ request }) => {
@@ -540,10 +605,10 @@ export const handlers = [
           error: {
             code: 'rate_limited',
             message: 'Too many demo code attempts. Please try again later.',
-            retryAfterSeconds: 60,
+            retryAfterSeconds: 900,
           },
         },
-        { status: 429, headers: { 'Retry-After': '60' } },
+        { status: 429, headers: { 'Retry-After': '900' } },
       )
     }
 
@@ -574,7 +639,7 @@ export const handlers = [
     }
     browserSessionId = generateClientId('demo-sess')
     rotateCsrfToken()
-    return HttpResponse.json({ ok: true }, { status: 200 })
+    return new HttpResponse(null, { status: 204 })
   }),
 
   // ---------- Preferences ----------
@@ -582,8 +647,15 @@ export const handlers = [
   http.get(`${API_BASE}/preferences`, () => {
     const authError = requireSignedIn()
     if (authError) return authError
+    const owner = currentOwner()
+    if (!owner) {
+      return HttpResponse.json(
+        { error: { code: 'sign_in_required', message: 'Sign in to view preferences.' } },
+        { status: 401 },
+      )
+    }
 
-    const stored = userPreferences.get(sessionOverrides.userId) ?? DEFAULT_PREFERENCES
+    const stored = userPreferences.get(preferencesKeyForOwner(owner)) ?? DEFAULT_PREFERENCES
     return HttpResponse.json(PreferencesSchema.parse(stored), {
       headers: { 'Cache-Control': 'no-store' },
     })
@@ -595,6 +667,14 @@ export const handlers = [
 
     const authError = requireSignedIn()
     if (authError) return authError
+
+    const owner = currentOwner()
+    if (!owner) {
+      return HttpResponse.json(
+        { error: { code: 'sign_in_required', message: 'Sign in to save preferences.' } },
+        { status: 401 },
+      )
+    }
 
     const rawBody: unknown = await request.json().catch(() => null)
     const parsed = PreferencesSchema.safeParse(rawBody)
@@ -610,7 +690,7 @@ export const handlers = [
       )
     }
 
-    userPreferences.set(sessionOverrides.userId, parsed.data)
+    userPreferences.set(preferencesKeyForOwner(owner), parsed.data)
     return HttpResponse.json(parsed.data, {
       headers: { 'Cache-Control': 'no-store' },
     })
@@ -889,6 +969,19 @@ export const handlers = [
       )
     }
 
+    // Match worker admission.ts: demo sessions cannot place ordinary restaurant calls.
+    if (owner.isDemo) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'not_allowed',
+            message: 'Demo sessions can only place demo calls.',
+          },
+        },
+        { status: 403 },
+      )
+    }
+
     const keyOrError = requireIdempotencyKey(request)
     if (keyOrError instanceof Response) return keyOrError
 
@@ -914,10 +1007,22 @@ export const handlers = [
       )
     }
 
-    // Check idempotency BEFORE quota/recent-check so retries of an already-created call return 201!
+    // Check idempotency BEFORE active-call/quota/recent-check so retries of an already-created call return 201!
     const existingResponse = getExistingStartCallResponse(keyOrError, owner.userId)
     if (existingResponse) {
       return HttpResponse.json(existingResponse, { status: 201 })
+    }
+
+    if (getActiveMockCallId(owner)) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'conflict',
+            message: 'A call is already in progress.',
+          },
+        },
+        { status: 409 },
+      )
     }
 
     if (sessionOverrides.callsDisabled) {
@@ -1017,12 +1122,48 @@ export const handlers = [
       )
     }
 
+    if (parsed.data.branchId !== DEMO_BRANCH_ID) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Demo calls must target the demo branch.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    if (!isValidDemoPhoneNumber(parsed.data.phoneNumber)) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Enter a valid phone number in a supported country.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
     const existing = getExistingStartCallResponse(
       `${owner.sessionId}:${keyOrError}`,
       owner.userId,
     )
     if (existing) {
       return HttpResponse.json(existing, { status: 201 })
+    }
+
+    if (getActiveMockCallId(owner)) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'conflict',
+            message: 'A demo call is already in progress.',
+          },
+        },
+        { status: 409 },
+      )
     }
 
     if (sessionOverrides.callsDisabled) {
@@ -1294,9 +1435,33 @@ export const handlers = [
       )
     }
 
+    // Match worker reports.ts: reject duplicate finding IDs, non-staff/custom/ineligible findings,
+    // and any finding whose text or caveats contain contact details (emails, URLs, phone numbers).
     const uniqueIds = Array.from(new Set(parsed.data.findingIds))
+    if (uniqueIds.length !== parsed.data.findingIds.length) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Duplicate finding IDs are not allowed.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
     const selectedFindings = uniqueIds.map((fid) => snapshot.findings.find((f) => f.id === fid))
-    if (selectedFindings.some((f) => !f || !f.eligibleForSharing)) {
+    if (
+      selectedFindings.some(
+        (f) =>
+          !f ||
+          !f.eligibleForSharing ||
+          f.questionId === 'custom' ||
+          f.topic === 'custom' ||
+          f.source !== 'staff' ||
+          (f.status !== 'answered' && f.status !== 'unsure'),
+      )
+    ) {
       return HttpResponse.json(
         {
           error: {
@@ -1308,18 +1473,44 @@ export const handlers = [
       )
     }
 
-    const publicFindings = selectedFindings.map((f) => {
-      if (!f || f.questionId === 'custom' || (f.status !== 'answered' && f.status !== 'unsure')) {
-        throw new Error('Ineligible finding passed filter')
+    const publicFindings = []
+    for (const f of selectedFindings) {
+      if (
+        !f ||
+        f.topic === 'custom' ||
+        (f.status !== 'answered' && f.status !== 'unsure')
+      ) {
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'invalid_request',
+              message: 'Only eligible staff answers to standard questions can be shared.',
+            },
+          },
+          { status: 400 },
+        )
       }
-      return PublicFindingSchema.parse({
-        topic: f.questionId,
-        status: f.status,
-        value: f.value,
-        text: f.text,
-        caveats: [...f.caveats],
-      })
-    })
+      if (containsContactInfo([f.text, ...f.caveats].join(' '))) {
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'invalid_request',
+              message: 'Selected answers cannot include personal contact details or web addresses.',
+            },
+          },
+          { status: 400 },
+        )
+      }
+      publicFindings.push(
+        PublicFindingSchema.parse({
+          topic: f.topic,
+          status: f.status,
+          value: f.value,
+          text: f.text,
+          caveats: [...f.caveats],
+        }),
+      )
+    }
 
     const previewId = generateClientId('prev')
     const expiresAtMs = Date.now() + previewTtlMs

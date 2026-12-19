@@ -8,7 +8,14 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
-import { ApiError, buildSignInPath, getCallSnapshot, queryKeys, useSessionQuery } from '../../api'
+import {
+  ApiError,
+  buildSignInPath,
+  getCallSnapshot,
+  getSessionScope,
+  queryKeys,
+  useSessionQuery,
+} from '../../api'
 import { useCallSessionMemory } from '../../app/CallSessionMemoryContext'
 import {
   formatLanguageName,
@@ -55,17 +62,18 @@ export function CallSummaryScreen() {
   const { t } = useTranslation()
   const { setAskPreselect } = useCallSessionMemory()
 
-  // Keep session warm so navigation/banner stay consistent.
-  useSessionQuery()
+  // Keep session warm so navigation/banner and session-scoped query keys stay consistent.
+  const sessionQuery = useSessionQuery()
+  const sessionScope = getSessionScope(sessionQuery.data)
 
   const snapshotQuery = useQuery({
-    queryKey: queryKeys.callSnapshot(callId),
+    queryKey: queryKeys.callSnapshot(sessionScope, callId),
     queryFn: ({ signal }) => getCallSnapshot(callId, signal),
-    enabled: Boolean(callId),
+    enabled: Boolean(callId) && !sessionQuery.isPending,
     refetchOnMount: 'always',
   })
 
-  if (snapshotQuery.isPending) {
+  if (sessionQuery.isPending || snapshotQuery.isPending) {
     return (
       <div className="mx-auto max-w-[680px] px-5 pt-5">
         <h1 tabIndex={-1} data-route-loading="true" className="m-0">

@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { getPreferences, queryKeys, useSessionQuery } from '../api'
+import { getPreferences, getSessionScope, queryKeys, useSessionQuery } from '../api'
 
 export const DISPLAY_PREFERENCES_STORAGE_KEY = 'callahead.displayPreferences.v1'
 
@@ -90,6 +90,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const sessionQuery = useSessionQuery()
   const userId = sessionQuery.data?.user?.id ?? null
+  const sessionScope = getSessionScope(sessionQuery.data)
+  const isSignedIn = Boolean(userId)
 
   const [displayPrefs, setDisplayPrefsState] = useState<DisplayPreferences>(() =>
     readDisplayPreferences(),
@@ -100,15 +102,15 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   }, [displayPrefs])
 
   const preferencesQuery = useQuery({
-    queryKey: userId ? queryKeys.preferences(userId) : ['guest', 'preferences-disabled'],
+    queryKey: isSignedIn ? queryKeys.preferences(sessionScope) : ['guest', 'preferences-disabled'],
     queryFn: ({ signal }) => getPreferences(signal),
-    enabled: Boolean(userId),
+    enabled: isSignedIn,
     staleTime: 60_000,
   })
 
   // When a signed-in user's saved preferences load from the server, apply their display
   // settings globally and sync the local display cache to avoid any flash on future loads.
-  const serverPrefs = userId ? (preferencesQuery.data ?? null) : null
+  const serverPrefs = isSignedIn ? (preferencesQuery.data ?? null) : null
   useEffect(() => {
     if (!serverPrefs) return
     const next: DisplayPreferences = {
@@ -145,8 +147,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
 
   const setServerPreferencesCache = useCallback(
     (prefs: Preferences) => {
-      if (userId) {
-        queryClient.setQueryData(queryKeys.preferences(userId), prefs)
+      if (isSignedIn) {
+        queryClient.setQueryData(queryKeys.preferences(sessionScope), prefs)
       }
       const nextDisplay: DisplayPreferences = {
         textSize: prefs.textSize,
@@ -156,7 +158,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       applyDisplayPreferencesToDocument(nextDisplay)
       writeDisplayPreferences(nextDisplay)
     },
-    [queryClient, userId],
+    [isSignedIn, queryClient, sessionScope],
   )
 
   const refetchPreferences = useCallback(async () => {

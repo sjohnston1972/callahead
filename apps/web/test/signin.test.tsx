@@ -94,15 +94,33 @@ describe('Sign-in, returnTo validation, and header account state', () => {
     await user.click(screen.getByRole('button', { name: 'I have signed in' }))
     expect(await screen.findByText(/You are not signed in yet/i)).toBeInTheDocument()
 
-    // Simulate server completing the single-use magic link
+    // Simulate server two-step magic link: GET renders HTML without consuming, POST consumes and redirects 303
     const token = getLatestMockMagicLinkToken()
     expect(token).not.toBeNull()
-    const verifyRes = await fetch(`${API_BASE}/auth/verify?token=${encodeURIComponent(token ?? '')}`)
-    expect(verifyRes.status).toBe(200)
+    const getVerifyRes = await fetch(
+      `${API_BASE}/auth/verify?token=${encodeURIComponent(token ?? '')}`,
+    )
+    expect(getVerifyRes.status).toBe(200)
+    expect(getVerifyRes.headers.get('content-type')).toContain('text/html')
 
-    // Reusing the same token must fail (single-use)
-    const reuseRes = await fetch(`${API_BASE}/auth/verify?token=${encodeURIComponent(token ?? '')}`)
-    expect(reuseRes.status).toBe(400)
+    // GET alone must NOT sign the user in (mail scanners prefetch GET)
+    await user.click(screen.getByRole('button', { name: 'I have signed in' }))
+    expect(await screen.findByText(/You are not signed in yet/i)).toBeInTheDocument()
+
+    // POST consumes the single-use token and returns 303 redirect to returnTo
+    const postVerifyRes = await fetch(
+      `${API_BASE}/auth/verify?token=${encodeURIComponent(token ?? '')}`,
+      { method: 'POST', redirect: 'manual' },
+    )
+    expect(postVerifyRes.status).toBe(303)
+    expect(postVerifyRes.headers.get('location')).toBe('/restaurants/branch-casa-lima/ask')
+
+    // Reusing the same token must fail (single-use -> 403)
+    const reuseRes = await fetch(
+      `${API_BASE}/auth/verify?token=${encodeURIComponent(token ?? '')}`,
+      { method: 'POST', redirect: 'manual' },
+    )
+    expect(reuseRes.status).toBe(403)
 
     // Now clicking "I have signed in" reads GET /session and returns to Ask WITHOUT starting a call
     await user.click(screen.getByRole('button', { name: 'I have signed in' }))
@@ -149,7 +167,10 @@ describe('Sign-in, returnTo validation, and header account state', () => {
     await screen.findByRole('heading', { level: 2, name: 'Check your email' })
 
     const token = getLatestMockMagicLinkToken()
-    await fetch(`${API_BASE}/auth/verify?token=${encodeURIComponent(token ?? '')}`)
+    await fetch(`${API_BASE}/auth/verify?token=${encodeURIComponent(token ?? '')}`, {
+      method: 'POST',
+      redirect: 'manual',
+    })
     await user.click(screen.getByRole('button', { name: 'I have signed in' }))
 
     expect(

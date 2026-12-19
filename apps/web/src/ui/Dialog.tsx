@@ -6,6 +6,8 @@ export interface DialogProps {
   open: boolean
   title: string
   onClose: () => void
+  /** When false (for example while a destructive request is pending), Escape, backdrop click, and Close are disabled. */
+  dismissible?: boolean
   children: ReactNode
   footer?: ReactNode
 }
@@ -17,17 +19,29 @@ const FOCUSABLE_SELECTOR =
  * Accessible modal dialog that traps keyboard focus while open, closes on Escape,
  * and returns focus to the triggering element when closed.
  */
-export function Dialog({ open, title, onClose, children, footer }: DialogProps) {
+export function Dialog({
+  open,
+  title,
+  onClose,
+  dismissible = true,
+  children,
+  footer,
+}: DialogProps) {
   const { t } = useTranslation()
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const triggerRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
+  const dismissibleRef = useRef(dismissible)
 
   useEffect(() => {
     onCloseRef.current = onClose
   }, [onClose])
+
+  useEffect(() => {
+    dismissibleRef.current = dismissible
+  }, [dismissible])
 
   // Run focus capture and restoration only when the dialog opens or closes.
   useEffect(() => {
@@ -45,7 +59,9 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault()
-        onCloseRef.current()
+        if (dismissibleRef.current) {
+          onCloseRef.current()
+        }
         return
       }
 
@@ -82,7 +98,7 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-ink/50 p-0 sm:items-center sm:p-5"
       onClick={(event) => {
-        if (event.target === event.currentTarget) {
+        if (event.target === event.currentTarget && dismissible) {
           onClose()
         }
       }}
@@ -101,9 +117,12 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
           <button
             ref={closeButtonRef}
             type="button"
-            onClick={onClose}
+            disabled={!dismissible}
+            onClick={() => {
+              if (dismissible) onClose()
+            }}
             aria-label={t('common.close')}
-            className="inline-flex min-h-12 min-w-12 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border-control bg-surface text-ink hover:bg-surface-subtle"
+            className="inline-flex min-h-12 min-w-12 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border-control bg-surface text-ink hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-50"
           >
             <CloseIcon size={20} />
           </button>

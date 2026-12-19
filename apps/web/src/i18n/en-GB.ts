@@ -241,6 +241,9 @@ export const enGB = {
     reasonNoPhone: 'This restaurant does not have a phone number listed.',
     reasonDoNotCall: 'This restaurant has asked not to receive calls from CallAhead.',
     reasonUnsupportedCountry: 'Calls to restaurants in this country are not supported yet.',
+    reasonDemoAccount:
+      'You are signed in with a demo session, which can only place demo calls to your own phone. Sign out or open the Demo page to try a demo call.',
+    goToDemoLink: 'Open Demo page',
     reasonActiveCall:
       'A call is already in progress. Open it or wait for it to finish before starting another.',
     openActiveCall: 'Open live call',
@@ -594,6 +597,9 @@ export const enGB = {
     cancelConfirmButton: 'Cancel call',
     cancellingButton: 'Cancelling...',
     cancelSuccess: 'Scheduled call to {{branch}} cancelled.',
+    cancelPending: 'Cancellation requested for {{branch}}. Refreshing call status.',
+    cancelAlreadyComplete: 'The call to {{branch}} had already completed.',
+    cancelAlreadyEnded: 'The call to {{branch}} had already ended ({{state}}).',
     cancelError: 'Could not cancel this scheduled call right now. Please try again.',
   },
   demo: {
@@ -608,12 +614,12 @@ export const enGB = {
     idea2:
       'Say the entrance is step-free, or say there is no wheelchair-accessible toilet on site.',
     idea3:
-      'Interrupt the assistant mid-sentence, ask if it is a robot, or say you are busy and ask it to call back later.',
+      "Interrupt the assistant mid-sentence, ask if it is a robot, or say 'one moment' and stay quiet for a while.",
     privacyAndLimitsNote:
-      'Your phone number is used only for this call and is never saved in your browser or shared. Demo answers are never published. Limits: 5 demo calls per number per day, 50 per day in total.',
+      'Your phone number is used only to place this call and enforce daily limits. It is never saved in your browser or shared. Demo answers are never published. There is a daily limit for each phone number.',
     step1Heading: 'Step 1: Enter the demo access code',
     step1Hint: 'Use the access code provided in the hackathon submission.',
-    mockCodeHint: 'Preview mode demo access code: {{code}}',
+    mockCodeHint: 'Preview mode demo access code: CALLAHEAD-DEMO',
     codeLabel: 'Demo access code',
     codePlaceholder: 'Enter access code',
     codeRequiredError: 'Enter the demo access code to continue.',
@@ -632,8 +638,9 @@ export const enGB = {
     invalidPhoneError: 'Enter a valid phone number with its country code.',
     answerLangLabel: 'Language you will answer in',
     answerLangHint: 'Choose whether you will play staff in English or Portuguese.',
-    suggestedHint: 'Want a quick start? Pick the five Lisbon demo questions in one tap.',
+    suggestedHint: 'Changed your questions? Restore the five Lisbon demo questions in one tap.',
     selectSuggestedButton: 'Select Lisbon demo questions',
+    destinationPreview: 'Number that will be called: {{phone}}',
     consentLabel: 'I agree to receive one automated call to this number',
     consentRequiredError:
       'Tick the consent box to confirm you agree to receive one automated call to this number.',
@@ -641,8 +648,7 @@ export const enGB = {
     startingCallButton: 'Starting demo call...',
     callErrorTitle: 'Could not start demo call',
     callsDisabledError: 'Demo calls are currently switched off.',
-    limitsReachedError:
-      'The demo call limit has been reached (5 calls per number per day, or 50 demo calls in total today).',
+    limitsReachedError: 'The daily demo call limit has been reached. Try again tomorrow.',
     rateLimitedSeconds: 'Too many attempts right now. Please try again in {{seconds}} seconds.',
     rateLimitedGeneric: 'Too many attempts right now. Please wait a moment and try again.',
     sessionExpiredError: 'Your demo session has expired. Enter the access code again.',
@@ -702,7 +708,7 @@ export const enGB = {
     heading: 'Saved restaurants',
     deviceOnlyHeading: 'Saved on this device only',
     deviceOnlyNotice:
-      'Saved restaurants are kept on this device only. Removing a restaurant here does not change or delete any call summaries or published reports.',
+      'Saved restaurants are kept on this device only, and anyone who uses this browser can see them. Removing a restaurant here does not change or delete any call summaries or published reports.',
     listHeading: 'Saved on this device',
     showingCount: 'Showing {{shown}} of {{total}}',
     emptyTitle: 'No saved restaurants yet',

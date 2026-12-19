@@ -16,6 +16,7 @@ import {
   defaultCallStreamAdapter,
   endCall,
   getCallSnapshot,
+  getSessionScope,
   queryKeys,
   sendFollowUp,
   useSessionQuery,
@@ -120,7 +121,26 @@ export function LiveCallScreen({
   streamAdapter = defaultCallStreamAdapter,
 }: LiveCallScreenProps) {
   const { id: callId = '' } = useParams()
-  return <LiveCallScreenContent key={callId} callId={callId} streamAdapter={streamAdapter} />
+  const { t } = useTranslation()
+  const sessionQuery = useSessionQuery()
+  if (sessionQuery.isPending) {
+    return (
+      <div className="mx-auto max-w-[680px] px-5 pt-5">
+        <h1 tabIndex={-1} data-route-loading="true" className="m-0">
+          {t('live.heading')}
+        </h1>
+        <p className="mt-4 text-base text-ink-secondary">{t('live.loading')}</p>
+      </div>
+    )
+  }
+  const sessionScope = getSessionScope(sessionQuery.data)
+  return (
+    <LiveCallScreenContent
+      key={`${sessionScope}:${callId}`}
+      callId={callId}
+      streamAdapter={streamAdapter}
+    />
+  )
 }
 
 interface LiveCallScreenContentProps {
@@ -135,6 +155,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
   // Keep session query warm so CSRF token and activeCallId are available for recovery End call.
   const sessionQuery = useSessionQuery()
   const session = sessionQuery.data
+  const sessionScope = getSessionScope(session)
 
   const [call, dispatch] = useReducer(liveCallReducer, null)
   const [streamStatus, setStreamStatus] = useState<'idle' | 'connected' | 'reconnecting'>('idle')
@@ -186,7 +207,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
   streamStatusRef.current = streamStatus
 
   const snapshotQuery = useQuery({
-    queryKey: queryKeys.callSnapshot(callId),
+    queryKey: queryKeys.callSnapshot(sessionScope, callId),
     queryFn: ({ signal }) => getCallSnapshot(callId, signal),
     enabled: Boolean(callId),
     refetchOnMount: 'always',
@@ -231,14 +252,14 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
         return
       }
       dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
-      queryClient.setQueryData(queryKeys.callSnapshot(callId), fresh)
+      queryClient.setQueryData(queryKeys.callSnapshot(sessionScope, callId), fresh)
       setTerminalRefreshStatus('loaded')
       void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
     } catch {
       if (controller.signal.aborted) return
       setTerminalRefreshStatus('error')
     }
-  }, [callId, queryClient])
+  }, [callId, queryClient, sessionScope])
 
   useEffect(() => {
     return () => {
@@ -313,7 +334,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
           if (fresh.id === callId) {
             dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
             if (isTerminalState(fresh.state)) {
-              queryClient.setQueryData(queryKeys.callSnapshot(callId), fresh)
+              queryClient.setQueryData(queryKeys.callSnapshot(sessionScope, callId), fresh)
               setTerminalRefreshStatus('loaded')
             }
           }
@@ -335,7 +356,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
       }
       inFlightController?.abort()
     }
-  }, [callLoaded, callId, isTerminal, queryClient, streamStatus])
+  }, [callLoaded, callId, isTerminal, queryClient, sessionScope, streamStatus])
 
   // When the call transitions to a terminal state over SSE, load the authoritative terminal snapshot.
   useEffect(() => {

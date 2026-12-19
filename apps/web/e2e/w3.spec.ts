@@ -132,6 +132,7 @@ async function signOutViaHeader(page: Page) {
   if (await signOutBtn.isVisible()) {
     await signOutBtn.click()
     await expect(account.getByText('Not signed in')).toBeVisible()
+    await expect(page).toHaveURL(/\/$/)
   }
 }
 
@@ -311,21 +312,56 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
     expect(publishRequests).toBe(1)
 
     // 3. Sign out and sign in as a SECOND user (via SPA navigation so mock server state stays intact),
-    // then check the public Casa Lima branch page
+    // then inspect BOTH the public branch API response and DOM as the second user (Finding 19)
     await signOutViaHeader(page)
     await page.getByTestId('header-account').getByRole('link', { name: 'Sign in' }).click()
     await signInWithMockMagicLink(page, 'second-diner@example.com')
 
+    const branchResponsePromise = page.waitForResponse(
+      (res) => res.url().endsWith('/api/v1/restaurants/branch-casa-lima') && res.status() === 200,
+    )
     await page.getByRole('link', { name: /Casa Lima/i }).click()
+    const branchResponse = await branchResponsePromise
+    const branchJson = (await branchResponse.json()) as {
+      reports: Array<{ findings: Array<{ topic: string; text: string; caveats: string[] }> }>
+    }
+    expect(branchJson.reports).toHaveLength(1)
+    expect(branchJson.reports[0]?.findings.map((f) => f.topic)).toEqual([
+      'step_free_route',
+      'accessible_toilet',
+    ])
+    const serializedReports = JSON.stringify(branchJson.reports).toLowerCase()
+    for (const privateTerm of [
+      'peanuts',
+      'cross_contact',
+      'allergen_menu',
+      'tree_nuts',
+      'separate fryer',
+      'boa tarde',
+      'diner@example.com',
+    ]) {
+      expect(serializedReports, `public report API leaked "${privateTerm}"`).not.toContain(
+        privateTerm,
+      )
+    }
+
     await expect(page.getByRole('heading', { level: 1, name: /Casa Lima/i })).toBeVisible()
     const staffSection = page.getByRole('region', { name: 'Staff reports' })
     await expect(staffSection.getByText(/Step-free route from the street/i)).toBeVisible()
     await expect(staffSection.getByText(/Narrow cobblestone pavement/i)).toBeVisible()
     await expect(staffSection.getByText(/No wheelchair-accessible toilet on site/i)).toBeVisible()
-    // Zero unticked or private data appears in the public staff report
-    await expect(staffSection.getByText(/Peanuts/i)).toHaveCount(0)
-    await expect(staffSection.getByText(/separate fryer/i)).toHaveCount(0)
-    await expect(staffSection.getByText(/diner@example\.com/i)).toHaveCount(0)
+    // Zero unticked or private data appears in the public staff report UI
+    const staffText = (await staffSection.innerText()).toLowerCase()
+    for (const forbidden of [
+      'peanuts',
+      'shared equipment',
+      'allergen menu',
+      'separate fryer',
+      'diner@example.com',
+      'boa tarde',
+    ]) {
+      expect(staffText, `public staff report UI leaked "${forbidden}"`).not.toContain(forbidden)
+    }
 
     // 4. Sign back in as the original owner, withdraw from Calls, and confirm removal on Casa Lima
     await signOutViaHeader(page)
@@ -521,7 +557,7 @@ test.describe('Out-of-page route tests: Acceptance 2 (dropped stream + duplicate
         status: 'spoken',
       })
       await route.fulfill({
-        status: 201,
+        status: 202,
         contentType: 'application/json',
         body: JSON.stringify({ messageId: 'msg-acc2-1', status: 'spoken' }),
       })
@@ -536,6 +572,18 @@ test.describe('Out-of-page route tests: Acceptance 2 (dropped stream + duplicate
       })
     })
 
+    async function tabUntilFocused(
+      locator: ReturnType<Page['locator']>,
+      maxTabs = 40,
+    ) {
+      for (let i = 0; i < maxTabs; i += 1) {
+        const focused = await locator.evaluate((el) => el === document.activeElement)
+        if (focused) return
+        await page.keyboard.press('Tab')
+      }
+      await expect(locator).toBeFocused()
+    }
+
     await page.goto('/calls/call-acc2-1/live')
 
     const captions = page.getByTestId('captions-scroll-region')
@@ -543,27 +591,28 @@ test.describe('Out-of-page route tests: Acceptance 2 (dropped stream + duplicate
     // Duplicate seq 3 must produce exactly ONE caption bubble for u-acc2-2
     await expect(page.locator('[data-utterance-id="u-acc2-2"]')).toHaveCount(1)
 
-    // Keyboard-only follow-up entry and submit
+    // Keyboard-only follow-up entry and submit via real Tab traversal (no .focus() / .click(), Finding 19)
     const input = page.getByLabel('Ask a follow-up question')
-    await input.focus()
+    await tabUntilFocused(input)
     await page.keyboard.type('Do you use a separate fryer?')
-    await page.keyboard.press('Tab')
-    await expect(page.getByRole('button', { name: 'Send' })).toBeFocused()
+    await tabUntilFocused(page.getByRole('button', { name: 'Send' }), 10)
     await page.keyboard.press('Enter')
     await expect(page.getByText('Spoken to staff')).toBeVisible()
     expect(followUpPosts).toBe(1)
 
-    // Reload page -> captions and follow-up are restored and End call is reachable by keyboard
+    // Reload page -> captions and follow-up are restored and End call + dialog confirm are reachable via Tab + Enter only
     await page.reload()
     await expect(captions.getByText('Casa Lima, good afternoon.')).toBeVisible()
     await expect(captions.getByText('Separate fryer for chips.')).toBeVisible()
     const endBtn = page.getByRole('button', { name: 'End call' })
     await expect(endBtn).toBeVisible()
-    await endBtn.focus()
+    await tabUntilFocused(endBtn)
     await page.keyboard.press('Enter')
     const dialog = page.getByRole('dialog', { name: 'End this call?' })
-    await dialog.getByRole('button', { name: 'End call now' }).click()
-    expect(endPosts).toBe(1)
+    await expect(dialog).toBeVisible()
+    await tabUntilFocused(dialog.getByRole('button', { name: 'End call now' }), 10)
+    await page.keyboard.press('Enter')
+    await expect.poll(() => endPosts).toBe(1)
   })
 
   test('Acceptance 4 (expired preview): stale_preview explains why, creates a fresh preview, and requires explicit re-confirmation before publishing', async ({
@@ -743,11 +792,20 @@ test.describe('W3 sign-in roundtrip, cold demo, sign-out privacy, high contrast 
       if (frame === page.mainFrame()) visitedUrls.push(frame.url())
     })
 
+    const demoRequestBodies: Array<Record<string, unknown>> = []
+    page.on('request', (req) => {
+      if (req.url().endsWith('/api/v1/demo/calls') && req.method() === 'POST') {
+        demoRequestBodies.push(req.postDataJSON() as Record<string, unknown>)
+      }
+    })
+
     // Cold visit on phone directly to /demo as guest
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/demo')
     await expect(page.getByRole('heading', { level: 1, name: 'Try a live demo call' })).toBeVisible()
     await expect(page.getByText(/Your phone will ring/i)).toBeVisible()
+    await expect(page.getByText(/There is a daily limit for each phone number\./i)).toBeVisible()
+    await expect(page.getByText(/say 'one moment' and stay quiet for a while/i)).toBeVisible()
     await expectNoHorizontalScroll(page)
     await expectNoAxeViolations(page)
     await maybeCaptureScreenshot(page, 'demo-step1-390.png')
@@ -758,6 +816,9 @@ test.describe('W3 sign-in roundtrip, cold demo, sign-out privacy, high contrast 
     await expect(
       page.getByRole('heading', { level: 2, name: /Choose your number and questions/i }),
     ).toBeVisible()
+    // Five Lisbon demo questions are pre-ticked; reset box is hidden initially
+    await expect(page.getByLabel(/^Peanuts/i)).toBeChecked()
+    await expect(page.getByRole('button', { name: 'Select Lisbon demo questions' })).toHaveCount(0)
     await expectNoHorizontalScroll(page)
     await expectNoAxeViolations(page)
     await maybeCaptureScreenshot(page, 'demo-step2-390.png')
@@ -769,17 +830,46 @@ test.describe('W3 sign-in roundtrip, cold demo, sign-out privacy, high contrast 
     await expectNoAxeViolations(page)
     await maybeCaptureScreenshot(page, 'demo-step2-1440.png')
 
-    // Fill phone number, answer language, questions, and required consent
+    // Invalid phone number is rejected before calling (Finding 19)
     await page.getByLabel('Country').selectOption('+44')
+    await page.getByLabel('Phone number').fill('123')
+    await page.getByLabel('I agree to receive one automated call to this number').click()
+    await page.getByRole('button', { name: 'Start demo call' }).click()
+    await expect(page.getByText(/Enter a valid phone number/i)).toBeVisible()
+    expect(demoRequestBodies).toHaveLength(0)
+
+    // Editing phone number resets consent; fill valid UK phone, re-tick consent, and start demo call
     await page.getByLabel('Phone number').fill('07700 900456')
+    await expect(
+      page.getByLabel('I agree to receive one automated call to this number'),
+    ).not.toBeChecked()
+    await expect(page.getByTestId('demo-normalised-phone')).toHaveText(
+      'Number that will be called: +447700900456',
+    )
     await page.getByLabel('Language you will answer in').selectOption('pt-PT')
-    await page.getByRole('button', { name: 'Select Lisbon demo questions' }).click()
     await page.getByLabel('I agree to receive one automated call to this number').click()
     await page.getByRole('button', { name: 'Start demo call' }).click()
 
     // Lands on standard Live call screen with Demo label
     await expect(page.getByText('Demo call to your phone')).toBeVisible()
     await expect(page.getByRole('heading', { level: 1, name: /Live call/i })).toBeVisible()
+
+    // Assert exact outbound POST /api/v1/demo/calls payload (Findings 2 & 19)
+    expect(demoRequestBodies).toHaveLength(1)
+    expect(demoRequestBodies[0]).toEqual({
+      branchId: 'casa-lima-demo',
+      phoneNumber: '+447700900456',
+      answerLang: 'pt-PT',
+      readingLang: 'en-GB',
+      questionIds: [
+        'peanuts',
+        'cross_contact',
+        'allergen_menu',
+        'step_free_route',
+        'accessible_toilet',
+      ],
+      consent: true,
+    })
 
     // Phone number must NEVER appear in URL, localStorage, sessionStorage, history.state, or console
     await expectNoPrivateDataInBrowserSurfaces(page, consoleMessages, visitedUrls, [
@@ -845,10 +935,38 @@ test.describe('W3 sign-in roundtrip, cold demo, sign-out privacy, high contrast 
     await expect(page.locator('html')).toHaveAttribute('data-contrast', 'high')
     await expect(page.locator('html')).toHaveAttribute('data-text-size', 'large')
 
-    // Reload and confirm inline head script sets attributes immediately (no flash)
-    await page.reload()
-    await expect(page.locator('html')).toHaveAttribute('data-contrast', 'high')
-    await expect(page.locator('html')).toHaveAttribute('data-text-size', 'large')
+    // Reload with app bundle delayed so we prove the inline head script applies styles BEFORE app JS executes (Finding 19)
+    let releaseAppBundle: () => void = () => {}
+    let bundleIntercepted = false
+    const bundleGate = new Promise<void>((resolve) => {
+      releaseAppBundle = resolve
+    })
+    const interceptAppScript = async (route: Parameters<Parameters<Page['route']>[1]>[0]) => {
+      bundleIntercepted = true
+      await bundleGate
+      await route.continue()
+    }
+    await page.route('**/src/main.tsx*', interceptAppScript)
+    await page.route('**/assets/index-*.js*', interceptAppScript)
+
+    const reloadPromise = page.reload({ waitUntil: 'domcontentloaded' })
+    await expect.poll(() => bundleIntercepted).toBe(true)
+
+    // Before app JS runs, #root is still empty yet <html> ALREADY has high-contrast + large attributes!
+    const prePaintState = await page.evaluate(() => ({
+      contrast: document.documentElement.dataset.contrast,
+      textSize: document.documentElement.dataset.textSize,
+      rootHtml: document.getElementById('root')?.innerHTML ?? '',
+    }))
+    expect(prePaintState.contrast).toBe('high')
+    expect(prePaintState.textSize).toBe('large')
+    expect(prePaintState.rootHtml).toBe('')
+
+    releaseAppBundle()
+    await reloadPromise
+    await page.unroute('**/src/main.tsx*', interceptAppScript)
+    await page.unroute('**/assets/index-*.js*', interceptAppScript)
+    await expect(page.getByRole('heading', { level: 1, name: 'Preferences' })).toBeVisible()
 
     // Verify 7:1 enhanced contrast (WCAG AAA) via axe-core
     const results = await new AxeBuilder({ page })

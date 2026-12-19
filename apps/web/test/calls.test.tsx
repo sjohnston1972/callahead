@@ -93,13 +93,13 @@ describe('Calls list screen (/calls)', () => {
     expect(screen.getByText('Withdrawn')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument()
 
-    // Cancel scheduled call opens confirmation dialog and cancels it
+    // Cancel scheduled call opens confirmation dialog and reports pending cancellation accurately (state: 'ending')
     await user.click(within(activeSection).getByRole('button', { name: 'Cancel' }))
     const dialog = screen.getByRole('dialog', { name: 'Cancel scheduled call?' })
     await user.click(within(dialog).getByRole('button', { name: 'Cancel call' }))
 
     expect(
-      await screen.findByText(/Scheduled call to Taberna Oliveira cancelled/i),
+      await screen.findByText(/Cancellation requested for Taberna Oliveira/i),
     ).toBeInTheDocument()
   })
 

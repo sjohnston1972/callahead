@@ -58,11 +58,11 @@ export function ExploreScreen() {
   const [locationDialogOpen, setLocationDialogOpen] = useState(false)
   const [topicsDialogOpen, setTopicsDialogOpen] = useState(false)
 
-  // Offer saved preference needs as a starting point on Explore; any edits stay temporary.
+  // Offer saved preference needs as a starting point on Explore, and clear previously
+  // seeded topics if saved preferences are cleared (Finding 9). Any manual edits stay temporary.
   const savedNeedsKey = savedNeeds.join(',')
   useEffect(() => {
     if (state.topicsCustomised) return
-    if (savedNeeds.length === 0) return
     const currentKey = state.topics.join(',')
     if (currentKey !== savedNeedsKey) {
       seedTopicsFromPreferences(savedNeeds)

@@ -8,7 +8,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
-import { queryKeys, type CallStreamAdapter, type CallStreamHandlers } from '../src/api'
+import type { CallStreamAdapter, CallStreamHandlers } from '../src/api'
 import { App, createAppQueryClient } from '../src/app/App'
 import {
   createLiveCallStateFromSnapshot,
@@ -1468,7 +1468,7 @@ describe('Live call screen (/calls/:id/live)', () => {
     // Snapshot refreshes and confirms failed (consuming pendingMessageEvents buffer)
     returnFailedSnapshot = true
     await act(async () => {
-      await client.invalidateQueries({ queryKey: queryKeys.callSnapshot('call-fu-race-screen') })
+      await client.invalidateQueries({ queryKey: ['calls'] })
     })
     expect(
       await screen.findByText(/Not asked\. This question was not asked on the call\./i),

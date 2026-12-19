@@ -94,12 +94,8 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
   )
 
   const resetPrivateExploreState = useCallback(() => {
-    setState((prev) => ({
-      ...prev,
-      query: '',
-      topics: [],
-      topicsCustomised: false,
-    }))
+    scrollYRef.current = 0
+    setState(INITIAL_STATE)
   }, [])
 
   return (

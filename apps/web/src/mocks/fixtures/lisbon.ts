@@ -1,10 +1,11 @@
 import type { BranchDetail, CallSnapshot, SessionResponse, WebsiteStatus } from '@callahead/contract'
+import { DEMO_BRANCH_ID } from '../../api/calls'
 
+export { DEMO_BRANCH_ID }
 export const DEFAULT_MOCK_USER_ID = 'user-mock-lisbon'
 export const DEFAULT_MOCK_USER_EMAIL = 'diner@example.com'
 export const OTHER_MOCK_USER_ID = 'user-mock-other'
 export const DEMO_MOCK_USER_ID = 'user-mock-demo'
-export const DEMO_BRANCH_ID = 'branch-casa-lima-demo'
 export const MOCK_DEMO_ACCESS_CODE = 'CALLAHEAD-DEMO'
 export const SEEDED_SHAREABLE_CALL_ID = 'call-casa-lima-shareable'
 export const SEEDED_WITHDRAWN_CALL_ID = 'call-tejo-withdrawn'

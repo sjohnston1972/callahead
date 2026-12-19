@@ -26,6 +26,9 @@ import {
 } from '@callahead/contract'
 import { apiRequest, apiRequestVoid } from './client'
 
+/** Real backend branch ID for the judge demo venue (matches apps/worker/src/api/branch.ts). */
+export const DEMO_BRANCH_ID = 'casa-lima-demo'
+
 export async function startCall(
   request: StartCallRequest,
   idempotencyKey: string,

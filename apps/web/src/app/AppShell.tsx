@@ -182,9 +182,17 @@ export function AppShell() {
         {signOutMutation.isError ? (
           <div
             role="alert"
-            className="border-t border-destructive/30 bg-canvas px-4 py-2 text-center text-sm font-semibold text-destructive"
+            className="flex flex-wrap items-center justify-center gap-3 border-t border-destructive/30 bg-canvas px-4 py-2 text-sm font-semibold text-destructive"
           >
-            {t('auth.signOutError')}
+            <span>{t('auth.signOutError')}</span>
+            <button
+              type="button"
+              disabled={signOutMutation.isPending}
+              onClick={() => signOutMutation.mutate()}
+              className="inline-flex min-h-12 cursor-pointer items-center justify-center rounded-full border border-destructive bg-surface px-4 py-1.5 text-sm font-bold text-destructive hover:bg-surface-subtle"
+            >
+              {t('common.retry')}
+            </button>
           </div>
         ) : null}
       </header>

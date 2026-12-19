@@ -1,11 +1,12 @@
 import { isTerminalState, type CallListItem } from '@callahead/contract'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ApiError,
   buildSignInPath,
   endCall,
+  getSessionScope,
   listCalls,
   queryKeys,
   useSessionQuery,
@@ -25,16 +26,25 @@ export function CallsListScreen() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const sessionQuery = useSessionQuery()
+  const sessionScope = getSessionScope(sessionQuery.data)
   const user = sessionQuery.data?.user ?? null
 
   const [withdrawTarget, setWithdrawTarget] = useState<CallListItem | null>(null)
   const [cancelTarget, setCancelTarget] = useState<CallListItem | null>(null)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
+  const [statusFocusCount, setStatusFocusCount] = useState(0)
   const [actionError, setActionError] = useState<string | null>(null)
   const cancelKeyRef = useRef<{ callId: string; key: string } | null>(null)
+  const statusRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (statusMessage && statusFocusCount > 0) {
+      statusRef.current?.focus()
+    }
+  }, [statusMessage, statusFocusCount])
 
   const callsQuery = useInfiniteQuery({
-    queryKey: user ? queryKeys.callsList(user.id) : ['guest', 'calls-disabled'],
+    queryKey: user ? queryKeys.callsList(sessionScope) : ['guest', 'calls-disabled'],
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => listCalls(pageParam, signal),
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
@@ -59,6 +69,7 @@ export function CallsListScreen() {
       const branchName = withdrawTarget?.branch.name ?? ''
       setWithdrawTarget(null)
       setStatusMessage(t('calls.withdrawSuccess', { branch: branchName }))
+      setStatusFocusCount((c) => c + 1)
       void queryClient.invalidateQueries({ queryKey: ['calls'] })
       void queryClient.invalidateQueries({ queryKey: ['restaurants'] })
     },
@@ -92,11 +103,25 @@ export function CallsListScreen() {
       setActionError(null)
       setStatusMessage(null)
     },
-    onSuccess: () => {
+    onSuccess: (response) => {
       const branchName = cancelTarget?.branch.name ?? ''
       setCancelTarget(null)
       cancelKeyRef.current = null
-      setStatusMessage(t('calls.cancelSuccess', { branch: branchName }))
+      if (response.state === 'cancelled') {
+        setStatusMessage(t('calls.cancelSuccess', { branch: branchName }))
+      } else if (response.state === 'ending') {
+        setStatusMessage(t('calls.cancelPending', { branch: branchName }))
+      } else if (response.state === 'complete') {
+        setStatusMessage(t('calls.cancelAlreadyComplete', { branch: branchName }))
+      } else {
+        setStatusMessage(
+          t('calls.cancelAlreadyEnded', {
+            branch: branchName,
+            state: t(`callState.${response.state}`),
+          }),
+        )
+      }
+      setStatusFocusCount((c) => c + 1)
       void queryClient.invalidateQueries({ queryKey: ['calls'] })
       void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
     },
@@ -290,6 +315,8 @@ export function CallsListScreen() {
 
       {statusMessage ? (
         <div
+          ref={statusRef}
+          tabIndex={-1}
           role="status"
           aria-live="polite"
           className="ca-card mt-4 rounded-2xl border border-action/40 bg-surface p-3.5 text-sm font-semibold text-ink"
@@ -384,10 +411,19 @@ export function CallsListScreen() {
       <Dialog
         open={withdrawTarget !== null}
         title={t('calls.withdrawDialogTitle')}
-        onClose={() => setWithdrawTarget(null)}
+        dismissible={!withdrawMutation.isPending}
+        onClose={() => {
+          if (!withdrawMutation.isPending) {
+            setWithdrawTarget(null)
+          }
+        }}
         footer={
           <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-end">
-            <Button variant="secondary" onClick={() => setWithdrawTarget(null)}>
+            <Button
+              variant="secondary"
+              disabled={withdrawMutation.isPending}
+              onClick={() => setWithdrawTarget(null)}
+            >
               {t('common.cancel')}
             </Button>
             <Button
@@ -416,10 +452,19 @@ export function CallsListScreen() {
       <Dialog
         open={cancelTarget !== null}
         title={t('calls.cancelDialogTitle')}
-        onClose={() => setCancelTarget(null)}
+        dismissible={!cancelMutation.isPending}
+        onClose={() => {
+          if (!cancelMutation.isPending) {
+            setCancelTarget(null)
+          }
+        }}
         footer={
           <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-end">
-            <Button variant="secondary" onClick={() => setCancelTarget(null)}>
+            <Button
+              variant="secondary"
+              disabled={cancelMutation.isPending}
+              onClick={() => setCancelTarget(null)}
+            >
               {t('calls.cancelDialogKeep')}
             </Button>
             <Button

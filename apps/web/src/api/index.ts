@@ -10,6 +10,7 @@ export {
 } from './account'
 export {
   createReportPreview,
+  DEMO_BRANCH_ID,
   endCall,
   getCallSnapshot,
   listCalls,
@@ -28,7 +29,7 @@ export {
   setCsrfToken,
   subscribeSessionUpdates,
 } from './client'
-export { queryKeys } from './queryKeys'
+export { getSessionScope, queryKeys } from './queryKeys'
 export { getRestaurant, photoUrl, searchRestaurants, startWebsiteCheck } from './restaurants'
 export { getSession, useSessionQuery } from './session'
 export {
