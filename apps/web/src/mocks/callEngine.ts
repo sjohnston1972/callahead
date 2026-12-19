@@ -703,7 +703,7 @@ export function requestEndMockCall(
     return { status: 202, body: cached }
   }
 
-  if (isTerminalState(call.state)) {
+  if (isTerminalState(call.state) || call.state === 'ending') {
     const res = { state: call.state }
     call.endIdempotency.set(idempotencyKey, res)
     return { status: 202, body: res }
@@ -715,8 +715,8 @@ export function requestEndMockCall(
   emitEvent(call, { type: 'state', state: 'ending', statusDetail: 'Ending call' })
 
   const isFast = getEffectiveMockCallSpeed() === 'fast'
-  const finalTimer = setTimeout(() => {
-    call.pendingFollowUpTimers.delete(finalTimer)
+  const endingTimer = setTimeout(() => {
+    call.pendingFollowUpTimers.delete(endingTimer)
     if (isTerminalState(call.state)) return
 
     if (wasNeverAnswered) {
@@ -728,41 +728,64 @@ export function requestEndMockCall(
       return
     }
 
-    // Mark any selected standard topics without a finding as not_asked.
-    const coveredTopics = new Set(call.findings.map((f) => f.topic))
-    for (const topic of call.questionIds) {
-      if (!coveredTopics.has(topic)) {
-        emitEvent(call, {
-          type: 'finding',
-          finding: {
-            id: `finding-unasked-${topic}`,
-            questionId: topic,
-            topic,
-            status: 'not_asked',
-            value: 'unknown',
-            text: 'This question was not reached before the call was ended.',
-            caveats: [],
-            source: 'staff',
-            observedAt: nowIsoUtc(),
-            eligibleForSharing: false,
-          },
-        })
+    // Real server always checks provisional answers during summarising after hang-up.
+    emitEvent(call, { type: 'state', state: 'summarising' })
+
+    const summariseTimer = setTimeout(() => {
+      call.pendingFollowUpTimers.delete(summariseTimer)
+      if (isTerminalState(call.state)) return
+
+      // Replace any emitted provisional findings with their verified summarising versions.
+      for (const verified of call.script.summarisingFindings ?? []) {
+        if (call.findings.some((f) => f.id === verified.id)) {
+          emitEvent(call, {
+            type: 'finding',
+            finding: {
+              ...verified,
+              observedAt: nowIsoUtc(),
+            },
+          })
+        }
       }
-    }
 
-    call.summaryText =
-      call.findings.some((f) => f.status === 'answered' || f.status === 'unsure')
-        ? 'You ended the call early. Partial answers gathered before ending have been saved below.'
-        : 'You ended the call before any questions were answered.'
+      // Mark any selected standard topics without a finding as not_asked.
+      const coveredTopics = new Set(call.findings.map((f) => f.topic))
+      for (const topic of call.questionIds) {
+        if (!coveredTopics.has(topic)) {
+          emitEvent(call, {
+            type: 'finding',
+            finding: {
+              id: `finding-unasked-${topic}`,
+              questionId: topic,
+              topic,
+              status: 'not_asked',
+              value: 'unknown',
+              text: 'This question was not reached before the call was ended.',
+              caveats: [],
+              source: 'staff',
+              observedAt: nowIsoUtc(),
+              eligibleForSharing: false,
+            },
+          })
+        }
+      }
 
-    emitEvent(call, {
-      type: 'state',
-      state: 'complete',
-      statusDetail: 'Ended by user',
-    })
-  }, isFast ? 100 : 1200)
+      call.summaryText =
+        call.findings.some((f) => f.status === 'answered' || f.status === 'unsure')
+          ? 'You ended the call early. Checked answers gathered before ending have been saved below.'
+          : 'You ended the call before any questions were answered.'
 
-  call.pendingFollowUpTimers.add(finalTimer)
+      emitEvent(call, {
+        type: 'state',
+        state: 'complete',
+        statusDetail: 'Ended by user',
+      })
+    }, isFast ? 80 : 1000)
+
+    call.pendingFollowUpTimers.add(summariseTimer)
+  }, isFast ? 80 : 1000)
+
+  call.pendingFollowUpTimers.add(endingTimer)
 
   const res = { state: 'ending' as CallState }
   call.endIdempotency.set(idempotencyKey, res)

@@ -177,6 +177,35 @@ function mergeFollowUpsFromSnapshot(
   return { followUps: result, pendingMessageEvents: nextPending }
 }
 
+export function resolveFollowUpResponseStatus(
+  existing: LiveFollowUpItem | undefined,
+  buffered: PendingMessageEvent | undefined,
+  httpStatus: FollowUpStatus,
+): FollowUpStatus {
+  if (buffered) {
+    return buffered.status
+  }
+  // A late HTTP 'accepted' must NEVER replace a server-confirmed 'failed' or 'spoken' status
+  // (whether it arrived via SSE event or via snapshot reconciliation).
+  if (
+    httpStatus === 'accepted' &&
+    existing &&
+    (existing.status === 'failed' || existing.status === 'spoken')
+  ) {
+    return existing.status
+  }
+  if (
+    existing &&
+    existing.lastEventSeq !== undefined &&
+    (existing.status === 'accepted' ||
+      existing.status === 'spoken' ||
+      existing.status === 'failed')
+  ) {
+    return existing.status
+  }
+  return httpStatus
+}
+
 export function createLiveCallStateFromSnapshot(snapshot: CallSnapshot): LiveCallState {
   return {
     callId: snapshot.id,
@@ -378,7 +407,9 @@ export function liveCallReducer(
     }
 
     case 'follow_up_response': {
-      const idx = state.followUps.findIndex((f) => f.clientMessageId === action.clientMessageId)
+      const idx = state.followUps.findIndex(
+        (f) => f.clientMessageId === action.clientMessageId || f.messageId === action.messageId,
+      )
       const existing = idx >= 0 ? state.followUps[idx] : undefined
       const buffered = state.pendingMessageEvents[action.messageId]
       const nextPending = buffered
@@ -389,22 +420,8 @@ export function liveCallReducer(
         return { ...state, pendingMessageEvents: nextPending }
       }
 
-      let resolvedStatus: FollowUpStatus = action.status
-      let lastEventSeq = existing.lastEventSeq
-
-      if (buffered) {
-        // Reconcile against any SSE event that arrived before the HTTP reply.
-        resolvedStatus = buffered.status
-        lastEventSeq = buffered.seq
-      } else if (
-        existing.messageId === action.messageId &&
-        existing.lastEventSeq !== undefined &&
-        (existing.status === 'accepted' ||
-          existing.status === 'spoken' ||
-          existing.status === 'failed')
-      ) {
-        resolvedStatus = existing.status
-      }
+      const resolvedStatus = resolveFollowUpResponseStatus(existing, buffered, action.status)
+      const lastEventSeq = buffered ? buffered.seq : existing.lastEventSeq
 
       const copy = [...state.followUps]
       copy[idx] = {

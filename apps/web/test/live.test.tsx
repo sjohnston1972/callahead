@@ -4,11 +4,11 @@ import {
   type CallSnapshot,
   type CallState,
 } from '@callahead/contract'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
-import type { CallStreamAdapter, CallStreamHandlers } from '../src/api'
+import { queryKeys, type CallStreamAdapter, type CallStreamHandlers } from '../src/api'
 import { App, createAppQueryClient } from '../src/app/App'
 import {
   createLiveCallStateFromSnapshot,
@@ -52,12 +52,17 @@ function createManualStreamAdapter() {
   let subscribedCallId: string | null = null
   let subscribedAfterSeq: number | null = null
   let closeCount = 0
+  /** Like the real server: events sent before the page subscribes are replayed when it does. */
+  let missed: CallEvent[] = []
 
   const adapter: CallStreamAdapter = {
     subscribe: (callId, afterSeq, handlers) => {
       subscribedCallId = callId
       subscribedAfterSeq = afterSeq
       activeHandlers = handlers
+      const replay = missed.filter((event) => event.seq > afterSeq)
+      missed = []
+      if (replay.length) queueMicrotask(() => act(() => replay.forEach((event) => handlers.onEvent(event))))
       return {
         close: () => {
           closeCount += 1
@@ -81,7 +86,10 @@ function createManualStreamAdapter() {
       return closeCount
     },
     emitOpen: () => activeHandlers?.onOpen?.(),
-    emitEvent: (event: CallEvent) => activeHandlers?.onEvent(event),
+    emitEvent: (event: CallEvent) => {
+      if (subscribedCallId === null) missed.push(event)
+      else activeHandlers?.onEvent(event)
+    },
     emitError: () => activeHandlers?.onError(new Error('stream dropped')),
   }
 }
@@ -231,7 +239,9 @@ describe('Live call screen (/calls/:id/live)', () => {
 
     renderLiveWithAdapter('call-captions-1', stream.adapter)
     expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
-    expect(stream.subscribedCallId).toBe('call-captions-1')
+    await waitFor(() => {
+      expect(stream.subscribedCallId).toBe('call-captions-1')
+    })
     expect(stream.subscribedAfterSeq).toBe(2)
 
     const captionLog = screen.getByTestId('live-caption-announcements')
@@ -580,7 +590,8 @@ describe('Live call screen (/calls/:id/live)', () => {
     const demoStream = createManualStreamAdapter()
     const demoView = renderLiveWithAdapter('call-demo-queued', demoStream.adapter)
     expect(await screen.findByText('Demo call to your phone')).toBeInTheDocument()
-    expect(screen.getByText(/Scheduled for 19 Dec 2026, 16:00/i)).toBeInTheDocument()
+    // Once on screen, and perhaps once more in the hidden text for screen readers.
+    expect(screen.getAllByText(/Scheduled for 19 Dec 2026, 16:00/i).length).toBeGreaterThan(0)
     demoView.unmount()
 
     // Real call has NO call kind label
@@ -1308,5 +1319,172 @@ describe('Live call screen (/calls/:id/live)', () => {
     // Accessible log MUST NOT retain the unsaid words and MUST contain the corrected text
     expect(captionLog).not.toHaveTextContent('unsaid words')
     expect(captionLog).toHaveTextContent('Short spoken sentence.')
+  })
+
+  it('Issue #3 (review finding 6): late HTTP accepted never overwrites server failed/spoken from snapshot or consumed buffer and preserves draft text on failed', async () => {
+    // 1. Reducer unit check: early failed event buffered -> snapshot confirms failed and consumes buffer -> late HTTP accepted arrives
+    const initial = createLiveCallStateFromSnapshot(makeBaseSnapshot({ lastSeq: 2 }))
+    const afterSending = liveCallReducer(initial, {
+      type: 'follow_up_sending',
+      clientMessageId: 'cm-race-1',
+      text: 'Do you fry peanuts?',
+    })
+    const afterEarlyFailedEvent = liveCallReducer(afterSending, {
+      type: 'apply_event',
+      event: {
+        callId: 'call-unit-1',
+        seq: 5,
+        at: '2026-12-19T14:00:20Z',
+        type: 'message',
+        messageId: 'msg-race-1',
+        status: 'failed',
+      },
+    })
+    const afterSnapshotConsumedBuffer = liveCallReducer(afterEarlyFailedEvent, {
+      type: 'hydrate_snapshot',
+      snapshot: makeBaseSnapshot({
+        lastSeq: 5,
+        followUps: [
+          {
+            clientMessageId: 'cm-race-1',
+            messageId: 'msg-race-1',
+            text: 'Do you fry peanuts?',
+            status: 'failed',
+          },
+        ],
+      }),
+    })
+    expect(afterSnapshotConsumedBuffer?.pendingMessageEvents['msg-race-1']).toBeUndefined()
+    expect(afterSnapshotConsumedBuffer?.followUps[0]?.status).toBe('failed')
+
+    const afterLateHttpAccepted = liveCallReducer(afterSnapshotConsumedBuffer, {
+      type: 'follow_up_response',
+      clientMessageId: 'cm-race-1',
+      messageId: 'msg-race-1',
+      status: 'accepted',
+    })
+    expect(afterLateHttpAccepted?.followUps[0]?.status).toBe('failed')
+
+    // 2. Reducer unit check: snapshot confirms 'spoken' directly (no SSE event) -> late HTTP accepted arrives
+    const afterSendingSpoken = liveCallReducer(initial, {
+      type: 'follow_up_sending',
+      clientMessageId: 'cm-race-2',
+      text: 'Is oil shared?',
+    })
+    const afterSnapshotSpoken = liveCallReducer(afterSendingSpoken, {
+      type: 'hydrate_snapshot',
+      snapshot: makeBaseSnapshot({
+        lastSeq: 6,
+        followUps: [
+          {
+            clientMessageId: 'cm-race-2',
+            messageId: 'msg-race-2',
+            text: 'Is oil shared?',
+            status: 'spoken',
+          },
+        ],
+      }),
+    })
+    const afterLateAcceptedOverSpoken = liveCallReducer(afterSnapshotSpoken, {
+      type: 'follow_up_response',
+      clientMessageId: 'cm-race-2',
+      messageId: 'msg-race-2',
+      status: 'accepted',
+    })
+    expect(afterLateAcceptedOverSpoken?.followUps[0]?.status).toBe('spoken')
+
+    // 3. Full screen integration test: early failed event + snapshot consuming buffer + late HTTP accepted MUST keep 'failed' AND keep draft text!
+    const user = userEvent.setup()
+    seedMockCall(makeBaseSnapshot({ id: 'call-fu-race-screen', state: 'connected', lastSeq: 2 }))
+    const stream = createManualStreamAdapter()
+
+    let resolveDelayedHttp: ((res: Response) => void) | null = null
+    let sentClientMessageId = ''
+    let returnFailedSnapshot = false
+
+    server.use(
+      http.get(`${API_BASE}/calls/call-fu-race-screen`, () => {
+        if (!returnFailedSnapshot) {
+          return HttpResponse.json(
+            makeBaseSnapshot({ id: 'call-fu-race-screen', state: 'connected', lastSeq: 2 }),
+          )
+        }
+        return HttpResponse.json(
+          makeBaseSnapshot({
+            id: 'call-fu-race-screen',
+            state: 'connected',
+            lastSeq: 6,
+            followUps: [
+              {
+                clientMessageId: sentClientMessageId,
+                messageId: 'msg-screen-fail-1',
+                text: 'Keep my draft text please?',
+                status: 'failed',
+              },
+            ],
+          }),
+        )
+      }),
+      http.post(`${API_BASE}/calls/call-fu-race-screen/follow-ups`, async ({ request }) => {
+        const body = (await request.json()) as { clientMessageId: string; text: string }
+        sentClientMessageId = body.clientMessageId
+        return new Promise<Response>((resolve) => {
+          resolveDelayedHttp = resolve
+        })
+      }),
+    )
+
+    const client = createAppQueryClient()
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/calls/call-fu-race-screen/live']}>
+          <Routes>
+            <Route
+              path="/calls/:id/live"
+              element={<LiveCallScreen streamAdapter={stream.adapter} />}
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    await screen.findByText('Casa Lima')
+    const input = screen.getByLabelText('Ask a follow-up question')
+    await user.type(input, 'Keep my draft text please?')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+
+    // Early SSE failed event arrives while HTTP is still in flight
+    act(() => {
+      stream.emitEvent({
+        callId: 'call-fu-race-screen',
+        seq: 5,
+        at: '2026-12-19T14:00:20Z',
+        type: 'message',
+        messageId: 'msg-screen-fail-1',
+        status: 'failed',
+      })
+    })
+
+    // Snapshot refreshes and confirms failed (consuming pendingMessageEvents buffer)
+    returnFailedSnapshot = true
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: queryKeys.callSnapshot('call-fu-race-screen') })
+    })
+    expect(
+      await screen.findByText(/Not asked\. This question was not asked on the call\./i),
+    ).toBeInTheDocument()
+
+    // Delayed HTTP 'accepted' finally resolves -> MUST NOT overwrite failed status AND MUST keep draft text!
+    await act(async () => {
+      resolveDelayedHttp?.(
+        HttpResponse.json({ messageId: 'msg-screen-fail-1', status: 'accepted' }, { status: 201 }),
+      )
+    })
+
+    expect(
+      screen.getByText(/Not asked\. This question was not asked on the call\./i),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Accepted. Waiting for a pause to ask.')).not.toBeInTheDocument()
+    expect(input).toHaveValue('Keep my draft text please?')
   })
 })

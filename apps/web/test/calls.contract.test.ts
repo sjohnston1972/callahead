@@ -489,4 +489,71 @@ describe('Call scripts, contract schemas, and strict call mocks', () => {
     expect(statuses).toEqual(['spoken', 'accepted', 'spoken'])
     expect(customFindingText).toContain('You asked: "Do you use a separate fryer?"')
   })
+
+  it('Issue #4 (review new finding 1): ending Casa Lima early after provisional cross-contact goes through summarising and downgrades the finding before complete', async () => {
+    await getSession()
+    const started = await startCall(
+      {
+        branchId: 'branch-casa-lima',
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['cross_contact'],
+      },
+      'key-early-end-downgrade',
+    )
+
+    const adapter = new EventSourceCallStreamAdapter()
+    const observedStates: string[] = []
+    const crossContactStatuses: string[] = []
+    let endRequested = false
+
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        sub.close()
+        reject(
+          new Error(
+            `Timed out; states=${observedStates.join(',')}, cross=${crossContactStatuses.join(',')}`,
+          ),
+        )
+      }, 6000)
+
+      const sub = adapter.subscribe(started.callId, 0, {
+        onEvent: (event) => {
+          if (event.type === 'state') {
+            observedStates.push(event.state)
+            if (event.state === 'complete') {
+              clearTimeout(timeout)
+              sub.close()
+              resolve()
+            }
+          }
+          if (event.type === 'finding' && event.finding.topic === 'cross_contact') {
+            crossContactStatuses.push(event.finding.status)
+            // As soon as the provisional 'answered' finding arrives (before summarising), end the call!
+            if (event.finding.status === 'answered' && !endRequested) {
+              endRequested = true
+              void endCall(started.callId, 'end-early-cross-1')
+            }
+          }
+        },
+        onError: () => undefined,
+      })
+    })
+
+    expect(endRequested).toBe(true)
+    // After End call, mock MUST go through ending -> summarising -> complete!
+    const endingIdx = observedStates.indexOf('ending')
+    const summarisingIdx = observedStates.indexOf('summarising')
+    const completeIdx = observedStates.indexOf('complete')
+    expect(endingIdx).toBeGreaterThan(-1)
+    expect(summarisingIdx).toBeGreaterThan(endingIdx)
+    expect(completeIdx).toBeGreaterThan(summarisingIdx)
+
+    // Provisional 'answered' MUST be downgraded to 'unsure' before complete!
+    expect(crossContactStatuses).toEqual(['answered', 'unsure'])
+    const finalSnapshot = await getCallSnapshot(started.callId)
+    const crossFinding = finalSnapshot.findings.find((f) => f.topic === 'cross_contact')
+    expect(crossFinding?.status).toBe('unsure')
+    expect(crossFinding?.text.toLowerCase()).not.toContain('separate utensils')
+  })
 })

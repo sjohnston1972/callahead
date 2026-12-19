@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useState, type ReactNode } from
 
 export interface UnresolvedStartIntent {
   branchId: string
+  branchName: string
   key: string
   payload: StartCallRequest
   sessionCheckFailed: boolean

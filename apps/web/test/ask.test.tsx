@@ -445,4 +445,71 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveFocus()
   })
+
+  it('Issue #2 (review new finding 2): scopes unresolved start to one restaurant, names and links to it from another restaurant page, and never sends its request from there', async () => {
+    const user = userEvent.setup()
+    const postedRequests: Array<{ branchId: string; key: string | null }> = []
+    let failFirstPost = true
+
+    server.use(
+      http.post(`${API_BASE}/calls`, async ({ request }) => {
+        const body = (await request.json()) as { branchId: string }
+        postedRequests.push({
+          branchId: body.branchId,
+          key: request.headers.get(IDEMPOTENCY_HEADER),
+        })
+        if (failFirstPost) {
+          failFirstPost = false
+          return HttpResponse.error()
+        }
+        return HttpResponse.json({ callId: 'call-casa-lima-retried', state: 'queued' }, { status: 201 })
+      }),
+    )
+
+    // 1. Start a call on Casa Lima -> connection drops before reply (unresolved start for Casa Lima)
+    renderAt('/restaurants/branch-casa-lima/ask')
+    await screen.findByRole('button', { name: 'Review call details' })
+    await user.click(screen.getByLabelText(/^Peanuts/i))
+    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Start call' }))
+
+    expect(
+      await screen.findByRole('button', { name: 'Try same request again' }),
+    ).toBeInTheDocument()
+    expect(postedRequests).toHaveLength(1)
+    expect(postedRequests[0]?.branchId).toBe('branch-casa-lima')
+
+    // 2. Navigate via Explore to another restaurant's Ask screen (Marisqueira Tejo)
+    await user.click(screen.getByRole('link', { name: 'CallAhead' }))
+    await user.click(
+      await screen.findByRole('link', { name: /Marisqueira Tejo/i }, { timeout: 5000 }),
+    )
+    await user.click(await screen.findByRole('link', { name: /Choose questions/i }))
+
+    expect(await screen.findByText('Marisqueira Tejo')).toBeInTheDocument()
+
+    // On Marisqueira Tejo's Ask screen:
+    // - MUST name Casa Lima
+    // - MUST link back to Casa Lima's Ask screen
+    // - MUST NOT offer "Try same request again" (cannot send Casa Lima's request from Tejo's page!)
+    const unresolvedAlert = screen.getByRole('alert')
+    expect(unresolvedAlert).toHaveTextContent(/Casa Lima/i)
+    expect(screen.queryByRole('button', { name: 'Try same request again' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Review call details' })).toBeDisabled()
+
+    const linkToFirst = within(unresolvedAlert).getByRole('link', { name: /Casa Lima/i })
+    expect(linkToFirst).toHaveAttribute('href', '/restaurants/branch-casa-lima/ask')
+    expect(postedRequests).toHaveLength(1)
+
+    // 3. Follow the link back to Casa Lima -> now "Try same request again" is shown and sends Casa Lima's original request with the same Idempotency-Key
+    await user.click(linkToFirst)
+    const retryBtn = await screen.findByRole('button', { name: 'Try same request again' })
+    await user.click(retryBtn)
+
+    await waitFor(() => {
+      expect(postedRequests).toHaveLength(2)
+    })
+    expect(postedRequests[1]?.branchId).toBe('branch-casa-lima')
+    expect(postedRequests[1]?.key).toBe(postedRequests[0]?.key)
+  })
 })

@@ -21,6 +21,7 @@ export function AppShell() {
   const { t } = useTranslation()
   const { pathname } = useLocation()
   const isTopLevel = TOP_LEVEL_PATHS.has(pathname)
+  const isLiveCallRoute = /^\/calls\/[^/]+\/live$/.test(pathname)
   const showMobileBottomNav = isTopLevel
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
@@ -45,7 +46,13 @@ export function AppShell() {
 
       <RouteFocusManager />
 
-      <header className="sticky top-0 z-30 border-b border-border-subtle bg-canvas/95 backdrop-blur-xs">
+      <header
+        className={
+          isLiveCallRoute
+            ? 'z-30 border-b border-border-subtle bg-canvas'
+            : 'sticky top-0 z-30 border-b border-border-subtle bg-canvas/95 backdrop-blur-xs'
+        }
+      >
         {isMocksEnabled ? (
           <div className="border-b border-unknown-text/20 bg-unknown px-4 py-1 text-center text-xs font-bold text-unknown-text">
             <span className="inline-flex items-center gap-1.5">
@@ -115,7 +122,11 @@ export function AppShell() {
       <main
         id="main-content"
         tabIndex={-1}
-        className="flex-1 pb-8 focus:outline-none md:pb-12"
+        className={
+          isLiveCallRoute
+            ? 'flex flex-1 flex-col pb-0 focus:outline-none'
+            : 'flex-1 pb-8 focus:outline-none md:pb-12'
+        }
       >
         <ErrorBoundary>
           <Suspense

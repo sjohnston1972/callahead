@@ -304,6 +304,12 @@ export const enGB = {
       'The connection dropped before we received a reply. No active call was found in your session yet. Check again or try the same request again without starting a second call.',
     startUncertainSessionFailed:
       'The connection dropped before we received a reply, and we could not check your session. Check your connection, then check for an active call or try the same request again.',
+    startUncertainOtherBranchTitle: 'Unfinished call request for {{name}}',
+    startUncertainOtherBranchBody:
+      'We are not sure whether your call to {{name}} started. Return to {{name}} to check or try that request again.',
+    startUncertainOtherBranchSessionFailed:
+      'We could not check whether your call to {{name}} started. Return to {{name}} to check or try that request again.',
+    goToUnresolvedBranch: 'Go to {{name}}',
     checkActiveCallButton: 'Check for an active call',
     checkingActiveCallButton: 'Checking...',
     retrySameCallButton: 'Try same request again',
@@ -342,6 +348,7 @@ export const enGB = {
     captionsEmpty: 'Waiting for the conversation to begin...',
     newCaptionsButton: 'New captions',
     findingsSoFarHeading: 'Answers so far',
+    findingsEmpty: 'Answers will appear here as staff reply.',
     findingsProvisionalNote:
       'These answers are not checked until the call ends. Check the final summary before relying on them.',
     findingsCheckedHeading: 'Checked answers',
@@ -351,10 +358,12 @@ export const enGB = {
       'Answers from during the call are hidden until the checked summary loads. Try again.',
     followUpHeading: 'Type a follow-up',
     followUpLabel: 'Ask a follow-up question',
-    followUpPlaceholder: 'Type a short question for the agent to ask staff...',
+    followUpPlaceholder: 'Type a follow-up question...',
     followUpHint:
       'Up to {{max}} characters. Avoid personal details. Available while the call is connected.',
-    followUpUnavailable: 'You can send a follow-up question once the call connects.',
+    followUpUnavailable: 'Available once the call connects.',
+    followUpCountShort: '{{count}} / {{max}}',
+    typeQuestionButton: 'Type a question',
     followUpSend: 'Send',
     followUpSending: 'Sending...',
     followUpSentHeading: 'Your follow-up questions',

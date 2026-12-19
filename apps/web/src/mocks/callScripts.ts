@@ -34,6 +34,8 @@ export interface CallScriptPlan {
   scenario: MockCallScenario
   steps: ScriptStep[]
   summaryText?: string
+  /** Verified findings applied during summarising (including when the user ends a call early). */
+  summarisingFindings?: Finding[]
   /** Optional scheduledFor timestamp used on initial queued state. */
   scheduledFor?: string
   /** Initial statusDetail on the queued call before events run. */
@@ -1271,6 +1273,7 @@ export function buildCallScript(options: {
     scenario,
     initialStatusDetail: 'Dialling',
     summaryText: summaryParts.join(' '),
+    summarisingFindings: summarisingDowngrades,
     steps,
   }
 }

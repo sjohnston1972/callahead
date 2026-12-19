@@ -12,11 +12,15 @@ const shouldCaptureScreenshots =
   (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
     ?.CAPTURE_W2_SCREENSHOTS === 'true'
 
-async function maybeCaptureScreenshot(page: Page, fileName: string) {
+async function maybeCaptureScreenshot(
+  page: Page,
+  fileName: string,
+  options: { fullPage?: boolean } = { fullPage: true },
+) {
   if (!shouldCaptureScreenshots) return
   await page.screenshot({
     path: `../../.agent-reports/W2-screenshots/${fileName}`,
-    fullPage: true,
+    fullPage: options.fullPage ?? true,
   })
 }
 
@@ -325,7 +329,7 @@ test.describe('W2 core user journeys', () => {
     const followUpInput = page.getByLabel('Ask a follow-up question')
     await expect(followUpInput).toBeEnabled({ timeout: 5000 })
     await tabToLocator(page, followUpInput, 30)
-    await page.keyboard.type('Do you use a separate fryer?')
+    await page.keyboard.type('Separate fryer?')
 
     const sendBtn = page.getByRole('button', { name: 'Send' })
     await tabToLocator(page, sendBtn, 10)
@@ -860,20 +864,20 @@ test.describe('W2 accessibility, layout, screenshots, and 200% text across viewp
 
       await page.getByRole('button', { name: 'Start call' }).click()
       await expect(page.getByRole('heading', { level: 1, name: /Live call/i })).toBeVisible()
-      // Wait for active captions AND a provisional finding with caveat so the screenshot shows them clearly
+      // Wait until late in the call (multiple captions + answers including uncertain translation & step-free route)
       const captionsRegion = page.getByTestId('captions-scroll-region')
       await expect(captionsRegion.getByText('Casa Lima, good afternoon.')).toBeVisible({
         timeout: 8000,
       })
+      await expect(captionsRegion.getByText('Uncertain translation')).toBeVisible({ timeout: 8000 })
       await expect(
-        page.getByText('Confirm daily specials with kitchen staff before ordering.'),
-      ).toBeVisible({ timeout: 8000 })
+        captionsRegion.getByText(/entrance from the street into the dining room is completely step-free/i),
+      ).toBeVisible({ timeout: 10000 })
       if (vp.width === 390 || vp.width === 1440) {
         await page.evaluate(() => window.scrollTo(0, 0))
-        await maybeCaptureScreenshot(page, `live-${vp.width}.png`)
+        // Viewport-size screenshot (not full page) taken late in the active call
+        await maybeCaptureScreenshot(page, `live-${vp.width}.png`, { fullPage: false })
       }
-
-      await expect(captionsRegion.getByText('Uncertain translation')).toBeVisible({ timeout: 8000 })
 
       await expectNoHorizontalScroll(page)
       await expectHeaderControlsDoNotOverlapOrClip(page)
@@ -936,5 +940,269 @@ test.describe('W2 accessibility, layout, screenshots, and 200% text across viewp
     await expect(page.getByRole('heading', { level: 1, name: /Call summary/i })).toBeVisible()
     await expectHeaderControlsDoNotOverlapOrClip(page)
     await expectNoHorizontalScroll(page)
+  })
+})
+
+async function expectElementInViewportAndUncovered(
+  page: Page,
+  locator: import('@playwright/test').Locator,
+  label: string,
+) {
+  const result = await locator.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const fullyInside =
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.left >= -1 &&
+      rect.top >= -1 &&
+      rect.right <= vw + 1 &&
+      rect.bottom <= vh + 1
+
+    const cx = rect.left + rect.width / 2
+    const cy = rect.top + rect.height / 2
+    const topEl = document.elementFromPoint(cx, cy)
+    const uncovered = topEl !== null && (topEl === el || el.contains(topEl))
+
+    return {
+      fullyInside,
+      uncovered,
+      rect: {
+        left: Math.round(rect.left),
+        top: Math.round(rect.top),
+        right: Math.round(rect.right),
+        bottom: Math.round(rect.bottom),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      },
+      viewport: { vw, vh },
+      topTag: topEl?.tagName ?? null,
+      topText: topEl?.textContent?.trim().slice(0, 40) ?? null,
+    }
+  })
+
+  expect(
+    result.fullyInside,
+    `${label} is outside viewport ${result.viewport.vw}x${result.viewport.vh}: rect=${JSON.stringify(result.rect)}`,
+  ).toBe(true)
+  expect(
+    result.uncovered,
+    `${label} is covered at center by <${result.topTag}> "${result.topText}": rect=${JSON.stringify(result.rect)}`,
+  ).toBe(true)
+}
+
+test.describe('Issues #1 and #5: Live call sticky bottom bar, laptop side-by-side layout, and 320px/200% text usability', () => {
+  const LIVE_CHECK_VIEWPORTS = [
+    { name: '390x844 phone', width: 390, height: 844 },
+    { name: '768x1024 tablet', width: 768, height: 1024 },
+    { name: '1280x720 laptop', width: 1280, height: 720 },
+  ] as const
+
+  for (const vp of LIVE_CHECK_VIEWPORTS) {
+    test(`keeps follow-up input, Send, and End call inside viewport and uncovered throughout Casa Lima call at ${vp.name}`, async ({
+      page,
+    }) => {
+      await enableFastMockCalls(page)
+      await page.setViewportSize({ width: vp.width, height: vp.height })
+
+      await page.goto('/restaurants/branch-casa-lima/ask')
+      await expect(
+        page.getByRole('heading', { level: 1, name: /Ask the restaurant/i }),
+      ).toBeVisible()
+      await page.getByRole('button', { name: 'Select all suggested' }).click()
+      await page.getByRole('button', { name: 'Review call details' }).click()
+      await page.getByRole('button', { name: 'Start call' }).click()
+
+      await expect(page.getByRole('heading', { level: 1, name: /Live call/i })).toBeVisible()
+      await expect(page.getByLabel('Ask a follow-up question')).toBeVisible()
+
+      const captionsRegion = page.getByTestId('captions-scroll-region')
+
+      // Atomic browser check so fast-mode completion cannot race between separate element RPCs
+      const checkControls = async (stage: string) => {
+        const audit = await page.evaluate(
+          ({ checkPhoneHeight }) => {
+            const vw = window.innerWidth
+            const vh = window.innerHeight
+
+            const inspect = (el: HTMLElement | null, name: string) => {
+              if (!el) return { name, ok: false, reason: 'missing from DOM' }
+              const rect = el.getBoundingClientRect()
+              const fullyInside =
+                rect.width > 0 &&
+                rect.height > 0 &&
+                rect.left >= -1 &&
+                rect.top >= -1 &&
+                rect.right <= vw + 1 &&
+                rect.bottom <= vh + 1
+              if (!fullyInside) {
+                return {
+                  name,
+                  ok: false,
+                  reason: `outside ${vw}x${vh}: rect=${JSON.stringify({
+                    left: Math.round(rect.left),
+                    top: Math.round(rect.top),
+                    right: Math.round(rect.right),
+                    bottom: Math.round(rect.bottom),
+                  })}`,
+                }
+              }
+              const cx = rect.left + rect.width / 2
+              const cy = rect.top + rect.height / 2
+              const topEl = document.elementFromPoint(cx, cy)
+              const uncovered = topEl !== null && (topEl === el || el.contains(topEl))
+              if (!uncovered) {
+                return {
+                  name,
+                  ok: false,
+                  reason: `covered at center by <${topEl?.tagName ?? 'null'}> "${topEl?.textContent?.trim().slice(0, 40) ?? ''}"`,
+                }
+              }
+              return { name, ok: true, reason: '', rect }
+            }
+
+            const inputEl = document.getElementById('follow-up-input')
+            const barEl = document.querySelector<HTMLElement>('[data-testid="live-bottom-bar"]')
+            const buttons = barEl ? Array.from(barEl.querySelectorAll<HTMLButtonElement>('button')) : []
+            const sendEl = buttons.find((b) => /Send|Sending/i.test(b.textContent ?? '')) ?? null
+            const endEl = buttons.find((b) => /End call|Ending/i.test(b.textContent ?? '')) ?? null
+
+            const checks = [
+              inspect(inputEl, 'input'),
+              inspect(sendEl, 'Send'),
+              inspect(endEl, 'End call'),
+            ]
+
+            let captionsHeight = 0
+            let captionsBottom = 0
+            let barTop = 0
+            if (checkPhoneHeight) {
+              const capEl = document.querySelector<HTMLElement>(
+                '[data-testid="captions-scroll-region"]',
+              )
+              if (capEl && barEl) {
+                const capRect = capEl.getBoundingClientRect()
+                const barRect = barEl.getBoundingClientRect()
+                captionsHeight = capRect.height
+                captionsBottom = capRect.bottom
+                barTop = barRect.top
+              }
+            }
+
+            return { checks, captionsHeight, captionsBottom, barTop }
+          },
+          { checkPhoneHeight: vp.width === 390 && vp.height === 844 },
+        )
+
+        for (const item of audit.checks) {
+          expect(item.ok, `${stage} ${item.name}: ${item.reason}`).toBe(true)
+        }
+
+        if (vp.width === 390 && vp.height === 844) {
+          // Captions must keep at least half of the height on 390x844 (>= 422px)
+          expect(
+            audit.captionsHeight,
+            `${stage} captions height on 390x844 should be >= 422px`,
+          ).toBeGreaterThanOrEqual(422)
+          // The bottom bar must not cover captions
+          expect(
+            audit.captionsBottom,
+            `${stage} captions bottom should sit above sticky bottom bar`,
+          ).toBeLessThanOrEqual(audit.barTop + 1)
+        }
+      }
+
+      // Check immediately upon entering Live call (queued/ringing/connected)
+      await checkControls('initial')
+
+      // Check after every few captions as Casa Lima plays out (2, 5, 8, and 10+ captions)
+      for (const minCaptions of [2, 5, 8, 10]) {
+        await page.waitForFunction(
+          (count) => document.querySelectorAll('[data-utterance-id]').length >= count,
+          minCaptions,
+          { timeout: 10000 },
+        )
+        await checkControls(`after-${minCaptions}-captions`)
+
+        if (minCaptions === 10 && vp.width === 1280) {
+          // Capture late-call viewport-size screenshot on 1280x720 laptop
+          await maybeCaptureScreenshot(page, 'live-1280.png', { fullPage: false })
+        }
+      }
+
+      // On 1280x720 (1100px+ laptop), verify Issue #5: captions and "Answers so far" are side by side
+      if (vp.width >= 1100) {
+        const answersHeading = page.getByRole('heading', { name: 'Answers so far' })
+        await expect(answersHeading).toBeVisible()
+        const captionsBox = await captionsRegion.boundingBox()
+        const answersBox = await answersHeading.boundingBox()
+        expect(captionsBox).not.toBeNull()
+        expect(answersBox).not.toBeNull()
+        if (!captionsBox || !answersBox) {
+          throw new Error('Missing bounding box for captions or answers')
+        }
+        expect(
+          answersBox.x,
+          'Answers so far should be positioned to the right of captions on 1100px+ laptop',
+        ).toBeGreaterThanOrEqual(captionsBox.x + captionsBox.width - 2)
+        expect(
+          Math.abs(answersBox.y - captionsBox.y),
+          'Answers so far and captions should be aligned side by side vertically',
+        ).toBeLessThan(120)
+      }
+
+      // Wait for call to finish cleanly
+      await expect(page.getByRole('link', { name: 'View call summary' })).toBeVisible({
+        timeout: 15000,
+      })
+    })
+  }
+
+  test('at 320px wide and 200% text, stops sticking full composer when > 40% height and keeps End call and Type a question in view', async ({
+    page,
+  }) => {
+    await enableFastMockCalls(page)
+    await page.setViewportSize({ width: 320, height: 640 })
+
+    await page.goto('/restaurants/branch-casa-lima/ask')
+    await expect(
+      page.getByRole('heading', { level: 1, name: /Ask the restaurant/i }),
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Select all suggested' }).click()
+    await page.getByRole('button', { name: 'Review call details' }).click()
+    await page.getByRole('button', { name: 'Start call' }).click()
+
+    await expect(page.getByRole('heading', { level: 1, name: /Live call/i })).toBeVisible()
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    await expect(
+      page.getByTestId('captions-scroll-region').getByText('Casa Lima, good afternoon.'),
+    ).toBeVisible({ timeout: 8000 })
+
+    // Sticky bar height must stay <= 40% of 640px (256px) and keep End call + "Type a question" in view
+    const typeQuestionBtn = page.getByRole('button', { name: 'Type a question' })
+    const endBtn = page.getByRole('button', { name: 'End call' })
+    await expect(typeQuestionBtn).toBeVisible()
+    await expect(endBtn).toBeVisible()
+
+    await expectElementInViewportAndUncovered(page, typeQuestionBtn, '320px/200% Type a question')
+    await expectElementInViewportAndUncovered(page, endBtn, '320px/200% End call')
+
+    const stickyBarBox = await page.getByTestId('live-bottom-bar').boundingBox()
+    expect(stickyBarBox).not.toBeNull()
+    if (!stickyBarBox) {
+      throw new Error('Missing bounding box for live-bottom-bar')
+    }
+    expect(stickyBarBox.height).toBeLessThanOrEqual(640 * 0.4)
+
+    await expectNoHorizontalScroll(page)
+
+    // Clicking "Type a question" brings the follow-up input into view and focuses it
+    await typeQuestionBtn.click()
+    const input = page.getByLabel('Ask a follow-up question')
+    await expect(input).toBeFocused()
+    await expectElementInViewportAndUncovered(page, input, '320px/200% focused follow-up input')
   })
 })

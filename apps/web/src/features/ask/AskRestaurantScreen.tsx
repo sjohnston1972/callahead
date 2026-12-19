@@ -271,6 +271,7 @@ export function AskRestaurantScreen() {
 
   async function reconcileSessionAfterAmbiguity(intent: {
     branchId: string
+    branchName: string
     key: string
     payload: StartCallRequest
   }) {
@@ -295,7 +296,7 @@ export function AskRestaurantScreen() {
     // Never queue outbound call starts for automatic replay when connectivity returns (Finding 5).
     networkMode: 'always',
     retry: false,
-    mutationFn: async (vars: { payload: StartCallRequest; key: string }) => {
+    mutationFn: async (vars: { payload: StartCallRequest; key: string; branchName: string }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new OfflineMutationError()
       }
@@ -369,9 +370,10 @@ export function AskRestaurantScreen() {
       }
 
       // Ambiguous failure: server MAY have created the call. Lock original key/payload in memory
-      // and immediately refresh /session to look for an active call (Finding 4).
+      // scoped to this branch and immediately refresh /session to look for an active call (Finding 4).
       const intent = {
         branchId: vars.payload.branchId,
+        branchName: vars.branchName,
         key: vars.key,
         payload: vars.payload,
       }
@@ -447,6 +449,8 @@ export function AskRestaurantScreen() {
 
   const blockingReasons = getBlockingReasons(session, branch, t)
   const hasUnresolvedStart = unresolvedStart !== null && !session.activeCallId
+  const isUnresolvedStartForThisBranch =
+    hasUnresolvedStart && unresolvedStart.branchId === branch.id
   const canCall = blockingReasons.length === 0 && !hasUnresolvedStart
   const unansweredSuggestions = getStillUnansweredTopics(branch, exploreState.topics)
   const groupedTopics = topicsByGroup()
@@ -490,15 +494,24 @@ export function AskRestaurantScreen() {
     const resolved = resolveIdempotencyKey(idempotencyRef.current, payload)
     idempotencyRef.current = { fingerprint: resolved.fingerprint, key: resolved.key }
     dispatch({ type: 'set_idempotency', fingerprint: resolved.fingerprint, key: resolved.key })
-    startCallMutation.mutate({ payload, key: resolved.key })
+    startCallMutation.mutate({ payload, key: resolved.key, branchName: branch.name })
   }
 
   function handleRetryUnresolvedStart() {
-    if (!unresolvedStart || isStartingRef.current || startCallMutation.isPending) return
+    if (
+      !unresolvedStart ||
+      !branch ||
+      unresolvedStart.branchId !== branch.id ||
+      isStartingRef.current ||
+      startCallMutation.isPending
+    ) {
+      return
+    }
     isStartingRef.current = true
     startCallMutation.mutate({
       payload: unresolvedStart.payload,
       key: unresolvedStart.key,
+      branchName: unresolvedStart.branchName,
     })
   }
 
@@ -506,6 +519,7 @@ export function AskRestaurantScreen() {
     if (!unresolvedStart || checkingActiveCall) return
     void reconcileSessionAfterAmbiguity({
       branchId: unresolvedStart.branchId,
+      branchName: unresolvedStart.branchName,
       key: unresolvedStart.key,
       payload: unresolvedStart.payload,
     })
@@ -589,7 +603,7 @@ export function AskRestaurantScreen() {
         </section>
       ) : null}
 
-      {/* Ambiguous / unresolved start reconciliation panel (Finding 4) */}
+      {/* Ambiguous / unresolved start reconciliation panel (scoped per restaurant) */}
       {hasUnresolvedStart ? (
         <section
           role="alert"
@@ -599,34 +613,78 @@ export function AskRestaurantScreen() {
           <div className="flex items-start gap-3">
             <AlertIcon size={22} className="mt-0.5 shrink-0" />
             <div className="min-w-0 flex-1 space-y-2">
-              <h2 id="unresolved-start-heading" className="m-0 text-lg font-bold text-unknown-text">
-                {t('ask.startUncertainTitle')}
-              </h2>
-              <p className="m-0 text-sm font-medium leading-relaxed">
-                {unresolvedStart.sessionCheckFailed
-                  ? t('ask.startUncertainSessionFailed')
-                  : t('ask.startUncertainNoActive')}
-              </p>
-              <div className="flex flex-wrap gap-2.5 pt-1">
-                <Button
-                  variant="primary"
-                  disabled={checkingActiveCall || startCallMutation.isPending}
-                  onClick={handleCheckForActiveCall}
-                >
-                  {checkingActiveCall
-                    ? t('ask.checkingActiveCallButton')
-                    : t('ask.checkActiveCallButton')}
-                </Button>
-                <Button
-                  variant="secondary"
-                  disabled={checkingActiveCall || startCallMutation.isPending}
-                  onClick={handleRetryUnresolvedStart}
-                >
-                  {startCallMutation.isPending
-                    ? t('ask.startingCallButton')
-                    : t('ask.retrySameCallButton')}
-                </Button>
-              </div>
+              {isUnresolvedStartForThisBranch ? (
+                <>
+                  <h2
+                    id="unresolved-start-heading"
+                    className="m-0 text-lg font-bold text-unknown-text"
+                  >
+                    {t('ask.startUncertainTitle')}
+                  </h2>
+                  <p className="m-0 text-sm font-medium leading-relaxed">
+                    {unresolvedStart.sessionCheckFailed
+                      ? t('ask.startUncertainSessionFailed')
+                      : t('ask.startUncertainNoActive')}
+                  </p>
+                  <div className="flex flex-wrap gap-2.5 pt-1">
+                    <Button
+                      variant="primary"
+                      disabled={checkingActiveCall || startCallMutation.isPending}
+                      onClick={handleCheckForActiveCall}
+                    >
+                      {checkingActiveCall
+                        ? t('ask.checkingActiveCallButton')
+                        : t('ask.checkActiveCallButton')}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      disabled={checkingActiveCall || startCallMutation.isPending}
+                      onClick={handleRetryUnresolvedStart}
+                    >
+                      {startCallMutation.isPending
+                        ? t('ask.startingCallButton')
+                        : t('ask.retrySameCallButton')}
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <h2
+                    id="unresolved-start-heading"
+                    className="m-0 text-lg font-bold text-unknown-text"
+                  >
+                    {t('ask.startUncertainOtherBranchTitle', {
+                      name: unresolvedStart.branchName,
+                    })}
+                  </h2>
+                  <p className="m-0 text-sm font-medium leading-relaxed">
+                    {unresolvedStart.sessionCheckFailed
+                      ? t('ask.startUncertainOtherBranchSessionFailed', {
+                          name: unresolvedStart.branchName,
+                        })
+                      : t('ask.startUncertainOtherBranchBody', {
+                          name: unresolvedStart.branchName,
+                        })}
+                  </p>
+                  <div className="flex flex-wrap gap-2.5 pt-1">
+                    <LinkButton
+                      to={`/restaurants/${unresolvedStart.branchId}/ask`}
+                      variant="primary"
+                    >
+                      {t('ask.goToUnresolvedBranch', { name: unresolvedStart.branchName })}
+                    </LinkButton>
+                    <Button
+                      variant="secondary"
+                      disabled={checkingActiveCall}
+                      onClick={handleCheckForActiveCall}
+                    >
+                      {checkingActiveCall
+                        ? t('ask.checkingActiveCallButton')
+                        : t('ask.checkActiveCallButton')}
+                    </Button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </section>

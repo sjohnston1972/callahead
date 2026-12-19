@@ -161,6 +161,45 @@
   }
 }
 
+.ca-live-shell {
+  width: 100%;
+  max-width: 680px;
+  margin-inline: auto;
+}
+
+.ca-live-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.ca-live-captions-box {
+  height: 51dvh;
+  min-height: 240px;
+}
+
+@media (min-width: 1100px) {
+  .ca-live-shell {
+    max-width: 1200px;
+  }
+
+  .ca-live-columns {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 1.25rem;
+  }
+
+  .ca-live-captions-box {
+    height: calc(100dvh - 350px);
+    min-height: 300px;
+  }
+
+  .ca-live-answers-column {
+    max-height: calc(100dvh - 296px);
+    overflow-y: auto;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
