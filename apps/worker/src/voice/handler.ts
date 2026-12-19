@@ -39,7 +39,7 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
   if (action === 'status') {
     return askSession(env, callId, 'status', {
       method: 'POST',
-      body: JSON.stringify({ status: fields.CallStatus ?? 'unknown' }),
+      body: JSON.stringify({ status: fields.CallStatus ?? 'unknown', sequence: Number(fields.SequenceNumber) || 0 }),
     })
   }
   // connect-ended: the conversation is over, so hang up.
@@ -51,6 +51,7 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
 /**
  * Developer test routes. Off unless DEV_TOOLS_ENABLED is "true" AND a key is set.
  * They can only ring DEV_CALL_NUMBER, so a leaked key cannot call strangers.
+ * REAL_CALLS_ENABLED is separate: it controls calls to restaurants and judges.
  */
 async function handleDev(request: Request, env: Env, url: URL): Promise<Response> {
   if (env.DEV_TOOLS_ENABLED !== 'true' || !env.DEV_TOOLS_KEY) return notFound()

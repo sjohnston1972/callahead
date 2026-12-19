@@ -14,7 +14,11 @@ type StoredCall = {
   twilioCallSid?: string
   /** Twilio's own word for the state: queued, ringing, in-progress, completed, busy, no-answer... */
   twilioStatus: string
+  /** Twilio numbers its status updates, because they can arrive out of order. */
+  statusSequence: number
 }
+
+const StatusSchema = z.object({ status: z.string(), sequence: z.number().int().nonnegative() })
 
 export class CallSession implements DurableObject {
   constructor(
@@ -25,6 +29,7 @@ export class CallSession implements DurableObject {
   async fetch(request: Request): Promise<Response> {
     const action = new URL(request.url).pathname
     if (action === '/start') return this.start(StartSchema.parse(await request.json()))
+    if (action === '/status') return this.updateStatus(StatusSchema.parse(await request.json()))
 
     const call = await this.ctx.storage.get<StoredCall>('call')
     if (!call) return new Response('Unknown call', { status: 404 })
@@ -34,11 +39,6 @@ export class CallSession implements DurableObject {
         return new Response(relayTwiml(this.env.APP_HOST, call.callId, call.spokenLang), {
           headers: { 'Content-Type': 'text/xml' },
         })
-      case '/status': {
-        const { status } = (await request.json()) as { status: string }
-        await this.ctx.storage.put<StoredCall>('call', { ...call, twilioStatus: status })
-        return new Response(null, { status: 204 })
-      }
       case '/relay':
         return this.openRelay()
       case '/state':
@@ -48,18 +48,40 @@ export class CallSession implements DurableObject {
     }
   }
 
+  /**
+   * Changes part of the saved call. The read and write have nothing else between
+   * them, so two updates at the same moment cannot undo each other.
+   */
+  private async update(change: (call: StoredCall) => Partial<StoredCall>): Promise<boolean> {
+    const call = await this.ctx.storage.get<StoredCall>('call')
+    if (!call) return false
+    await this.ctx.storage.put<StoredCall>('call', { ...call, ...change(call) })
+    return true
+  }
+
+  private async updateStatus({ status, sequence }: z.infer<typeof StatusSchema>): Promise<Response> {
+    const known = await this.update((call) =>
+      sequence > call.statusSequence ? { twilioStatus: status, statusSequence: sequence } : {},
+    )
+    return known ? new Response(null, { status: 204 }) : new Response('Unknown call', { status: 404 })
+  }
+
   private async start(input: z.infer<typeof StartSchema>): Promise<Response> {
     if (await this.ctx.storage.get('call')) return new Response('Already started', { status: 409 })
     // Save first: Twilio can ask for instructions before createCall returns.
-    const call: StoredCall = { callId: input.callId, spokenLang: input.spokenLang, twilioStatus: 'queued' }
-    await this.ctx.storage.put('call', call)
+    await this.ctx.storage.put<StoredCall>('call', {
+      callId: input.callId,
+      spokenLang: input.spokenLang,
+      twilioStatus: 'queued',
+      statusSequence: -1,
+    })
     try {
       const sid = await createCall(this.env, input.callId, input.to)
-      const latest = (await this.ctx.storage.get<StoredCall>('call')) ?? call
-      await this.ctx.storage.put<StoredCall>('call', { ...latest, twilioCallSid: sid })
+      await this.update(() => ({ twilioCallSid: sid }))
       return Response.json({ callId: input.callId }, { status: 201 })
     } catch (error) {
-      await this.ctx.storage.put<StoredCall>('call', { ...call, twilioStatus: 'failed' })
+      // If Twilio has already sent an update, the call did start and only the reply was lost.
+      await this.update((call) => (call.statusSequence < 0 ? { twilioStatus: 'failed' } : {}))
       const reason = error instanceof Error ? error.message : 'unknown'
       console.error('Could not place call:', reason)
       return Response.json({ error: reason }, { status: 502 })

@@ -463,7 +463,7 @@ Browser-facing routes: `Frontend.md` "Proposed Worker contract" plus section 12.
 
 Secrets via `wrangler secret`, set by Steven: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `ANTHROPIC_API_KEY`, `GOOGLE_PLACES_API_KEY`, `RESEND_API_KEY`, `SESSION_SECRET`, `DEMO_ACCESS_CODE`.
 
-Vars in `wrangler.toml`: host, model names, quotas, caps, demo limits, call length cap, supported languages, `REAL_CALLS_ENABLED` (default false), `DEV_TOOLS_ENABLED` (default false).
+Vars in `wrangler.toml`: host, model names, quotas, caps, demo limits, call length cap, supported languages, `REAL_CALLS_ENABLED` (default false), `DEV_TOOLS_ENABLED` (default false). `REAL_CALLS_ENABLED` controls calls to restaurants and judges. Test calls from `/dev` routes are separate: they need `DEV_TOOLS_ENABLED` and the secret `DEV_TOOLS_KEY`, and can only ring the number in the secret `DEV_CALL_NUMBER`. Both are removed in I1.
 
 Local development uses `.dev.vars`. Steven's own keys live in `.env` in the main folder. Both are listed in `.gitignore`. Coding agents never receive production secrets.
 
