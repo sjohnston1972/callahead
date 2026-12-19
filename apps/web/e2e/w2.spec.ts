@@ -872,6 +872,11 @@ test.describe('W2 accessibility, layout, screenshots, and 200% text across viewp
       await expect(
         captionsRegion.getByText(/entrance from the street into the dining room is completely step-free/i),
       ).toBeVisible({ timeout: 10000 })
+      if (vp.width === 1440) {
+        // Long captions scroll inside their box. They must not leave empty space under the page.
+        const spare = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)
+        expect(spare).toBeLessThan(200)
+      }
       if (vp.width === 390 || vp.width === 1440) {
         await page.evaluate(() => window.scrollTo(0, 0))
         // Viewport-size screenshot (not full page) taken late in the active call

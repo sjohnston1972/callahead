@@ -73,7 +73,7 @@ function formatCaptionAnnouncement(caption: Caption, t: TFunction): string {
 
   const primaryText =
     caption.translationStatus === 'not_needed'
-      ? caption.original
+      ? caption.original || t('live.captionNotHeard')
       : (caption.translated ?? caption.original)
 
   if (caption.translationStatus === 'uncertain') {
@@ -1205,7 +1205,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
                 data-testid="captions-scroll-region"
                 tabIndex={0}
                 aria-label={t('live.captionsHeading')}
-                className="ca-card ca-live-captions-box space-y-2.5 overflow-y-auto rounded-2xl border border-border-subtle bg-surface p-3 sm:space-y-3 sm:p-4"
+                className="ca-card ca-live-captions-box relative space-y-2.5 overflow-y-auto rounded-2xl border border-border-subtle bg-surface p-3 sm:space-y-3 sm:p-4"
               >
                 {call.captions.length === 0 ? (
                   <p className="m-0 py-8 text-center text-base text-ink-secondary">
@@ -1269,7 +1269,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
 
                         {/* Original words, always shown with originalLang */}
                         <p
-                          lang={caption.originalLang}
+                          lang={caption.original ? caption.originalLang : undefined}
                           className={
                             showTranslated
                               ? 'mt-1.5 mb-0 border-t border-border-subtle/70 pt-1.5 text-sm text-ink-secondary'
@@ -1284,7 +1284,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
                               :{' '}
                             </span>
                           ) : null}
-                          {caption.original}
+                          {caption.original || t('live.captionNotHeard')}
                         </p>
                       </article>
                     )

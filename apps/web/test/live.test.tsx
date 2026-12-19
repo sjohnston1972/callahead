@@ -312,11 +312,29 @@ describe('Live call screen (/calls/:id/live)', () => {
     })
     expect(within(captionLog).getAllByText(/Casa Lima/)).toHaveLength(1)
 
-    // 4. Uncertain and failed translations are labelled in words
+    // Words of ours that staff spoke over arrive empty. The screen says so in words.
     act(() => {
       stream.emitEvent({
         callId: 'call-captions-1',
         seq: 6,
+        at: '2026-12-19T14:00:12Z',
+        type: 'caption',
+        utteranceId: 'u-unheard',
+        final: true,
+        speaker: 'assistant',
+        original: '',
+        originalLang: 'pt-PT',
+        translationStatus: 'not_needed',
+      })
+    })
+    expect(within(captionLog).getByText('Assistant: Staff spoke before they could hear this.')).toBeInTheDocument()
+    expect(screen.getByText('Staff spoke before they could hear this.')).not.toHaveAttribute('lang')
+
+    // 4. Uncertain and failed translations are labelled in words
+    act(() => {
+      stream.emitEvent({
+        callId: 'call-captions-1',
+        seq: 7,
         at: '2026-12-19T14:00:13Z',
         type: 'caption',
         utteranceId: 'u-uncertain',
@@ -329,7 +347,7 @@ describe('Live call screen (/calls/:id/live)', () => {
       })
       stream.emitEvent({
         callId: 'call-captions-1',
-        seq: 7,
+        seq: 8,
         at: '2026-12-19T14:00:14Z',
         type: 'caption',
         utteranceId: 'u-failed',

@@ -348,6 +348,7 @@ export const enGB = {
     translationUncertain: 'Uncertain translation',
     translationFailed: 'Translation failed. Showing original words.',
     originalLabel: 'Original ({{lang}})',
+    captionNotHeard: 'Staff spoke before they could hear this.',
     captionCorrectedAnnouncement: 'Correction: {{text}}',
     reconnectingTitle: 'Reconnecting...',
     reconnectingBody: 'Connection lost. The call may still be active.',

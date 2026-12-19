@@ -424,6 +424,34 @@ describe('the conversation', () => {
     expect(lastRequest()).toContain('Is there a step-free route?') // the newer words are untouched
   })
 
+  it('blanks the new question, not the one staff heard, when they speak before hearing the new one', async () => {
+    // From a real call: staff answered in two sentences, and the second came just before our next question.
+    const call = await connected('Which dishes contain peanuts?', 'Thank you. Can any be made without?', 'Is the fryer shared?')
+    await call.staffSay('Go ahead.')
+    await call.voice('on')
+    await call.voice('off')
+    await call.staffSay('The satay does.')
+    await call.relay({ type: 'interrupt', utteranceUntilInterrupt: '' })
+    await call.staffSay('It can be made without the sauce.')
+    expect(lastRequest()).toContain('Which dishes contain peanuts?')
+    expect(lastRequest()).not.toContain('Can any be made without?')
+    // The newest caption with the same ID replaces the older one.
+    const shown = new Map(call.events().flatMap((e) => (e.type === 'caption' ? [[e.utteranceId, e.original]] : [])))
+    expect([...shown.values()]).toContain('Which dishes contain peanuts?')
+    expect([...shown.values()]).not.toContain('Thank you. Can any be made without?')
+    expect([...shown.values()]).toContain('')
+  })
+
+  it('ends the words staff heard with three dots, never four', async () => {
+    const call = await connected('Thank you. Is there a step?', 'Sorry.')
+    await call.staffSay('Yes.')
+    await call.voice('on')
+    await call.relay({ type: 'interrupt', utteranceUntilInterrupt: 'Thank you.' })
+    await call.staffSay('Wait.')
+    expect(lastRequest()).toContain('Thank you...')
+    expect(lastRequest()).not.toContain('Thank you....')
+  })
+
   it('keeps only words that were really sent when staff speak while Claude is writing', async () => {
     const call = await connected({ pieces: ['Is there ', 'a step-free ', 'route?'], never: true }, 'Pardon?')
     const first = call.staffSay('Yes.')

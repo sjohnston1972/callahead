@@ -453,7 +453,7 @@ export function CallSummaryScreen() {
                         ) : null}
 
                         <p
-                          lang={caption.originalLang}
+                          lang={caption.original ? caption.originalLang : undefined}
                           className={
                             showTranslated
                               ? 'mt-1.5 mb-0 border-t border-border-subtle/70 pt-1.5 text-sm text-ink-secondary'
@@ -468,7 +468,7 @@ export function CallSummaryScreen() {
                               :{' '}
                             </span>
                           ) : null}
-                          {caption.original}
+                          {caption.original || t('live.captionNotHeard')}
                         </p>
                       </article>
                     )

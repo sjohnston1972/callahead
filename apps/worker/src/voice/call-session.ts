@@ -202,6 +202,8 @@ type Speech = {
   historyIndex?: number
   /** False if we were stopped before all of it was sent. */
   complete: boolean
+  /** Our voice has started on it, so staff have heard at least some of it. */
+  voiced?: boolean
   /** Typed questions in this speech, and where each one starts. */
   asked: { label: string; from: number }[]
 }
@@ -1349,9 +1351,12 @@ export class CallSession implements DurableObject {
     // The report can arrive after we have started the next reply. So find the speech that these words belong to.
     const current = this.speech?.text ? [this.speech] : []
     const speeches = [...current, ...call.recent]
+    const [newest] = speeches
     // Until our voice has started again, staff can only have cut off the older one.
     if (!this.heardOurVoice) speeches.reverse()
-    const speech = speeches.find(({ text }) => heard && text.trim().startsWith(heard)) ?? speeches[0]
+    const speech = heard
+      ? (speeches.find(({ text }) => text.trim().startsWith(heard)) ?? speeches[0])
+      : (speeches.find(({ voiced }) => !voiced) ?? newest) // they heard nothing, so our voice had not started on it
     if (!speech) return
     if (speech === this.speech) this.stopTurn()
     this.confirmAsked(call, speech, heard.length)
@@ -1360,8 +1365,9 @@ export class CallSession implements DurableObject {
     const line = call.transcript.find(({ id }) => id === speech.utteranceId)
     if (line) line.text = heard
     // Claude does not accept an empty message, so words nobody heard become "...".
-    const shown = heard ? `${heard}...` : '...'
-    this.caption(speech.utteranceId, 'assistant', shown, true, line?.lang)
+    const shown = `${heard.replace(/[.…]+$/, '')}...`
+    // The screen explains an empty caption in words.
+    this.caption(speech.utteranceId, 'assistant', heard && shown, true, line?.lang)
 
     const message = speech.historyIndex === undefined ? undefined : call.history[speech.historyIndex]
     if (message) {
@@ -1496,8 +1502,10 @@ export class CallSession implements DurableObject {
   }
 
   private ourVoice(call: StoredCall, on: boolean): void {
-    if (on) this.heardOurVoice = true
-    else if (this.heardOurVoice) {
+    if (on) {
+      this.heardOurVoice = true
+      for (const speech of [this.speech, ...call.recent]) if (speech?.text) speech.voiced = true
+    } else if (this.heardOurVoice) {
       this.confirmAsked(call)
       this.introductionOver(call)
       if (call.state === 'ending') this.hangUpIn(600)
