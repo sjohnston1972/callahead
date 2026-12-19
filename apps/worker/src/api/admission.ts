@@ -17,7 +17,7 @@ async function destination(env: Env, id: string, ip: string, demoPhone?: string)
   const row = await venue(env, id)
   if (demoPhone) {
     if (id !== demoId || !demoNumber(demoPhone)) throw new Failure('invalid_request')
-    return { to: demoPhone, scheduledFor: undefined }
+    return { to: demoPhone, timeZone: zone(row.timezone) ?? 'Europe/Lisbon', scheduledFor: undefined }
   }
   if (!row.google_place_id || row.do_not_call) throw new Failure('not_allowed')
   const p = await details(env, row.google_place_id, ip)
@@ -28,7 +28,7 @@ async function destination(env: Env, id: string, ip: string, demoPhone?: string)
   if (timeZone !== row.timezone) {
     await env.DB.prepare('UPDATE venues SET timezone=? WHERE id=?').bind(timeZone, id).run()
   }
-  return { to, scheduledFor: schedule(Date.now(), timeZone, p.periods) }
+  return { to, timeZone, scheduledFor: schedule(Date.now(), timeZone, p.periods) }
 }
 
 export async function admit(env: Env, s: Session, ip: string, demo: boolean, key: string, body: unknown) {
@@ -38,7 +38,7 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
   const { readingLang, questionIds, customQuestion, introduceAs, branchId } = data
   if (questionIds.length > 24 || !env.SUPPORTED_LANGUAGES.split(',').some(l => l.trim() === spokenLang))
     throw new Failure('invalid_request')
-  const { to, scheduledFor } = await destination(env, branchId, ip, 'phoneNumber' in data ? data.phoneNumber : undefined)
+  const { to, timeZone, scheduledFor } = await destination(env, branchId, ip, 'phoneNumber' in data ? data.phoneNumber : undefined)
   if (env.REAL_CALLS_ENABLED !== 'true') throw new Failure('calls_disabled')
   if (demo) await limit(env, 'demo-start', ip, 10, 86400)
 
@@ -76,7 +76,7 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
     }
     throw new Failure(reason ?? 'conflict')
   }
-  const result = await startCall(env, {callId, kind: demo ? 'demo' : 'real', to,
+  const result = await startCall(env, {callId, kind: demo ? 'demo' : 'real', to, timeZone,
     plan: { spokenLang, readingLang, questionIds, ...customQuestion && { customQuestion }, ...introduceAs && { introduceAs } },
     ...scheduledFor && { scheduledFor }}).catch(() => {
       // Even a typed exception from the port is ambiguous. Never release the key.

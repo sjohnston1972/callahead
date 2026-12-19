@@ -28,6 +28,8 @@ export interface Env {
   /** Unlocks /dev routes, which can only ring DEV_CALL_NUMBER. Removed in I1. */
   DEV_TOOLS_KEY?: string
   DEV_CALL_NUMBER?: string
+  /** The Twilio application that plays the restaurant in tests, such as AP123. Not a secret. */
+  DEV_ROBOT_APP?: string
 
   // Cloudflare resources
   ASSETS: Fetcher

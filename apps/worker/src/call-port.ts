@@ -18,6 +18,8 @@ export type NewCall = {
   /** E.164. Never goes to logs. */
   to: string
   plan: CallPlan
+  /** Of the restaurant, for example Europe/Lisbon. "Ring back at four" means four o'clock there. */
+  timeZone: string
   /** UTC. Ring at this time. If missing, ring now. */
   scheduledFor?: string
 }

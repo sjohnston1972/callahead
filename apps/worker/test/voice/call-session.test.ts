@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CallEventSchema } from '@callahead/contract'
+import { RESULT_WORDS } from '../../src/voice/phrases'
 import { fakeCall, testPlan } from './fake-call'
 
 // ---------- A pretend Claude and Twilio ----------
@@ -208,7 +209,7 @@ describe('placing a call', () => {
     ['failed', 'failed'],
   ])('a call that is %s never claims anything about the restaurant', async (twilioWord, state) => {
     const call = fakeCall()
-    await call.start()
+    await call.start({ kind: 'test' }) // rung only once
     await call.status(twilioWord, 2)
     expect(await call.state()).toMatchObject({ state, findings: [] })
   })
@@ -294,7 +295,7 @@ describe('the conversation', () => {
     const { status } = (await (await call.followUp('Do you use a separate fryer?')).json()) as { status: string }
     expect(status).toBe('accepted')
     await call.staffSay('Only the satay.')
-    expect(lastRequest()).toContain('Ask it in this turn: [F1]')
+    expect(lastRequest()).toContain('Ask it in this turn, in British English: [F1]')
     expect(call.spoken()).toContain('Thank you. Do you use a separate fryer?')
     expect(call.spoken()).not.toContain('F1')
     // Claude has written it, but nobody has heard it yet.
@@ -310,7 +311,7 @@ describe('the conversation', () => {
     await call.staffSay('Only the satay.')
     await call.relay({ type: 'interrupt', utteranceUntilInterrupt: 'Thank you. Do' })
     await call.staffSay('Sorry, what?')
-    expect(lastRequest()).toContain('Ask it in this turn: [F1]')
+    expect(lastRequest()).toContain('Ask it in this turn, in British English: [F1]')
     await call.staffSay('No.')
     expect((await call.state()).followUps[0]?.status).toBe('spoken')
   })
@@ -644,6 +645,41 @@ describe('answers', () => {
     expect(JSON.stringify(finding)).not.toContain('confirmed a separate')
   })
 
+  it.each([
+    ['lost it', [], 'A summary of all.'],
+    ['says it in other words', ['Frying oil is used for everything.'], 'A summary of all.'],
+  ])('a warning from the call never disappears: the check %s', async (_, caveats, summary) => {
+    const warning = 'The frying oil is shared.'
+    const notAsked = answer({ key: 'step_free_route', status: 'not_asked', value: 'unknown', staff_quote: '' })
+    const reviewed = { answers: [answer({ caveats }), notAsked], summary }
+    const call = await afterCall(reviewed, undefined, [answer({ caveats: [warning] })])
+    await call.alarm()
+    const end = await call.state()
+    expect(end.findings[0]).toMatchObject({ value: 'partial', caveats: [...caveats, warning] })
+    // The model's own summary may have lost it too.
+    expect(end.summaryText).toBe(`${summary} ${RESULT_WORDS['en-GB'].readWarnings}`)
+  })
+
+  it.each([
+    ['cannot be matched with what staff said', { staff_quote: 'Yes, the fryer.' }],
+    ['says that it was not asked', { status: 'not_asked', value: 'unknown', staff_quote: '' }],
+    ['says that staff did not answer', { status: 'no_answer', value: 'unknown', staff_quote: '' }],
+  ])('a danger noted during the call is still shown when the check %s', async (_, changes) => {
+    const danger = answer({ value: 'no', text: 'Staff said the fryer is shared.', caveats: ['Not sure about utensils.'] })
+    const call = await afterCall({ answers: [answer(changes)], summary: 'x' }, undefined, [danger])
+    await call.alarm()
+    expect((await call.state()).findings[0]).toMatchObject({
+      value: 'unknown', caveats: ['Staff said the fryer is shared.', 'Not sure about utensils.'], eligibleForSharing: false,
+    })
+  })
+
+  it('shows a warning once when both agree on its words', async () => {
+    const reviewed = { answers: [answer({ caveats: ['the frying oil is shared'] })], summary: 'x' }
+    const call = await afterCall(reviewed, undefined, [answer({ caveats: ['The frying oil is shared.'] })])
+    await call.alarm()
+    expect((await call.state()).findings[0]).toMatchObject({ caveats: ['the frying oil is shared'], eligibleForSharing: true })
+  })
+
   it('uses the words of the less favourable answer, and does not share it', async () => {
     const partly = answer({ value: 'partial', text: 'Staff said only the rice has none.', caveats: ['Only the rice.'] })
     const call = await afterCall({ answers: [answer({ value: 'yes', text: 'All fine.' })], summary: 'x' }, undefined, [partly])
@@ -786,7 +822,7 @@ describe('live events', () => {
 
   it('closes the stream after the last event', async () => {
     const call = fakeCall()
-    await call.start()
+    await call.start({ kind: 'test' })
     const live = (await call.ask('events')).text()
     await call.status('busy', 2)
     expect(await live).toMatch(/"state":"busy"[^\n]*\n\n$/)

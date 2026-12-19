@@ -48,6 +48,8 @@ export function testPage(): Response {
   <p id="key-row"><label>Developer key<br><input type="password" id="key" autocomplete="off"></label></p>
   <fieldset><legend>Questions to ask</legend><div class="topics">${topics}</div></fieldset>
   <p><label>Your own question (optional)<br><input type="text" id="custom" maxlength="300"></label></p>
+  <p><label>Language of the call (you read English)<br>
+    <select id="spoken"><option value="en-GB">English</option><option value="pt-PT">Portuguese</option><option value="es-ES">Spanish</option><option value="fr-FR">French</option></select></label></p>
   <p><label>Calling for a customer who<br>
     <select id="introduce"><option value="cannot_phone">can't make phone calls</option><option value="language_barrier">doesn't speak the language</option><option value="">(say nothing)</option></select></label></p>
   <button id="start">Ring my phone</button>
@@ -98,14 +100,15 @@ const messageStatus = {}
 function show(event) {
   lastSeq = event.seq
   if (event.type === 'state') {
-    $('status').textContent = event.state.replace('_', ' ') + (event.statusDetail ? ': ' + event.statusDetail : '')
+    $('status').textContent = event.state.replace('_', ' ') + (event.statusDetail ? ': ' + event.statusDetail : '') + (event.scheduledFor ? ' at ' + new Date(event.scheduledFor).toLocaleString('en-GB') : '')
     const live = event.state === 'connected'
     $('send').disabled = !live
     $('end').disabled = !(live || event.state === 'queued' || event.state === 'ringing')
     if (done.includes(event.state)) { finished = true; $('start').disabled = false; $('setup').hidden = false; showSummary() }
   } else if (event.type === 'caption') {
     row($('captions'), 'c-' + event.utteranceId, event.speaker + (event.final ? '' : ' live'),
-      event.speaker === 'staff' ? 'Restaurant' : 'CallAhead', event.original)
+      (event.speaker === 'staff' ? 'Restaurant' : 'CallAhead') + ({ pending: ' (translating)', uncertain: ' (translation may be wrong)', failed: ' (could not translate)' }[event.translationStatus] ?? ''),
+      event.translated ? event.translated + '  [' + event.original + ']' : event.original)
     $('captions').scrollTop = $('captions').scrollHeight // moves the list only, never the page
   } else if (event.type === 'finding') {
     showFinding(event.finding)
@@ -158,7 +161,7 @@ async function follow() {
 $('setup').addEventListener('submit', async (submit) => {
   submit.preventDefault()
   if (!key) { key = $('key').value.trim(); sessionStorage.setItem('key', key) }
-  const plan = { spokenLang: 'en-GB', readingLang: 'en-GB',
+  const plan = { spokenLang: $('spoken').value, readingLang: 'en-GB',
     questionIds: [...document.querySelectorAll('[name=topic]:checked')].map((box) => box.value),
     customQuestion: $('custom').value.trim() || undefined, introduceAs: $('introduce').value || undefined }
   $('start').disabled = true; $('status').textContent = 'Starting...'

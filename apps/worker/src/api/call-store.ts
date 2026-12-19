@@ -6,9 +6,6 @@ import { iso } from './common'
 // old sequence inside D1's transaction, even on retries and unknown calls.
 export async function recordCall(env: Env, r: CallReport): Promise<void> {
   const { DB } = env
-  // Standalone voice simulations have neither Worker bindings nor D1 rows.
-  // A configured Worker must propagate storage failures for retry.
-  if (!DB && env.REAL_CALLS_ENABLED === undefined) return
   const statements: D1PreparedStatement[] = []
   const guard = 'FROM calls WHERE id=? AND last_seq<?'
   const args = [r.callId, r.lastSeq]
@@ -35,4 +32,12 @@ export async function recordCall(env: Env, r: CallReport): Promise<void> {
     .bind(r.lastSeq, r.revision, r.state, r.attempt, r.scheduledFor ?? null, r.twilioCallSid ?? null,
       r.startedAt ?? null, r.endedAt ?? null, Number(!!r.result), r.result?.summaryText ?? null, iso(), ...args))
   await DB.batch(statements)
+}
+
+/** Asked again right before every real call, because the branch may have opted out while the call was waiting. */
+export async function mayRing(env: Env, callId: string): Promise<boolean> {
+  const row = await env.DB.prepare('SELECT v.do_not_call FROM calls c JOIN venues v ON v.id = c.venue_id WHERE c.id = ?')
+    .bind(callId)
+    .first<{ do_not_call: number }>()
+  return row?.do_not_call === 0
 }

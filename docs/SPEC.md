@@ -71,8 +71,14 @@ Restaurant phone
 | Handles real-time speech, interruptions, latency | Streaming tokens, interrupt handling, filler phrases, target under 1 s to first spoken word |
 | Natural call, graceful errors | IVR navigation, hold handling, "call back later", voicemail detection, honest AI disclosure, typed follow-ups |
 | Public repo with open-source licence shown at the top | MIT licence, public GitHub repo |
-| Judges can trigger a call | `/demo` route (section 12.1): judge enters their own number and plays the restaurant |
-| Demo video under 3 minutes, live call within 15 s | Section 19 |
+| Judges can trigger a call | `/demo` route (section 12.1): judge enters their own number and plays the restaurant. Or the judge rings our number (section 12.1a) |
+| The Twilio phone number is part of the entry | (656) 219-4594. It answers with the phone-in demo |
+| Free, unrestricted access for judges until judging ends, 17 Feb 2027, 01:00 GMT | Access code in the testing instructions, and higher demo limits during judging (section 15) |
+| Public YouTube video under 3 minutes that shows a live call working end to end | Section 19. Our own aim, not a rule: the live call within 15 s |
+| No third-party trademarks or music in the video without permission | Only the fictional Casa Lima. Check maps, logos and photos before publishing |
+| Repository has everything needed to install and run the project | README, finished in I2 |
+
+Checked against the official rules (as updated on 7 Dec 2026) on 19 Dec 2026. Five equally weighted criteria: technological implementation, design, potential impact, innovation, presentation. Design asks about natural calls and clear turn-taking. Judging runs from 4 to 16 Feb 2027 (Pacific Time), and judges may decide from the text, images and video alone.
 | Optional architecture write-up | README architecture section built from sections 2 and 11 |
 
 ConversationRelay is used rather than Agent Connect because Agent Connect's SDK is Python-first and Cloudflare Workers are TypeScript-first. ConversationRelay is an accepted option. Do not switch without asking Steven.
@@ -103,13 +109,14 @@ ConversationRelay is used rather than Agent Connect because Agent Connect's SDK 
 8. Call quotas and global spending caps.
 9. Judge demo mode.
 10. Warnings and caveats wherever findings are shown.
+11. Booking a table in the same call, with a confirmation email. Approved by Steven on 19 Dec 2026. Design: `docs/superpowers/specs/2026-12-19-table-booking-design.md`. Where it differs from this file, the design wins. Switched off if it is not finished by 13 Jan.
 
 ### Stretch (only if all v1 milestones pass by 13 Jan)
 1. **Inbound callback line:** a restaurant that missed the call rings the Twilio number back; the agent recognises the caller ID and resumes the open enquiry.
 2. "Show to staff" card: the user's allergies translated into the local language, full screen.
 
 ### Out of scope
-Payments, table booking, native apps, restaurant owner portal, storing call audio.
+Payments, native apps, restaurant owner portal, storing call audio.
 
 ## 6. Technology stack
 
@@ -261,7 +268,7 @@ rate_limits (
 - **Retention:** captions and typed follow-up text are deleted 30 days after the call ends, by a daily scheduled job in the Worker. This covers `caption` rows in `call_events` and `text` in `follow_ups`. Findings and the summary stay until the owner deletes them.
 - **Call log:** each call keeps its own log of what was said by both sides, with timings, for fault finding. Only the operator (Steven) can read it. It is deleted with the captions, 30 days after the call. Decided by Steven on 19 Dec 2026.
 - General system logs (Cloudflare Worker logs, error reports) and browser telemetry still exclude locations, needs, captions, question text and phone numbers, because the 30 day deletion does not reach them.
-- The agent tells the restaurant only what the question needs ("a customer with a severe peanut allergy"), never names or contact details.
+- The agent tells the restaurant only what the question needs ("a customer with a severe peanut allergy"), never names or contact details. The only exception is a booking that the user has just approved (section 5, item 11).
 
 ## 10. Allergen and access topics
 
@@ -294,7 +301,7 @@ Rules:
    <Response>
      <Connect action="https://callahead.clydeford.net/twilio/connect-ended/{callId}">
        <ConversationRelay url="wss://callahead.clydeford.net/twilio/relay/{callId}"
-         transcriptionLanguage="multi" ttsLanguage="{spoken_lang}"
+         transcriptionLanguage="{spoken_lang}" ttsLanguage="{spoken_lang}"
          interruptible="speech" dtmfDetection="true">
          <Language code="{spoken_lang}" voice="{voice}" />
          <Language code="en-GB" voice="{voice}" />
@@ -341,7 +348,7 @@ Public `CallState` values are exactly those in `Frontend.md`. Internal sub-state
 2. Always say yes if asked whether it is a robot or AI.
 3. Ask only the selected questions, one at a time, in plain words; each spoken turn under about 25 words. Question wording follows the table in `Frontend.md` screen 03.
 4. Ask typed follow-ups at the next natural pause, translated into the spoken language. Follow-ups are capped at 300 characters by the frontend. Before they are spoken, the server screens them, and the customer's own question before the call, with a pattern for contact details and a fast model that looks for names, addresses, abuse and instructions. If the screening fails, the question is not asked.
-5. Never book, agree to anything, give medical advice, or argue. Accept "I don't know" and move on.
+5. Never book (except as in section 5, item 11), agree to anything, give medical advice, or argue. Accept "I don't know" and move on.
 6. Close with a short readback for confirmation, then thank staff.
 
 ### 11.5 Tools available to the model in the call
@@ -349,10 +356,10 @@ Public `CallState` values are exactly those in `Frontend.md`. Internal sub-state
 | Tool | Effect |
 |---|---|
 | `send_digits(digits)` | Navigates a phone menu with ConversationRelay digit sending |
-| `switch_language(code)` | Changes speech and transcription language |
-| `schedule_callback(local_time_text)` | Ends politely; call returns to `queued` |
-| `mark_do_not_call()` | Branch asked not to be called again |
-| `end_call(outcome)` | Ends with a public state from 11.3 |
+| `switch_language(language)` | Changes speech and transcription language |
+| `hold()` | Staff asked us to wait: stay silent for up to 2 minutes |
+| `schedule_callback(time, days_from_today)` | Ends politely; call returns to `queued`. At most 2 times, never between 23:00 and 08:00 local time, and not in the demo |
+| `end_call(outcome)` | `completed`, `declined`, `staff_ended`, `voicemail` (no message is left) or `do_not_call` (never ring this branch again, which wins over every other outcome) |
 
 The speaking model does not take notes. In rehearsals on 19 Dec 2026, saving findings through a tool made each reply 1.3 to 2.3 s slower, and a typed question was once marked as asked when it was not. Instead:
 - **Findings:** a second fast request runs beside the conversation after each thing staff say. It updates the answers and emits `finding` events.
@@ -363,7 +370,9 @@ The speaking model does not take notes. In rehearsals on 19 Dec 2026, saving fin
 - **Interruptions:** when Twilio reports an interruption, trim the agent's last turn in the history to what was actually spoken.
 - **Latency:** target under 1 s from end of staff speech to first agent audio. If no token within 1.5 s, speak a short pre-translated filler ("Um momento, por favor").
 - **Silence:** after 30 s without a sound, ask "are you still there?". After 2 minutes, say goodbye and end the call.
-- **Hold:** raise the silence timeout; wait up to 2 minutes, then end politely.
+- **Hold:** wait up to 2 minutes in all, ask "are you still there?" 20 seconds before the end, then end politely.
+- **Machines:** Twilio's machine detection is often wrong, so it never ends a call alone. A greeting that is long, or sounds like a recording, is checked by the fast model before we introduce ourselves. If that check fails, we stay silent. We hang up after 60 seconds without a person.
+- **Before every real dial**, including retries and scheduled calls, `do_not_call` is read again. If it cannot be read, we do not ring.
 - **Errors:** model timeout over 6 s or WebSocket failure: speak a pre-translated apology and goodbye, end the call, state `failed`, keep partial findings.
 - Hard cap: 5 minutes per call.
 - **User hang-up** (`POST /api/v1/calls/:id/end`): the Durable Object asks Twilio to end the call, emits `ending`, then the final state once Twilio confirms.
@@ -378,7 +387,7 @@ The speaking model does not take notes. In rehearsals on 19 Dec 2026, saving fin
 - `GET /api/v1/calls/:id` returns the snapshot: state, `lastSeq`, final captions, findings, follow-ups, `revision`.
 
 ### 11.8 After the call
-1. Claude Sonnet writes the summary and checks every finding against the staff's original words. Unsupported findings are downgraded to `unsure` with value `unknown`. Our code enforces this: the check must quote whole sentences that staff really said, and a `yes` or `partial` must also agree with the notes made during the call by the other model. If they differ, the less favourable answer wins. If any answer was downgraded, the model's summary is replaced by a neutral one.
+1. Claude Sonnet writes the summary and checks every finding against the staff's original words. Unsupported findings are downgraded to `unsure` with value `unknown`. Our code enforces this: the check must quote whole sentences that staff really said, and a `yes` or `partial` must also agree with the notes made during the call by the other model. If they differ, the less favourable answer wins. A warning noted during the call always stays. If any answer was downgraded, the model's summary is replaced by a neutral one.
 2. Questions never reached become `not_asked`; questions asked with no reply become `no_answer`. Unknown is never converted to no.
 3. Eligibility for sharing: findings with status `answered` or `unsure` and no personal text are `eligibleForSharing`. Personal text is found by a pattern for contact details and by the check after the call, which also looks for names. Custom-question findings are never eligible.
 4. Increment `revision`. State `complete`.
@@ -392,8 +401,18 @@ These items add to or change `Frontend.md`. The web agent implements them using 
 - The demo account sees only the demo branch calls started from the same browser session, so judges cannot see each other's captions.
 - Fields: phone number with country picker (E.164), "Language you will answer in" (English or Portuguese), a fixture branch "Casa Lima (demo)", the standard question selector, and a required checkbox "I agree to receive one automated call to this number".
 - "Start demo call" goes to the standard `/calls/:id/live` screen. The page states clearly that the agent will call the number entered and the judge plays the restaurant.
-- Limits: 5 demo calls per number per day, 50 demo calls per day in total. Demo findings attach only to the demo branch and can never be published.
+- Limits: see section 15. Demo findings attach only to the demo branch and can never be published.
 - Simulated (mock) calls are labelled "Simulated call"; demo calls are labelled "Demo call to your phone". Neither label appears on real calls.
+
+### 12.1a Phone-in demo
+Decided by Steven on 19 Dec 2026. Built in I1.
+- Our Twilio number answers. A short welcome says that this is an automated demo, that the call is turned into text, and that the caller plays the restaurant.
+- The agent then runs its normal call in English with five set questions (the same five as Scenario A). The caller can ask for another supported language.
+- At the end, the agent reads out a short summary of what the diner would see.
+- It never rings the caller back, and its findings attach only to the demo branch and are never published.
+- The caller's number is never shown, logged or stored. A keyed hash of it is kept for at most one day, only to count calls.
+- It shares the demo limits of section 15 with `/demo`. Over a limit, the caller hears a polite message with the website address.
+- Retention is the same as for every other call.
 
 ### 12.2 Topic list
 Replace the allergen selection list in `Frontend.md` screen 03 with section 10 of this file. Question wording for added topics follows the same pattern as the existing table.
@@ -449,6 +468,7 @@ The confirmation before "Start call" shows quota use, for example "Uses 1 of you
 
 - Real calls require sign-in. Quota: 3 calls per user per day, 10 per month.
 - Global cap: 30 real calls per day (config). When reached, "Start call" is disabled with an explanation.
+- Demo calls, web and phone-in together: 5 per number per day and 50 per day in total. From 24 Jan 2027 until judging ends on 17 Feb 2027, 01:00 GMT: 20 per number and 100 in total. Then back to 5 and 50. Measure the real cost of a call before raising them, and keep enough Twilio credit for judging.
 - A branch checked by phone in the last 14 days shows existing reports first; calling again needs explicit confirmation.
 - Respect `do_not_call`.
 - Validate `X-Twilio-Signature` on every Twilio webhook and on the ConversationRelay WebSocket upgrade where Twilio supplies it.
@@ -466,6 +486,7 @@ Browser-facing routes: `Frontend.md` "Proposed Worker contract" plus section 12.
 | POST | `/twilio/amd/:callId` | Answering machine detection result |
 | POST | `/twilio/connect-ended/:callId` | ConversationRelay session ended |
 | GET (WebSocket) | `/twilio/relay/:callId` | ConversationRelay |
+| POST | `/twilio/inbound` | Somebody rings our number: the phone-in demo (section 12.1a) |
 
 ## 17. Configuration and secrets
 
@@ -508,9 +529,9 @@ Cross-review: no agent reviews its own work. Codex reviews Track W; AGY reviews 
 | 23 Dec | **V1:** echo call. Done when Steven's mobile rings and the agent repeats what he says | **W1:** app shell, design system tokens, Explore and Website check on Lisbon fixtures | **D1:** D1 schema, auth, session, Places search, photos proxy |
 | 30 Dec | **V2:** English script, tools, findings, SSE events, follow-ups. Done when Steven plays staff and captions, findings and a follow-up appear live on the test page (below) | **W2:** Ask the restaurant, Live call (mock stream), Call summary | **D2:** website check, branch evidence, corrections |
 | 6 Jan | **V3:** Portuguese calls, translation, phone menus, hold, voicemail, call-back-later, hang-up. Done when the section 18.4 script passes | **W3:** Share, Saved, Calls, Preferences, Sign-in, `/demo`; Frontend.md acceptance tests 1 to 4 on mocks | **D3:** POST /calls quota and idempotency, snapshot, preview, publish, withdraw |
-| 13 Jan | **I1 integration (Claude Code):** mocks off in production build, `REAL_CALLS_ENABLED` on for demo and Steven's account, full Lisbon journey end to end with a real call | | |
+| 13 Jan | **I1 integration (Claude Code):** mocks off in production build, `REAL_CALLS_ENABLED` on for demo and Steven's account, full Lisbon journey end to end with a real call, and the phone-in demo. Done when Steven also rings our number, plays the restaurant and hears the summary | | |
 | 20 Jan | **I2:** Frontend.md acceptance tests 5 and 6, accessibility pass, a friend completes `/demo` cold, README with architecture section, stretch items only if everything passes | | |
-| 24 Jan | **I3:** demo video, Devpost submission, judge access code checked | | |
+| 24 Jan | **I3:** demo video, Devpost submission with the phone number and the access code, judge access code checked, demo limits raised for judging | | |
 
 **V2 test page:** the real frontend stays on mocks until I1, so Track V builds a plain page at `/dev/call-test` showing live captions, findings and a follow-up box. It is served only when `DEV_TOOLS_ENABLED=true` and is deleted in I1.
 
