@@ -30,10 +30,14 @@ export function parseRelayMessage(raw: string | ArrayBuffer): RelayMessage | nul
   }
 }
 
-/**
- * A description that is safe to log: what happened and how long the text was,
- * never the words themselves.
- */
+/** What was said, for the call's own log. Never send this to console. */
+export function spokenText(message: RelayMessage): string | undefined {
+  if (message.type === 'prompt') return message.voicePrompt
+  if (message.type === 'interrupt') return message.utteranceUntilInterrupt
+  return undefined
+}
+
+/** What happened and how long the text was, without the words themselves. */
 export function describe(message: RelayMessage): string {
   switch (message.type) {
     case 'prompt':

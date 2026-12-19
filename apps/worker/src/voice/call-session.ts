@@ -3,7 +3,7 @@
 import { LanguageSchema, PhoneNumberSchema } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
-import { describe, echoReply, parseRelayMessage } from './relay-messages'
+import { describe, echoReply, parseRelayMessage, spokenText } from './relay-messages'
 import { createCall, relayTwiml } from './twilio'
 
 const StartSchema = z.object({ callId: z.string(), to: PhoneNumberSchema, spokenLang: LanguageSchema })
@@ -17,6 +17,8 @@ type StoredCall = {
   /** Twilio numbers its status updates, because they can arrive out of order. */
   statusSequence: number
 }
+
+type LogLine = { at: number; event: string; text?: string }
 
 const StatusSchema = z.object({ status: z.string(), sequence: z.number().int().nonnegative() })
 
@@ -75,6 +77,8 @@ export class CallSession implements DurableObject {
       twilioStatus: 'queued',
       statusSequence: -1,
     })
+    const days = Number(this.env.CAPTION_RETENTION_DAYS)
+    await this.ctx.storage.setAlarm(Date.now() + days * 24 * 60 * 60 * 1000)
     try {
       const sid = await createCall(this.env, input.callId, input.to)
       await this.update(() => ({ twilioCallSid: sid }))
@@ -88,6 +92,11 @@ export class CallSession implements DurableObject {
     }
   }
 
+  /** Runs when the retention time is up: deletes everything about this call. */
+  async alarm(): Promise<void> {
+    await this.ctx.storage.deleteAll()
+  }
+
   private openRelay(): Response {
     // One phone call has one media connection.
     if (this.ctx.getWebSockets().length > 0) return new Response('Already connected', { status: 409 })
@@ -97,25 +106,29 @@ export class CallSession implements DurableObject {
     return new Response(null, { status: 101, webSocket: client })
   }
 
-  /** Adds a line to this call's timeline. Never pass it speech or phone numbers. */
-  private note(event: string): void {
+  /**
+   * Adds a line to this call's own log. `text` is what was said. It is kept here
+   * and nowhere else, so that alarm() can delete it.
+   */
+  private note(event: string, text?: string): void {
     // Each line has its own key, so lines written at the same moment cannot overwrite each other.
     const key = `log:${Date.now()}:${crypto.randomUUID()}`
-    void this.ctx.storage.put(key, { at: Date.now(), event })
+    void this.ctx.storage.put(key, { at: Date.now(), event, text })
   }
 
-  private async timeline(): Promise<{ at: number; event: string }[]> {
-    const lines = await this.ctx.storage.list<{ at: number; event: string }>({ prefix: 'log:' })
+  private async timeline(): Promise<LogLine[]> {
+    const lines = await this.ctx.storage.list<LogLine>({ prefix: 'log:' })
     return [...lines.values()]
   }
 
   webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer): void {
     const message = parseRelayMessage(raw)
     if (!message) return this.note('message not understood')
-    this.note(describe(message))
+    this.note(describe(message), spokenText(message))
     for (const reply of echoReply(message)) {
       socket.send(JSON.stringify(reply))
-      this.note(reply.type === 'text' ? `sent ${reply.token.length} characters, lang=${reply.lang}` : 'sent end')
+      if (reply.type === 'text') this.note(`sent ${reply.token.length} characters, lang=${reply.lang}`, reply.token)
+      else this.note('sent end')
     }
   }
 

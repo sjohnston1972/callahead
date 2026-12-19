@@ -28,7 +28,7 @@ Claude Code makes the commits. Leave your changes uncommitted in your worktree.
 - Never open `.env` or `.dev.vars` files, in this folder or any other.
 - Never commit secrets. Use `.dev.vars` locally; it is in `.gitignore`.
 - Never put provider keys in Vite variables or browser code.
-- Never log locations, needs, captions or question text.
+- Never write locations, needs, captions, question text or phone numbers to system logs (`console`) or telemetry. What was said on a call goes only in that call's own log, which is deleted after 30 days.
 - Real outbound calls stay disabled (`REAL_CALLS_ENABLED=false`) unless the task prompt says otherwise.
 
 ## Code style

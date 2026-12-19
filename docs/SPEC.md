@@ -256,10 +256,11 @@ rate_limits (
 
 **Privacy rules**
 - Public reports contain branch, date, source and the selected sanitised findings with their caveats. Never identity, preferences, custom question text, transcripts, captions or audio.
-- Captions and follow-ups are visible only to the call owner.
+- In the app, captions and follow-ups are visible only to the call owner.
 - No call audio is stored. Twilio recording stays off.
 - **Retention:** captions and typed follow-up text are deleted 30 days after the call ends, by a daily scheduled job in the Worker. This covers `caption` rows in `call_events` and `text` in `follow_ups`. Findings and the summary stay until the owner deletes them.
-- Logs and telemetry exclude locations, needs, captions and question text.
+- **Call log:** each call keeps its own log of what was said by both sides, with timings, for fault finding. Only the operator (Steven) can read it. It is deleted with the captions, 30 days after the call. Decided by Steven on 19 Dec 2026.
+- General system logs (Cloudflare Worker logs, error reports) and browser telemetry still exclude locations, needs, captions, question text and phone numbers, because the 30 day deletion does not reach them.
 - The agent tells the restaurant only what the question needs ("a customer with a severe peanut allergy"), never names or contact details.
 
 ## 10. Allergen and access topics
@@ -426,6 +427,7 @@ The confirmation before "Start call" shows quota use, for example "Uses 1 of you
 - **Findings older than 90 days:** "May be out of date".
 - **Google listing:** "From the Google listing. Not checked by CallAhead."
 - **Severe allergy topics selected:** "If you carry emergency medication, keep it with you."
+- **Before the first call, also:** "We keep the text of your call for 30 days. The person who runs CallAhead can read it to fix faults."
 - **Before the first call:** the agent says it is automated, and nothing is published unless the user chooses to.
 - Caveats are locked to their findings in previews and published reports, as `Frontend.md` requires.
 
