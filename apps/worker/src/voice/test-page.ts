@@ -115,9 +115,16 @@ function show(event) {
 }
 
 async function showSummary() {
-  const reply = await api('calls/' + callId)
-  if (!reply.ok) return
-  const end = await reply.json()
+  const id = callId
+  const reply = await api('calls/' + id).catch(() => undefined)
+  const end = reply?.ok ? await reply.json().catch(() => undefined) : undefined
+  if (id !== callId) return // another call has started since
+  if (!end) {
+    // Answers that we cannot check must not stay on the page.
+    $('findings').replaceChildren()
+    $('summary').textContent = 'Could not load the checked answers.'
+    return
+  }
   $('summary').textContent = end.summaryText ?? ''
   // Only checked answers stay on the page.
   $('findings').replaceChildren()

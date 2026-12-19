@@ -330,6 +330,29 @@ describe('the conversation', () => {
     expect((await call.state()).followUps[0]?.status).toBe('accepted')
   })
 
+  it('does not count half a question as asked when we were stopped while sending it', async () => {
+    const call = await connected({ pieces: ['[F1] Is there', ' a', ' ramp?'], never: true }, 'Pardon?')
+    await call.followUp('Is there a ramp?')
+    const first = call.staffSay('Yes.')
+    await vi.waitFor(() => expect(call.spoken()).toContain('Is there a'))
+    await call.staffSay('Wait.')
+    await first
+    expect((await call.state()).followUps[0]?.status).toBe('accepted')
+  })
+
+  it.each([
+    ['has not started', [], 'accepted'],
+    ['has started', ['on'] as const, 'spoken'],
+  ])('when both speeches start alike and the new one %s, the question is %s', async (_, voice, status) => {
+    const call = await connected('Thank you. [F1] Is there a ramp?', 'Thank you. Is there a step?')
+    await call.followUp('Is there a ramp?')
+    await call.staffSay('Yes.')
+    await call.staffSay('Wait.')
+    for (const value of voice) await call.voice(value)
+    await call.relay({ type: 'interrupt', utteranceUntilInterrupt: 'Thank you.' })
+    expect((await call.state()).followUps[0]?.status).toBe(status)
+  })
+
   it('corrects the right speech when an interruption is reported late', async () => {
     const call = await connected('Right. [F1] Do you use a separate fryer?', 'Is there a step-free route?', 'Sorry.')
     await call.followUp('Do you use a separate fryer?')
@@ -594,9 +617,21 @@ describe('answers', () => {
     expect((await call.state()).findings[0]).toMatchObject({ status, value: 'unknown' })
   })
 
+  it('does not fall back on old good news when a correction is unclear', async () => {
+    const call = await connected('Thank you.', 'Thank you.')
+    const yes = answer({ value: 'yes', staff_quote: 'Yes, it is separate.' })
+    notes = [{ answers: [yes] }, { answers: [yes, answer({ value: 'no' })] }]
+    review = { answers: [yes], summary: 'x' }
+    await call.staffSay('Yes, it is separate.')
+    await call.staffSay('Sorry, no, it is shared.')
+    await call.hangUp()
+    await call.alarm()
+    expect((await call.state()).findings[0]).toMatchObject({ status: 'unsure', value: 'unknown', eligibleForSharing: false })
+  })
+
   it('ignores notes that contradict each other', async () => {
     const call = await afterCall({ answers: [answer({ value: 'yes' })], summary: 'x' }, undefined, [answer({ value: 'no' }), answer({ value: 'yes' })])
-    expect((await call.state()).findings).toEqual([])
+    expect((await call.state()).findings).toMatchObject([{ status: 'unsure', value: 'unknown' }])
     await call.alarm()
     expect((await call.state()).findings[0]).toMatchObject({ status: 'unsure', value: 'unknown' })
   })

@@ -111,6 +111,8 @@ type Speech = {
   /** How much of `text` is already in the history, and the place of the last part. */
   saved: number
   historyIndex?: number
+  /** False if we were stopped before all of it was sent. */
+  complete: boolean
   /** Typed questions in this speech, and where each one starts. */
   asked: { label: string; from: number }[]
 }
@@ -639,7 +641,7 @@ export class CallSession implements DurableObject {
     }
     this.save()
     this.heardOurVoice = false
-    const speech: Speech = { utteranceId: crypto.randomUUID(), text: '', saved: 0, asked: [] }
+    const speech: Speech = { utteranceId: crypto.randomUUID(), text: '', saved: 0, complete: false, asked: [] }
     this.speech = speech
     const lang = call.plan.spokenLang
 
@@ -721,6 +723,7 @@ export class CallSession implements DurableObject {
         call.history.push({ role: 'user', content: call.toolResults })
         call.toolResults = []
       }
+      speech.complete = true
       this.endSpeech(call, speech)
       if (call.outcome) {
         if (!speech.text) this.sayFixed(call, PHRASES.goodbye)
@@ -762,6 +765,8 @@ export class CallSession implements DurableObject {
     // The report can arrive after we have started the next reply. So find the speech that these words belong to.
     const current = this.speech?.text ? [this.speech] : []
     const speeches = [...current, ...call.recent]
+    // Until our voice has started again, staff can only have cut off the older one.
+    if (!this.heardOurVoice) speeches.reverse()
     const speech = speeches.find(({ text }) => heard && text.trim().startsWith(heard)) ?? speeches[0]
     if (!speech) return
     if (speech === this.speech) this.stopTurn()
@@ -790,7 +795,8 @@ export class CallSession implements DurableObject {
       // The question runs to the next question mark. A missing last letter or two does not matter.
       const length = speech.text.slice(from).search(/[?]/)
       const end = length < 0 ? speech.text.trimEnd().length : from + length
-      const status = end > from && Math.min(heard, speech.text.length) >= end - 2 ? 'spoken' : 'accepted'
+      const sent = length >= 0 || (speech.complete && end > from)
+      const status = sent && Math.min(heard, speech.text.length) >= end - 2 ? 'spoken' : 'accepted'
       if (followUp.status !== status) this.setFollowUp(followUp, status)
     }
   }
