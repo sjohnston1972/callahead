@@ -4,7 +4,7 @@ import {
 } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
-import { encoder, Failure, hash, iso, limit } from './common'
+import { dailyLimit, encoder, Failure, hash, iso, limit } from './common'
 
 const CARD_FIELDS = [
   'places.id', 'places.displayName', 'places.addressComponents', 'places.location',
@@ -103,7 +103,10 @@ const findings = z.array(PublicFindingSchema)
 const publication = z.union([findings, z.object({ findings }).transform(r => r.findings)])
 function classify(topics: Topic[], rows: { published_json: string }[]) {
   if (!topics.length) return 'not_filtered'
-  const answers = rows.flatMap(r => publication.parse(JSON.parse(r.published_json)))
+  const answers = rows.flatMap(r => {
+    try { return publication.safeParse(JSON.parse(r.published_json)).data ?? [] }
+    catch { return [] }
+  })
   let match = true
   for (const topic of new Set(topics)) {
     const values = new Set(answers.filter(a => a.topic === topic).map(a => a.value))
@@ -116,8 +119,13 @@ function classify(topics: Topic[], rows: { published_json: string }[]) {
 }
 
 const languages = new Map([['PT', 'pt-PT'], ['ES', 'es-ES'], ['FR', 'fr-FR'], ['GB', 'en-GB']])
+export function spokenLanguage(env: Env, country: string) {
+  const language = languages.get(country)
+  return language && env.SUPPORTED_LANGUAGES.split(',').some(s => s.trim() === language) ? language : null
+}
 export async function search(env: Env, ip: string, data: z.output<typeof SearchRequestSchema>) {
   await limit(env, 'search', ip, 30, 60)
+  await dailyLimit(env, 'searches', ip)
   const key = await encryptionKey(env.SESSION_SECRET)
   const { coordinates, city, query, topics, cursor } = data
   const body = {
@@ -155,12 +163,12 @@ export async function search(env: Env, ip: string, data: z.output<typeof SearchR
         timezone=coalesce(excluded.timezone,venues.timezone),
         default_spoken_lang=CASE WHEN excluded.country_code IS NULL THEN venues.default_spoken_lang
           ELSE excluded.default_spoken_lang END RETURNING id`)
-        .bind(crypto.randomUUID(), p.id, country, p.timeZone?.id ?? null, languages.get(country ?? '') ?? null, iso())
+        .bind(crypto.randomUUID(), p.id, country, p.timeZone?.id ?? null, spokenLanguage(env, country ?? ''), iso())
     }))
     const ids = branches.map(b => z.string().parse(b.results[0]?.id))
     const placeholders = ids.map(() => '?').join(',')
-    const checks = await env.DB.prepare(`SELECT id,(SELECT status FROM website_checks WHERE venue_id=venues.id
-      ORDER BY checked_at DESC NULLS FIRST,rowid DESC LIMIT 1) AS status FROM venues WHERE id IN (${placeholders})`)
+    const checks = await env.DB.prepare(`SELECT id,(SELECT effective FROM check_status WHERE venue_id=venues.id
+      ORDER BY checked_at DESC,sequence DESC LIMIT 1) AS status FROM venues WHERE id IN (${placeholders})`)
       .bind(...ids).all<{ id: string; status: string | null }>()
     const reports = topics.length ? (await env.DB.prepare(`SELECT venue_id,published_json FROM reports
       WHERE withdrawn_at IS NULL AND published_at IS NOT NULL AND venue_id IN (${placeholders})`)
@@ -169,21 +177,10 @@ export async function search(env: Env, ip: string, data: z.output<typeof SearchR
       const id = ids[index]
       const filterResult = classify(topics, reports.filter(r => r.venue_id === id))
       if (!filterResult) continue
-      const first = p.photos[0]
-      const attributions = first?.authorAttributions.map(a => ({
-        name: a.displayName, url: HttpsUrlSchema.safeParse(a.uri?.startsWith('//') ? 'https:' + a.uri : a.uri).data,
-      })) ?? []
       results.push({
-        id, name: p.displayName.text, cuisine: p.primaryTypeDisplayName?.text ?? null,
-        neighbourhood: p.addressComponents.find(c =>
-          c.types.some(t => ['neighborhood', 'sublocality'].includes(t))
-        )?.longText ?? null,
+        id, ...await presentation(p, key),
         websiteStatus: checks.results.find(c => c.id === id)?.status ?? 'not_checked', filterResult,
         distanceMetres: coordinates && p.location ? distance(coordinates, p.location) : undefined,
-        photo: first ? {
-          ref: await seal(key, 'photo', { name: first.name, expiresAt: Date.now() + 86400000, attributions }),
-          attributions,
-        } : null,
       })
     }
   }
@@ -191,4 +188,85 @@ export async function search(env: Env, ip: string, data: z.output<typeof SearchR
     results,
     nextCursor: nextPageToken ? await seal(key, purpose, nextPageToken) : null,
   }), { headers: { 'Cache-Control': 'no-store' } })
+}
+
+async function presentation(p: Omit<z.infer<typeof placeSchema>, 'id'>, key: CryptoKey) {
+  const first = p.photos[0]
+  const attributions = first?.authorAttributions.map(a => ({
+    name: a.displayName, url: HttpsUrlSchema.safeParse(a.uri?.startsWith('//') ? 'https:' + a.uri : a.uri).data,
+  })) ?? []
+  return {
+    name: p.displayName.text, cuisine: p.primaryTypeDisplayName?.text ?? null,
+    neighbourhood: p.addressComponents.find(c =>
+      c.types.some(t => ['neighborhood', 'sublocality'].includes(t))
+    )?.longText ?? null,
+    photo: first ? {
+      ref: await seal(key, 'photo', { name: first.name, expiresAt: Date.now() + 86400000, attributions }),
+      attributions,
+    } : null,
+  }
+}
+
+const DETAIL_FIELDS = [
+  'displayName', 'formattedAddress', 'addressComponents', 'primaryTypeDisplayName', 'photos',
+  'timeZone', 'internationalPhoneNumber', 'websiteUri', 'accessibilityOptions',
+].join(',')
+const website = z.object({ websiteUri: z.string().optional() })
+const detail = placeSchema.omit({ id: true, location: true }).extend({
+  ...website.shape, formattedAddress: z.string(), internationalPhoneNumber: z.string().optional(),
+  accessibilityOptions: z.object({
+    wheelchairAccessibleEntrance: z.boolean().optional(),
+    wheelchairAccessibleRestroom: z.boolean().optional(),
+    wheelchairAccessibleSeating: z.boolean().optional(),
+  }).optional()
+})
+
+async function lookup(env: Env, id: string, fields: string, signal?: AbortSignal) {
+  const response = await fetch(base + 'places/' + encodeURIComponent(id), {
+    headers: { 'X-Goog-Api-Key': env.GOOGLE_PLACES_API_KEY, 'X-Goog-FieldMask': fields },
+    signal, redirect: 'manual',
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new Failure(response.status === 404 ? 'not_found' : 'internal')
+  }
+  return response.json()
+}
+
+export async function websiteFor(env: Env, id: string, signal: AbortSignal) {
+  return website.parse(await lookup(env, id, 'websiteUri', signal)).websiteUri
+}
+
+// A page asks again every few seconds while a website check runs. Google charges for each look-up,
+// so an answer is kept in memory for one minute. It is never stored.
+type Details = Awaited<ReturnType<typeof lookUpDetails>>
+const recent = new WeakMap<D1Database, Map<string, { until: number; value: Details }>>()
+
+export async function details(env: Env, id: string, ip: string): Promise<Details> {
+  const known = recent.get(env.DB) ?? new Map<string, { until: number; value: Details }>()
+  recent.set(env.DB, known)
+  const now = Date.now()
+  for (const [key, { until }] of known) if (until <= now) known.delete(key)
+  const found = known.get(id)
+  if (found) return found.value
+  await dailyLimit(env, 'details', ip)
+  const value = await lookUpDetails(env, id)
+  known.set(id, { until: now + 60000, value })
+  return value
+}
+
+async function lookUpDetails(env: Env, id: string) {
+  const p = detail.parse(await lookup(env, id, DETAIL_FIELDS))
+  const flags = p.accessibilityOptions
+  return {
+    ...await presentation(p, await encryptionKey(env.SESSION_SECRET)),
+    country: p.addressComponents.find(c => c.types.includes('country'))?.shortText,
+    zone: p.timeZone?.id, address: p.formattedAddress, site: p.websiteUri,
+    phone: Boolean(p.internationalPhoneNumber?.trim()),
+    googleListing: flags ? {
+      wheelchairEntrance: flags.wheelchairAccessibleEntrance ?? null,
+      wheelchairToilet: flags.wheelchairAccessibleRestroom ?? null,
+      wheelchairSeating: flags.wheelchairAccessibleSeating ?? null,
+    } : null,
+  }
 }

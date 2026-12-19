@@ -52,13 +52,30 @@ export async function limit(env: Env, scope: string, identity: string, max: numb
   if (count > max) throw new Failure('rate_limited', start + seconds - now)
 }
 
+/**
+ * Work that costs money has a limit per visitor and one for the whole site, each per UTC day.
+ * The visitor limit comes first, so one visitor cannot use up the day for everybody else.
+ */
+const DAILY = {
+  searches: { visitor: 40, site: 100 },
+  details: { visitor: 80, site: 200 },
+  photos: { visitor: 400, site: 800 },
+  checks: { visitor: 20, site: 50 },
+  emails: { visitor: 10, site: 60 },
+}
+export async function dailyLimit(env: Env, work: keyof typeof DAILY, ip: string) {
+  const { visitor, site } = DAILY[work]
+  await limit(env, 'daily-' + work, ip, visitor, 86400)
+  await limit(env, 'daily-' + work, 'whole site', site, 86400)
+}
+
 const saved = z.object({ status: z.int(), headers: z.record(z.string(), z.string()), body: z.string().nullable() })
 
 // Reserve before doing any work, including across isolates. Only for JSON or empty responses.
 // On ambiguous failure keep the reservation: a call may already have started.
 export async function idempotent(db: D1Database, owner: string, route: string, key: string,
   action: () => Promise<Response>): Promise<Response> {
-  input(z.string().trim().min(1).max(256), key)
+  key = input(z.string().trim().min(1).max(256), key)
   const now = Date.now()
   const scope = [owner, route, key]
   const claimed = await db.prepare(`INSERT INTO idempotency_keys(owner,route,key,created_at)
@@ -90,9 +107,10 @@ export async function idempotent(db: D1Database, owner: string, route: string, k
   for (const delay of [0, 20, 40, 80, 160, 320, 640, 1280]) {
     if (delay) await new Promise(resolve => setTimeout(resolve, delay))
     const row = await db.prepare('SELECT response_json FROM idempotency_keys ' + where)
-      .bind(...scope).first<string>('response_json')
-    if (row) {
-      const data = saved.parse(JSON.parse(row))
+      .bind(...scope).first<{ response_json: string | null }>()
+    if (!row) break
+    if (row.response_json) {
+      const data = saved.parse(JSON.parse(row.response_json))
       return new Response(data.body, data)
     }
   }

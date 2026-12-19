@@ -7,12 +7,12 @@ workers_dev = false
 preview_urls = false
 routes = [{ pattern = "callahead.clydeford.net", custom_domain = true }]
 
-# Static files for the app. These paths always reach the Worker first.
+# Static files for the app. Every request reaches the Worker first, so it can send http to https.
 [assets]
 binding = "ASSETS"
 directory = "../web/dist"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*", "/twilio/*", "/dev/*"]
+run_worker_first = true
 
 [vars]
 APP_HOST = "callahead.clydeford.net"

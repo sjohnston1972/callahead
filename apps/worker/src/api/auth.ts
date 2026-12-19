@@ -4,7 +4,7 @@ import {
 } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
-import { encoder, Failure, hash, input, iso, limit, logUnexpected, randomToken } from './common'
+import { dailyLimit, encoder, Failure, hash, input, iso, limit, logUnexpected, randomToken } from './common'
 
 const cookieName = '__Host-callahead'
 const lifetime = 30 * 86400
@@ -92,6 +92,7 @@ export async function magic(env: Env, ip: string, data: MagicLinkRequest) {
   const path = input(LocalPathSchema.refine(s => ! /\p{Cc}/u.test(s)), data.returnTo ?? '/')
   await limit(env, 'magic-ip', ip, 10, 900)
   await limit(env, 'magic-email', email, 3, 900)
+  await dailyLimit(env, 'emails', ip)
   const token = randomToken()
   await env.DB.prepare('INSERT INTO sign_in_tokens(token_hash,email,return_to,expires_at) VALUES(?,?,?,?)')
     .bind(await hash(token), email, path, iso(Date.now() + 900000)).run()

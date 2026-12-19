@@ -1,0 +1,102 @@
+import {
+  BranchDetailSchema, CheckStartedSchema, CorrectionSchema, PublicReportSchema,
+  type CorrectionRequest,
+} from '@callahead/contract'
+import type { Env } from '../env'
+import { automatic, evidence, start } from './checks'
+import { address } from './crawl'
+import { Failure, iso, limit } from './common'
+import { details, spokenLanguage } from './places'
+
+type Venue = {
+  google_place_id: string | null; country_code: string | null; timezone: string | null
+  default_spoken_lang: string | null; do_not_call: number
+}
+async function venue(env: Env, id: string) {
+  const row = await env.DB.prepare('SELECT * FROM venues WHERE id=?').bind(id).first<Venue>()
+  if (!row) throw new Failure('not_found')
+  return row
+}
+
+async function reports(env: Env, id: string) {
+  const rows = await env.DB.prepare(`SELECT id,observed_at AS observedAt,published_at AS publishedAt,published_json
+    FROM reports WHERE venue_id=? AND published_at IS NOT NULL AND withdrawn_at IS NULL ORDER BY published_at DESC`)
+    .bind(id).all<{ id: string; observedAt: string; publishedAt: string; published_json: string }>()
+  return rows.results.flatMap(({ published_json, ...row }) => {
+    try {
+      const stored = JSON.parse(published_json)
+      const fields = Array.isArray(stored) ? { findings: stored } : stored
+      const parsed = PublicReportSchema.safeParse({ ...fields, ...row, source: 'staff', branchId: id })
+      return parsed.success ? [parsed.data] : []
+    } catch { return [] }
+  })
+}
+
+const defaults = new Map([['GB','Europe/London'], ['PT','Europe/Lisbon'], ['ES','Europe/Madrid'], ['FR','Europe/Paris']])
+function zone(value?: string | null) {
+  if (!value) return
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value })
+    return value
+  } catch { return }
+}
+
+export async function branch(env: Env, ctx: ExecutionContext, id: string, ip: string) {
+  const row = await venue(env, id)
+  const place = row.google_place_id
+  await limit(env, 'details', ip, 60, 60)
+  const p = place ? await details(env, place, ip) : null
+  const country = p?.country ?? row.country_code ?? ''
+  const knownZone = zone(p?.zone) ?? zone(row.timezone)
+  const timeZone = knownZone ?? defaults.get(country)
+  if (!timeZone) throw new Failure('internal')
+  const defaultSpokenLang = country ? spokenLanguage(env, country) : row.default_spoken_lang
+  if (place && p) {
+    await env.DB.prepare('UPDATE venues SET country_code=?,timezone=?,default_spoken_lang=? WHERE id=?')
+      .bind(country || null, knownZone ?? null, defaultSpokenLang, id).run()
+    await automatic(env, ctx, ip, id, place, p.site)
+  }
+  const lastPhoneCheckAt = await env.DB.prepare(`SELECT max(ended_at) AS last FROM calls
+    WHERE venue_id=? AND is_demo=0 AND state='complete'`).bind(id).first<string>('last')
+  const count = await env.DB.prepare('SELECT count(*) AS n FROM calls WHERE is_demo=0 AND created_at>=?')
+    .bind(iso().slice(0,10)).first<number>('n')
+  const reason = !p?.phone ? 'no_phone_number' : row.do_not_call ? 'do_not_call'
+    : !country || !defaultSpokenLang ? 'unsupported_country' : env.REAL_CALLS_ENABLED !== 'true' ? 'calls_disabled'
+    : (count ?? 0) >= Number(env.GLOBAL_CALLS_PER_DAY) ? 'daily_cap_reached' : undefined
+  const corrections = await env.DB.prepare(`SELECT id,target_type AS targetType,target_id AS targetId,
+    topic,text,created_at AS createdAt FROM community_corrections WHERE venue_id=? AND hidden=0 ORDER BY created_at DESC`)
+    .bind(id).all()
+  return Response.json(BranchDetailSchema.parse({
+    id, name: p?.name ?? '', address: p?.address ?? '', neighbourhood: p?.neighbourhood ?? null,
+    cuisine: p?.cuisine ?? null, photo: p?.photo ?? null, googleListing: p?.googleListing ?? null,
+    websiteUrl: p?.site ? address(p.site, undefined, env.APP_HOST)?.href ?? null : null, timeZone, defaultSpokenLang, isDemo: !place,
+    calling: { available: !reason, reason, lastPhoneCheckAt },
+    website: await evidence(env, id), reports: await reports(env, id),
+    corrections: corrections.results.map(c => ({ ...c, targetId: c.targetId ?? undefined, topic: c.topic ?? undefined })),
+  }), { headers: { 'Cache-Control': 'no-store' } })
+}
+
+export async function check(env: Env, ctx: ExecutionContext, id: string, ip: string) {
+  const status = await start(env, ctx, ip, id, (await venue(env,id)).google_place_id)
+  return Response.json(CheckStartedSchema.parse({ status }), { status: 202 })
+}
+
+export async function correct(env: Env, id: string, ip: string, user: string | null, data: CorrectionRequest) {
+  await limit(env, 'corrections', ip, 5, 3600)
+  await venue(env, id)
+  const { targetType, targetId, topic, text } = data
+  const normalized = text.normalize('NFKC').replace(/\p{Cf}/gu, '')
+  const withoutDates = normalized.replace(/\b(?:\d{4}-\d\d-\d\d|\d{1,2}[/.-]\d{1,2}[/.-](?:\d{4}|\d\d))\b/g, ' ')
+  if (/@|https?:|www\.|:\/\//iu.test(normalized) ||
+    /[\p{L}\d-]+[.。](?!\p{Lu}\p{Ll}+\b)[\p{L}]{2,}/u.test(normalized) ||
+    /(?:\p{Nd}[\s().+\p{Pd}/]*){7}/u.test(withoutDates))
+    throw new Failure('invalid_request')
+  const valid = targetType === 'report' ? (await reports(env,id)).some(r => r.id === targetId)
+    : targetType === 'website_claim' ? (await evidence(env,id)).claims.some(c => c.id === targetId)
+    : targetId === undefined || targetId === id
+  if (!valid) throw new Failure('invalid_request')
+  const correction = CorrectionSchema.parse({ ...data, id: crypto.randomUUID(), createdAt: iso() })
+  await env.DB.prepare(`INSERT INTO community_corrections(id,venue_id,user_id,target_type,target_id,topic,text,created_at)
+    VALUES(?,?,?,?,?,?,?,?)`).bind(correction.id,id,user,targetType,targetId ?? null,topic ?? null,text,correction.createdAt).run()
+  return Response.json(correction, { status: 201 })
+}
