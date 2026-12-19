@@ -40,6 +40,8 @@ const StatusSchema = z.object({
 })
 
 const SPEAK_FIRST_AFTER_MS = 3_000
+/** How long staff get to add something after our introduction, if they spoke during it. */
+const AFTER_INTRO_MS = 1_500
 const FILLER_AFTER_MS = 1_500
 const GIVE_UP_AFTER_MS = 6_000
 /** Staff may need time to ask the kitchen. After this we ask if they are still there. */
@@ -132,6 +134,10 @@ export class CallSession implements DurableObject {
   /** Note-taking jobs run one after another, so a later answer is never overwritten by an earlier one. */
   private notes: Promise<void> = Promise.resolve()
   private introTimer: Timer
+  /** Staff often say "Hello?" over our introduction. We wait until it is over, and then answer. */
+  private introducing = false
+  private saidDuringIntro: string[] = []
+  private answerTimer: Timer
   private endTimer: Timer
   private silenceTimer: Timer
   private askedIfThere = false
@@ -505,8 +511,12 @@ export class CallSession implements DurableObject {
         return this.interrupted(call, message.utteranceUntilInterrupt.trim())
       case 'info':
         if (message.name === 'clientSpeaking') {
+          clearTimeout(this.answerTimer)
           if (message.value === 'on') clearTimeout(this.introTimer)
-          else this.waitToIntroduce(call)
+          else {
+            this.waitToIntroduce(call)
+            this.answerAfterIntro(call)
+          }
         }
         if (message.name === 'agentSpeaking') this.ourVoice(call, message.value === 'on')
         return
@@ -542,12 +552,16 @@ export class CallSession implements DurableObject {
     this.save()
     const talking = call.state === 'connected' && !call.outcome
     if (talking && call.history.length === 0) return this.introduce(call, text)
+    if (talking && this.introducing) {
+      this.saidDuringIntro.push(text)
+      return
+    }
     this.stopTurn()
     this.confirmAsked(call)
     const heardSoFar = structuredClone(call.transcript)
     this.notes = this.notes.then(() => this.writeNotes(call, heardSoFar))
     // Last words during our goodbye are still noted, but not answered.
-    await Promise.all([talking ? this.reply(call, text) : undefined, this.notes])
+    await Promise.all([talking ? this.reply(call, this.withEarlierWords(text)) : undefined, this.notes])
   }
 
   // ---------- The conversation ----------
@@ -595,7 +609,33 @@ export class CallSession implements DurableObject {
     if (call.history.length > 0 || call.outcome) return
     const text = introduction(call.plan)
     call.history.push({ role: 'user', content: greeting }, { role: 'assistant', content: text })
+    this.introducing = true
     this.sayFixed(call, text, false)
+    // Normally Twilio tells us when our voice stops. This is in case it does not.
+    clearTimeout(this.answerTimer)
+    this.answerTimer = setTimeout(() => this.introductionOver(call), text.length * 80)
+  }
+
+  private introductionOver(call: StoredCall): void {
+    if (!this.introducing) return
+    this.introducing = false
+    this.answerAfterIntro(call)
+  }
+
+  /** Staff spoke during our introduction. If they add nothing now, answer what they said then. */
+  private answerAfterIntro(call: StoredCall): void {
+    if (this.introducing || this.saidDuringIntro.length === 0) return
+    clearTimeout(this.answerTimer)
+    this.answerTimer = setTimeout(() => {
+      if (call.state !== 'connected' || call.outcome || this.turn) return
+      void this.reply(call, this.withEarlierWords('(Nothing more yet.)'))
+    }, AFTER_INTRO_MS)
+  }
+
+  private withEarlierWords(text: string): string {
+    clearTimeout(this.answerTimer)
+    const earlier = this.saidDuringIntro.splice(0).join(' ')
+    return earlier ? `(While you were introducing yourself, staff said: ${JSON.stringify(earlier)} Since then:) ${text}` : text
   }
 
   private sayFixed(call: StoredCall, text: string, interruptible = true): void {
@@ -857,6 +897,7 @@ export class CallSession implements DurableObject {
     if (on) this.heardOurVoice = true
     else if (this.heardOurVoice) {
       this.confirmAsked(call)
+      this.introductionOver(call)
       if (call.state === 'ending') this.hangUpIn(600)
     }
   }

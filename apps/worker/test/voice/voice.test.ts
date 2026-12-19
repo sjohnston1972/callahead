@@ -162,7 +162,10 @@ describe('conversation', () => {
     const xml = relayTwiml('callahead.test', 'c1', 'pt-PT')
     expect(xml).toContain('url="wss://callahead.test/twilio/relay/c1"')
     expect(xml.match(/<Language /g)).toHaveLength(2)
-    expect(relayTwiml('callahead.test', 'c1', 'en-GB').match(/<Language /g)).toHaveLength(1)
+    const english = relayTwiml('callahead.test', 'c1', 'en-GB')
+    expect(english.match(/<Language /g)).toHaveLength(1)
+    // Hints must never push an unclear answer towards good news.
+    expect(/ hints="([^"]+)"/.exec(english)?.[1]).not.toMatch(/free|safe|yes|separate/i)
   })
 
   it('ignores messages it does not understand', () => {

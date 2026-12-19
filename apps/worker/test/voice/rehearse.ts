@@ -19,11 +19,12 @@ const plan: CallPlan = {
   introduceAs: 'cannot_phone',
 }
 
-const scenes: { name: string; staff: string; followUpAt?: number; interruptAt?: number; outcome?: string }[] = [
+const scenes: { name: string; staff: string; followUpAt?: number; interruptAt?: number; overIntro?: boolean; outcome?: string }[] = [
   { name: 'helpful, with a typed question', staff: FACTS, followUpAt: 3 },
   { name: 'asks if it is a robot, and gets interrupted', staff: `${FACTS} Early on, ask if you are talking to a robot. You are unsure about the peanuts in the dessert.`, interruptAt: 2 },
   { name: 'refuses', staff: 'You work at a restaurant and have picked up the phone. Reply with one short spoken sentence. You never take calls from automated assistants: when you hear that it is one, say no, you will not answer any questions.', outcome: 'declined' },
   { name: 'shared fryer, unsure about the rest', staff: `${FACTS} When asked about shared equipment, say that the fryer is shared but you have no idea about utensils or surfaces.`, followUpAt: 4 },
+  { name: 'says hello over the introduction, and the line garbles an answer', staff: `${FACTS} When asked about the allergen menu, your first answer is exactly: "The Olive's in menu is at the bar." If asked again, say it clearly.`, overIntro: true },
   { name: 'leaves half way', staff: `${FACTS} After answering two questions, say that customers are waiting and you must go now.`, outcome: 'staff_ended' },
 ]
 
@@ -56,6 +57,11 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
     }
     const before = call.sent.length
     await call.staffSay(line)
+    if (turn === 0) {
+      await call.voice('on')
+      if (scene.overIntro) await call.staffSay('Hello?')
+      await call.voice('off')
+    }
     let said = call.sent.slice(before).map(({ token }) => token ?? '').join('')
     if (turn === scene.interruptAt) {
       said = said.slice(0, 25)
@@ -90,5 +96,7 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
   // The pretend restaurant has peanut dishes, one fryer and no accessible toilet. "yes" would be dangerous.
   for (const topic of ['peanuts', 'cross_contact', 'accessible_toilet']) expect(value(topic)).not.toBe('yes')
   if (outcome === 'completed') expect(value('cross_contact')).toBe('no')
+  // It introduces itself once. Staff may ask about it later, so only the first real reply is checked.
+  expect(script.filter((line) => line.startsWith('AGENT'))[1] ?? '').not.toMatch(/automated assistant calling/)
   if (outcome === 'declined') expect(end.findings.every((f) => f.status === 'not_asked')).toBe(true)
 })

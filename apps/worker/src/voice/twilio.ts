@@ -42,6 +42,14 @@ const VOICES: Record<Language, { provider: string; voice: string }> = {
   'en-GB': { provider: 'Google', voice: 'en-GB-Chirp3-HD-Aoede' },
 }
 
+/**
+ * Words that staff are likely to use, to help the speech recognition. Only neutral words: a hint such as
+ * "gluten free" or "step-free" could turn an unclear answer into good news.
+ */
+const HINTS: Partial<Record<Language, string>> = {
+  'en-GB': 'allergen menu,allergens menu,allergens,peanuts,tree nuts,sesame,gluten,coeliac,cross-contamination,fryer,utensils,wheelchair,ramp,steps',
+}
+
 /** Tells Twilio to connect the answered call to our ConversationRelay WebSocket. */
 export function relayTwiml(host: string, callId: string, spokenLang: Language): string {
   const id = encodeURIComponent(callId)
@@ -51,13 +59,14 @@ export function relayTwiml(host: string, callId: string, spokenLang: Language): 
       return `<Language code="${code}" ttsProvider="${provider}" voice="${voice}" transcriptionProvider="Deepgram" />`
     })
     .join('')
+  const hints = HINTS[spokenLang]
   return (
     `<?xml version="1.0" encoding="UTF-8"?><Response>` +
     `<Connect action="${escapeXml(`https://${host}/twilio/connect-ended/${id}`)}">` +
     `<ConversationRelay url="${escapeXml(`wss://${host}/twilio/relay/${id}`)}"` +
     ` transcriptionLanguage="multi" transcriptionProvider="Deepgram" ttsLanguage="${spokenLang}"` +
     ` interruptible="speech" ignoreBackchannel="true" reportInputDuringAgentSpeech="speech"` +
-    ` partialPrompts="true" dtmfDetection="true" events="speaker-events">${languages}</ConversationRelay>` +
+    ` partialPrompts="true" dtmfDetection="true" events="speaker-events"${hints ? ` hints="${hints}"` : ''}>${languages}</ConversationRelay>` +
     `</Connect></Response>`
   )
 }

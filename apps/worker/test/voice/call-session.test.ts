@@ -101,6 +101,8 @@ async function connected(...next: Speech[]) {
   await call.start()
   await call.relay({ type: 'setup', callSid: 'CA1' })
   await call.staffSay('Hello, Casa Lima.')
+  await call.voice('on')
+  await call.voice('off')
   speeches.push(...next)
   return call
 }
@@ -219,6 +221,50 @@ describe('the conversation', () => {
     expect(call.sent[0]).toMatchObject({ type: 'text', last: true, interruptible: false })
     expect(call.spoken()).toMatch(/automated assistant.*turned into text/)
     expect(requests).toHaveLength(0)
+  })
+
+  describe('when staff talk over the introduction', () => {
+    const introducing = async (...next: Speech[]) => {
+      vi.useFakeTimers()
+      const call = fakeCall()
+      await call.start()
+      await call.relay({ type: 'setup', callSid: 'CA1' })
+      await vi.advanceTimersByTimeAsync(3_100)
+      speeches.push(...next)
+      await call.voice('on')
+      await call.staffSay('Hello?')
+      return call
+    }
+
+    it('finishes it, and answers once, with everything they said', async () => {
+      const call = await introducing('Do any dishes contain peanuts?')
+      expect(requests).toHaveLength(0)
+      await call.voice('off')
+      await call.staffSay('Yes, go ahead.')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(requests).toHaveLength(1)
+      expect(lastRequest()).toMatch(/Hello\?.*Yes, go ahead\./)
+      expect(call.spoken().match(/automated assistant/g)).toHaveLength(1)
+    })
+
+    it.each([
+      ['says nothing more', true],
+      ['says nothing more, and Twilio does not tell us that our voice stopped', false],
+    ])('answers by itself if staff %s', async (_, told) => {
+      const call = await introducing('May I ask you some questions?')
+      if (told) await call.voice('off')
+      await vi.advanceTimersByTimeAsync(told ? 1_600 : 18_000)
+      expect(requests).toHaveLength(1)
+      expect(call.spoken()).toContain('May I ask you some questions?')
+    })
+
+    it('waits while they are still speaking', async () => {
+      const call = await introducing('Thank you.')
+      await call.voice('off')
+      await call.relay({ type: 'info', name: 'clientSpeaking', value: 'on' })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(requests).toHaveLength(0)
+    })
   })
 
   it('speaks first if nobody says hello', async () => {
