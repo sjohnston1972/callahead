@@ -35,15 +35,20 @@ export function tableInWords({ date, time, partySize, condition }: Terms): strin
 
 /** How good an answer is for the diner. */
 const rank = (finding?: Finding) => (finding?.status === 'answered' ? { no: 0, unknown: 1, partial: 2, yes: 3 }[finding.value] : 1)
-const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
-/** Did an answer get worse since the diner said yes? A new warning counts only on a "yes": the others were no surprise. */
-export function gotWorse(before: Record<string, Finding>, after: Record<string, Finding>): boolean {
+/**
+ * Did an answer get worse since the diner said yes? A new warning counts only on a "yes": the others were no surprise.
+ * `quick`: the notes during the call are quick and sometimes muddled, so only a clear change counts then. The check
+ * after the call counts everything.
+ */
+export function gotWorse(before: Record<string, Finding>, after: Record<string, Finding>, quick = false): boolean {
   return Object.entries(after).some(([key, now]) => {
     const then = before[key]
+    if (quick && now.status === 'answered' && now.value === 'unknown') return false
     if (rank(now) < rank(then)) return true
-    const known = new Set(then?.caveats.map(plain))
-    return rank(now) === 3 && rank(then) === 3 && now.caveats.some((caveat) => !known.has(plain(caveat)))
+    if (quick) return false
+    // The same warning comes back in other words, so we count them.
+    return rank(now) === 3 && rank(then) === 3 && now.caveats.length > (then?.caveats.length ?? 0)
   })
 }
 

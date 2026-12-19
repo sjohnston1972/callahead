@@ -1042,6 +1042,7 @@ export class CallSession implements DurableObject {
       return
     }
     if (talking) call.person = true
+    this.desk.staffSpoke()
     this.stopTurn()
     this.confirmAsked(call)
     const heardSoFar = structuredClone(call.transcript)
@@ -1515,9 +1516,11 @@ export class CallSession implements DurableObject {
   private useTools(call: StoredCall, blocks: Anthropic.ContentBlock[]): boolean {
     let refused = false
     const speaks = blocks.some((block) => block.type === 'text' && block.text.trim())
+    // When it asks staff to hold, it sometimes also says that it is on hold itself. Then the diner's answer would wait for staff.
+    const asksDiner = blocks.some((block) => block.type === 'tool_use' && ['ask_customer', 'propose_change'].includes(block.name))
     for (const block of blocks) {
       if (block.type !== 'tool_use') continue
-      const problem = this.useTool(call, block.name, block.input, speaks)
+      const problem = asksDiner && block.name === 'hold' ? undefined : this.useTool(call, block.name, block.input, speaks)
       if (block.name === 'switch_language') this.mustSpeak = !problem
       else if (speaks) this.mustSpeak = false
       if (problem) refused = true

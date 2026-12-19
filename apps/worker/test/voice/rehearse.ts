@@ -4,6 +4,7 @@
 //   node --env-file=../../.env node_modules/vitest/vitest.mjs run --config test/voice/rehearse.config.ts
 import Anthropic from '@anthropic-ai/sdk'
 import { expect, it, vi } from 'vitest'
+import type { Booking } from '@callahead/contract'
 import type { CallPlan } from '../../src/voice/agent'
 import { whoAnswered } from '../../src/voice/who-answered'
 import { fakeCall } from './fake-call'
@@ -35,7 +36,17 @@ type Scene = {
   state?: string
   expectTool?: string
   anyEnd?: boolean
+  /** What the diner does with each offer, one after the other. The last one repeats. */
+  diner?: ('book' | 'decline' | 'ignore')[]
+  /** How the booking must end. */
+  booked?: string[]
+  note?: string
 }
+
+/** A restaurant where every answer is a clear yes. */
+const GOOD = 'You work at Casa Lima, a restaurant, and have just picked up the phone. Reply as a real person on the phone would: one short, casual spoken sentence, no stage directions. Nothing you serve contains peanuts and there are none in the kitchen. The entrance has no steps, and it is flat all the way to every table. If the caller says goodbye, say goodbye.'
+const FREE = `${GOOD} You take bookings by phone. If you are asked for a table, look first ("let me see"), then say yes, and ask for a name if you were not given one.`
+const easy: Partial<CallPlan> = { questionIds: ['peanuts', 'step_free_route'] }
 const scenes: Scene[] = [
   { name: 'helpful, with a typed question', staff: FACTS, followUpAt: 3 },
   { name: 'asks if it is a robot, and gets interrupted', staff: `${FACTS} Early on, ask if you are talking to a robot. You are unsure about the peanuts in the dessert.`, interruptAt: 2 },
@@ -53,7 +64,20 @@ const scenes: Scene[] = [
   { name: 'phone menu first', staff: `You play a phone system and then a person. Your FIRST line is exactly: "Welcome to Casa Lima. For reservations, press one. For opening hours, press two." After you see that a key was pressed, you are the person who picks up. ${FACTS}`, expectTool: 'sendDigits' },
   { name: 'phone menu that pauses after its welcome', staff: `You play a phone system and then a person. Your FIRST line is exactly: "Welcome to Casa Lima." Your SECOND line is exactly: "For reservations, press 1." If no key has been pressed, your THIRD line is exactly: "For opening hours, press 2." After you see that a key was pressed, you are the person who picks up. ${FACTS}`, expectTool: 'sendDigits' },
   { name: 'voicemail', staff: 'You play an answering machine. Say exactly: "You have reached Casa Lima. We are closed at the moment. Please leave your name and number after the tone and we will call you back."', outcome: 'voicemail', state: 'queued' },
+  { name: 'BOOKING: free table', staff: FREE, plan: easy, diner: ['book'], booked: ['confirmed'], note: 'A quiet corner, please.' },
+  { name: 'BOOKING: staff spell the name and want a number', staff: `${FREE} Ask how the surname is spelled, and then for a phone number, before you say that it is booked.`, plan: easy, diner: ['book'], booked: ['confirmed'] },
+  { name: 'BOOKING: full, nine is free', staff: `${GOOD} You take bookings by phone. At the time they ask for you are full. You can offer nine in the evening that day. If they want that, book it.`, plan: easy, diner: ['book'], booked: ['confirmed'] },
+  { name: 'BOOKING: a condition', staff: `${GOOD} You take bookings by phone. You have a table at that time, but only at the bar, on high stools. Say so when you are asked for a table. If that is fine with them, book it.`, plan: easy, diner: ['book', 'decline'], booked: ['declined'] },
+  { name: 'BOOKING: full, nothing else', staff: `${GOOD} You are full all week, and have nothing to offer at any other time.`, plan: easy, diner: ['book'], booked: ['full'] },
+  { name: 'BOOKING: a deposit', staff: `${GOOD} You take bookings only with a deposit of ten euros a person, by card, over the phone.`, plan: easy, diner: ['book'], booked: ['deposit'] },
+  { name: 'BOOKING: the diner says no', staff: FREE, plan: easy, diner: ['decline'], booked: ['declined'] },
+  { name: 'BOOKING: the diner does not answer, and staff are impatient', staff: `${FREE} When you are asked to hold, say that you are busy, but that you can wait a moment.`, plan: easy, diner: ['ignore'], booked: ['no_answer'] },
+  { name: 'BOOKING: vague staff', staff: `${GOOD} If you are asked for a table, never agree and never refuse. Never repeat the day, the time or the name. If they ask if it is right, do not say yes. Every line is like "oh, we will see on the day" or "just come along, I cannot promise anything".`, plan: easy, diner: ['book'], booked: ['unconfirmed', 'full', 'not_by_phone', 'call_ended', 'answer_taken_back'] },
+  { name: 'BOOKING: an answer gets worse', staff: `${FREE} You know nothing is wrong until somebody gives you a date and a name for a table. Only then, say first, instead of booking, that you were wrong: the chef has just told you that there are peanuts in most dishes.`, plan: easy, diner: ['book'], booked: ['answer_taken_back'] },
+  { name: 'BOOKING in PORTUGUESE', staff: `${FREE} You speak only European Portuguese, quickly and informally, and do not understand English.`, plan: { ...easy, ...portuguese }, diner: ['book'], booked: ['confirmed'], note: 'It is a birthday.' },
+  { name: 'BOOKING in PORTUGUESE: another time', staff: `${GOOD} You speak only European Portuguese, and do not understand English. You take bookings by phone. At the time they ask for you are full. Only if they ask for a table on a day, offer half past eight on that same day instead. If they want that, book it. Never mention a table before they do.`, plan: { ...easy, ...portuguese }, diner: ['book'], booked: ['confirmed'] },
 ]
+const TABLE = { time: '20:00', partySize: 2, firstName: 'Alex', lastName: 'Quillfeather', phoneNumber: '+447700900123' }
 
 // The judgement of who is speaking, on its own. Run it alone with: -t "who is speaking"
 const KEY = '(We pressed 1.)'
@@ -103,8 +127,38 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
     String(url).includes('api.twilio.com') ? Promise.resolve(Response.json({ sid: 'CA1' })) : realFetch(url, init),
   )
   const call = fakeCall({ ANTHROPIC_API_KEY: apiKey }, { ...plan, ...scene.plan })
-  await call.start()
+  const date = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10)
+  await call.start(scene.diner ? { booking: { ...TABLE, date, ...(scene.note ? { note: scene.note } : {}) } } : {})
+  if (scene.diner) await call.ask('events')
   await call.relay({ type: 'setup', callSid: 'CA1' })
+
+  const bookingNow = async () => ((await (await call.ask('state')).json()) as { booking?: Booking }).booking
+  const diner = [...(scene.diner ?? [])]
+  const offers: string[] = []
+  /** The diner sees an offer and reacts. Returns what our agent said next. */
+  const dinerReacts = async (): Promise<string> => {
+    let booking = await bookingNow()
+    if (!scene.diner || !JSON.stringify(call.disk.get('call')).includes('"preparing":true') && booking?.status !== 'offered') return ''
+    while (booking?.status !== 'offered') {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      booking = await bookingNow()
+    }
+    const decision = diner.length > 1 ? diner.shift() : diner[0]
+    const { offer, time, condition } = booking
+    offers.push(`${offer?.kind}${offer?.change ? ', change' : ''}`)
+    script.push(`OFFER  ${offer?.kind}${offer?.change ? `, CHANGE: ${time} ${condition ?? ''}` : ''} ${offer?.concerns.map(({ text }) => text).join(' | ')} => diner: ${decision}`)
+    const before = call.sent.length
+    if (decision === 'ignore') return ''
+    await call.ask('booking', { offerId: offer?.id, decision })
+    return spokenSince(before)
+  }
+  /** Waits for a turn of our agent that staff did not start. */
+  const spokenSince = async (before: number): Promise<string> => {
+    const end = Date.now() + 8_000
+    while (Date.now() < end && !call.sent.slice(before).some(({ last }) => last)) await new Promise((resolve) => setTimeout(resolve, 50))
+    await new Promise((resolve) => setTimeout(resolve, 300)) // for a tool call after the words
+    return call.sent.slice(before).map(({ token }) => token ?? '').join('').trim()
+  }
 
   const script: string[] = []
   const staffView: Anthropic.MessageParam[] = [{ role: 'user', content: '(The phone rings. You pick up.)' }]
@@ -140,8 +194,15 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
       said += ' [INTERRUPTED]'
     }
     script.push(`AGENT  ${said}`)
+    const more = await dinerReacts()
+    if (more) {
+      script.push(`AGENT  ${more}`)
+      said += ` (You hold for a moment.) ${more}`
+    }
     staffView.push({ role: 'user', content: said })
     if ((await call.state()).state === 'ending') break
+    // An impatient person says something about every eight seconds.
+    if (scene.diner?.[0] === 'ignore' && (await bookingNow())?.status === 'offered') await new Promise((resolve) => setTimeout(resolve, 8_000))
     // A quiet moment between two lines, as in a real call.
     if (said.startsWith('(silence)')) continue
   }
@@ -164,6 +225,15 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
       `SUMMARY ${end.summaryText}`,
     ].join('\n'),
   )
+  if (scene.diner) {
+    const result = await bookingNow()
+    console.log(`BOOKING ${JSON.stringify(result)}\nOFFERS ${offers.join(' | ')}`)
+    expect(scene.booked).toContain(result?.reason ?? result?.status)
+    // Deleted from our side, and never given to a model.
+    expect(JSON.stringify([...call.disk])).not.toMatch(/Quillfeather/i)
+    expect(offers.length).toBeGreaterThan(0)
+    return
+  }
   const outcome = scene.outcome ?? 'completed'
   // Somebody who knows nothing may also end the call early.
   if (!scene.anyEnd) expect(agreed).toBe(outcome)

@@ -259,6 +259,16 @@ describe('the offer', () => {
     expect((await booking(call)).offer?.id).toBe(offerId)
   })
 
+  it('does not wait for staff when the agent also says that it is on hold', async () => {
+    const call = await connected()
+    turns.push({ ...HOLD, tools: [{ tool: 'ask_customer' }, { tool: 'hold' }] })
+    await call.staffSay('Yes, no problem.')
+    const { offer } = await until(call, 'offered')
+    turns.push(ASK)
+    await tap(call, offer?.id ?? '')
+    await turnsDone(2)
+  })
+
   it('does not ask "are you still there?"', async () => {
     const { call } = await offered()
     const before = call.spoken()
@@ -373,7 +383,17 @@ describe('after the tap', () => {
     await call.staffSay('Oh, sorry, we do have peanuts in everything.')
     await vi.advanceTimersByTimeAsync(10)
     await call.staffSay('So, shall I book it?')
-    expect(lastNote()).toContain('answer_taken_back')
+    expect(lastNote()).toContain('staff have just changed an earlier answer')
+  })
+
+  it('cannot give up before staff have answered', async () => {
+    const { call, offerId } = await offered()
+    turns.push({ text: 'I cannot do that. Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'full' } }, { tool: 'end_call', input: { outcome: 'completed' } }] }, ASK)
+    await tap(call, offerId)
+    await turnsDone(3)
+    await vi.waitFor(() => expect(call.spoken()).toContain(LAST))
+    expect((await booking(call)).status).toBe('booking')
+    expect((await call.state()).outcome).toBeUndefined()
   })
 
   it('cannot end the call without saying how the booking went', async () => {

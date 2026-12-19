@@ -53,12 +53,24 @@ describe('a late warning', () => {
     ['answered to unsure', finding({ value: 'partial' }), finding({ status: 'unsure', value: 'unknown' }), true],
     ['not known to no', undefined, finding({ value: 'no' }), true],
     ['a new warning on a yes', finding(), finding({ caveats: ['One fryer.'] }), true],
-    ['the same again', finding({ caveats: ['One fryer.'] }), finding({ caveats: ['One fryer!'] }), false],
+    ['the same again in other words', finding({ caveats: ['One fryer.'] }), finding({ caveats: ['They share a fryer.'] }), false],
+    ['a second warning on a yes', finding({ caveats: ['One fryer.'] }), finding({ caveats: ['One fryer.', 'Also the oil.'] }), true],
+    ['not known to yes with a warning', undefined, finding({ caveats: ['One fryer.'] }), false],
     ['no to yes', finding({ value: 'no' }), finding(), false],
     ['another warning on a no', finding({ value: 'no' }), finding({ value: 'no', caveats: ['Also the cake.'] }), false],
   ])('%s', (_, before, after, worse) => {
     expect(gotWorse(before ? { peanuts: before } : {}, { peanuts: after })).toBe(worse)
   })
+})
+
+it('takes only a clear change seriously during the call', () => {
+  const before = { peanuts: finding() }
+  const worse = (change: Partial<Finding>) => gotWorse(before, { peanuts: finding(change) }, true)
+  expect(worse({ value: 'unknown' })).toBe(false) // a muddled note once cancelled a good booking
+  expect(worse({ caveats: ['One fryer.'] })).toBe(false)
+  expect(worse({ value: 'no' })).toBe(true)
+  expect(worse({ value: 'partial' })).toBe(true)
+  expect(worse({ status: 'unsure', value: 'unknown' })).toBe(true)
 })
 
 describe('what became of the booking', () => {
