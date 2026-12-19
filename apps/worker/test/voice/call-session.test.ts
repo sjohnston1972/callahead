@@ -8,6 +8,7 @@ function newSession() {
     storage: {
       get: async (key: string) => structuredClone(saved.get(key)),
       put: async (key: string, value: unknown) => void saved.set(key, structuredClone(value)),
+      list: async ({ prefix }: { prefix: string }) => new Map([...saved].filter(([key]) => key.startsWith(prefix))),
     },
     getWebSockets: () => [],
   } as unknown as DurableObjectState
@@ -16,6 +17,8 @@ function newSession() {
   const send = (action: string, body?: unknown) =>
     session.fetch(new Request(`https://s/${action}`, body ? { method: 'POST', body: JSON.stringify(body) } : {}))
   return {
+    session,
+    everythingSaved: () => JSON.stringify([...saved]),
     start: () => send('start', { callId: 'c1', to: '+447700900123', spokenLang: 'en-GB' }),
     status: (status: string, sequence: number) => send('status', { status, sequence }),
     state: async () => ((await (await send('state')).json()) as { status: string }).status,
@@ -69,4 +72,24 @@ it('places a call only once', async () => {
   await call.start()
   expect((await call.start()).status).toBe(409)
   expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a timeline that never contains what was said', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({ sid: 'CA1' }))
+  const call = newSession()
+  await call.start()
+  const socket = { send: vi.fn() } as unknown as WebSocket
+  const messages = [
+    { type: 'prompt', voicePrompt: 'secret words', lang: 'pt', last: true },
+    { type: 'interrupt', utteranceUntilInterrupt: 'secret words' },
+    { type: 'info', name: 'clientSpeaking', value: 'off' },
+    { type: 'info', name: 'tokensPlayed', value: 'secret words' },
+    { type: 'secret words' },
+  ]
+  for (const message of messages) call.session.webSocketMessage(socket, JSON.stringify(message))
+  await Promise.resolve()
+  expect(socket.send).toHaveBeenCalledTimes(1)
+  expect(call.everythingSaved()).toContain('heard 12 characters, lang=pt, final')
+  expect(call.everythingSaved()).toContain('clientSpeaking off')
+  expect(call.everythingSaved()).not.toContain('secret')
 })

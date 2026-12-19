@@ -11,6 +11,8 @@ export const RelayMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('interrupt'), utteranceUntilInterrupt: z.string().default('') }),
   z.object({ type: z.literal('dtmf'), digit: z.string() }),
+  // Speaker events, for example agentSpeaking on/off. Used to measure the delay before a reply.
+  z.object({ type: z.literal('info'), name: z.string(), value: z.string().optional() }),
   z.object({ type: z.literal('error'), description: z.string().default('') }),
 ])
 export type RelayMessage = z.infer<typeof RelayMessageSchema>
@@ -25,6 +27,26 @@ export function parseRelayMessage(raw: string | ArrayBuffer): RelayMessage | nul
     return result.success ? result.data : null
   } catch {
     return null
+  }
+}
+
+/**
+ * A description that is safe to log: what happened and how long the text was,
+ * never the words themselves.
+ */
+export function describe(message: RelayMessage): string {
+  switch (message.type) {
+    case 'prompt':
+      return `heard ${message.voicePrompt.length} characters, lang=${message.lang ?? '?'}, ${message.last ? 'final' : 'partial'}`
+    case 'interrupt':
+      return `interrupted after ${message.utteranceUntilInterrupt.length} characters`
+    case 'info':
+      // Only known on/off values are copied, because other info messages can contain speech.
+      return /^(agentSpeaking|clientSpeaking)$/.test(message.name)
+        ? `${message.name} ${message.value === 'on' ? 'on' : 'off'}`
+        : 'info'
+    default:
+      return message.type
   }
 }
 

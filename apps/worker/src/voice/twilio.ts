@@ -56,7 +56,7 @@ export function relayTwiml(host: string, callId: string, spokenLang: Language): 
     `<Connect action="${escapeXml(`https://${host}/twilio/connect-ended/${id}`)}">` +
     `<ConversationRelay url="${escapeXml(`wss://${host}/twilio/relay/${id}`)}"` +
     ` transcriptionLanguage="multi" transcriptionProvider="Deepgram" ttsLanguage="${spokenLang}"` +
-    ` interruptible="speech" dtmfDetection="true">${languages}</ConversationRelay>` +
+    ` interruptible="speech" dtmfDetection="true" events="speaker-events">${languages}</ConversationRelay>` +
     `</Connect></Response>`
   )
 }

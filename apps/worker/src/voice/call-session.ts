@@ -3,7 +3,7 @@
 import { LanguageSchema, PhoneNumberSchema } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
-import { echoReply, parseRelayMessage } from './relay-messages'
+import { describe, echoReply, parseRelayMessage } from './relay-messages'
 import { createCall, relayTwiml } from './twilio'
 
 const StartSchema = z.object({ callId: z.string(), to: PhoneNumberSchema, spokenLang: LanguageSchema })
@@ -42,7 +42,7 @@ export class CallSession implements DurableObject {
       case '/relay':
         return this.openRelay()
       case '/state':
-        return Response.json({ status: call.twilioStatus })
+        return Response.json({ status: call.twilioStatus, timeline: await this.timeline() })
       default:
         return new Response('Not found', { status: 404 })
     }
@@ -93,18 +93,34 @@ export class CallSession implements DurableObject {
     if (this.ctx.getWebSockets().length > 0) return new Response('Already connected', { status: 409 })
     const { 0: client, 1: server } = new WebSocketPair()
     this.ctx.acceptWebSocket(server)
+    this.note('connected')
     return new Response(null, { status: 101, webSocket: client })
+  }
+
+  /** Adds a line to this call's timeline. Never pass it speech or phone numbers. */
+  private note(event: string): void {
+    // Each line has its own key, so lines written at the same moment cannot overwrite each other.
+    const key = `log:${Date.now()}:${crypto.randomUUID()}`
+    void this.ctx.storage.put(key, { at: Date.now(), event })
+  }
+
+  private async timeline(): Promise<{ at: number; event: string }[]> {
+    const lines = await this.ctx.storage.list<{ at: number; event: string }>({ prefix: 'log:' })
+    return [...lines.values()]
   }
 
   webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer): void {
     const message = parseRelayMessage(raw)
-    if (!message) return
-    // Never log what was said.
-    if (message.type === 'error') console.error('ConversationRelay reported an error')
-    for (const reply of echoReply(message)) socket.send(JSON.stringify(reply))
+    if (!message) return this.note('message not understood')
+    this.note(describe(message))
+    for (const reply of echoReply(message)) {
+      socket.send(JSON.stringify(reply))
+      this.note(reply.type === 'text' ? `sent ${reply.token.length} characters, lang=${reply.lang}` : 'sent end')
+    }
   }
 
-  webSocketClose(socket: WebSocket): void {
+  webSocketClose(socket: WebSocket, code: number): void {
+    this.note(`connection closed, code ${code}`)
     socket.close()
   }
 }
