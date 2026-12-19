@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BookingDetailsSchema,
+  BookingRequestSchema,
+  BookingSchema,
   CallEventSchema,
   FindingSchema,
   HttpsUrlSchema,
@@ -131,5 +134,49 @@ describe('shape', () => {
     ]
     for (const event of events) expect(CallEventSchema.safeParse(event).success).toBe(true)
     expect(CallEventSchema.safeParse({ ...base, type: 'audio' }).success).toBe(false)
+  })
+})
+
+describe('booking a table', () => {
+  const table = { date: '2027-01-15', time: '20:00', partySize: 2 }
+  const request = { ...table, firstName: 'Zoë', lastName: "O'Neill-Núñez", phoneNumber: '+447700900123' }
+  const fits = (change: object) => BookingRequestSchema.safeParse({ ...request, ...change }).success
+
+  it('takes real names, and nothing that could be read as an instruction or a number', () => {
+    expect(fits({})).toBe(true)
+    expect(fits({ firstName: 'Анна', lastName: 'D’Souza Jr.' })).toBe(true)
+    for (const firstName of ['', ' ', 'R2D2', '[PHONE]', 'a@b.pt', '-', 'x'.repeat(41)]) expect(fits({ firstName })).toBe(false)
+  })
+
+  it('refuses dates, times and groups that cannot be', () => {
+    for (const change of [{ date: '2026-02-30' }, { date: '15/01/2027' }, { time: '24:00' }, { time: '8:00' }, { partySize: 0 }, { partySize: 13 }, { note: 'x'.repeat(201) }]) {
+      expect(fits(change)).toBe(false)
+    }
+  })
+
+  it('is optional, and a judge cannot choose a name', () => {
+    const start = { branchId: 'b', readingLang: 'en-GB', questionIds: ['milk'] }
+    expect(StartCallRequestSchema.safeParse({ ...start, spokenLang: 'pt-PT' }).success).toBe(true)
+    expect(StartCallRequestSchema.parse({ ...start, spokenLang: 'pt-PT', booking: request }).booking).toEqual(request)
+    const demo = { ...start, phoneNumber: '+447700900123', answerLang: 'pt-PT', consent: true, booking: request }
+    expect(StartDemoCallRequestSchema.parse(demo).booking).toEqual(table)
+  })
+
+  it('has an offer only while it is offered, and a reason only when nothing is booked', () => {
+    const offer = { id: 'o1', kind: 'all_met', expiresAt: at, change: false, concerns: [] }
+    const event = (booking: object) => CallEventSchema.safeParse({ callId: 'c', seq: 1, at, type: 'booking', booking: { ...table, ...booking } }).success
+    expect(event({ status: 'offered', offer })).toBe(true)
+    expect(event({ status: 'offered' })).toBe(false)
+    expect(event({ status: 'booking', offer })).toBe(false)
+    expect(event({ status: 'not_booked', reason: 'full' })).toBe(true)
+    expect(event({ status: 'not_booked' })).toBe(false)
+    expect(event({ status: 'confirmed', reason: 'full' })).toBe(false)
+  })
+
+  it('keeps the name out of live events, and the rules in the details', () => {
+    const named = { ...table, status: 'confirmed', name: 'Zoë', emailStatus: 'sent' }
+    expect(BookingSchema.parse(named)).not.toHaveProperty('name')
+    expect(BookingDetailsSchema.parse(named)).toMatchObject({ name: 'Zoë', emailStatus: 'sent' })
+    expect(BookingDetailsSchema.safeParse({ ...named, reason: 'full' }).success).toBe(false)
   })
 })

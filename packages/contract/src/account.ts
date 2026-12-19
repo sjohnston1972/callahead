@@ -13,6 +13,8 @@ export const SessionResponseSchema = z.object({
   calling: z.object({
     allowed: z.boolean(),
     reason: z.enum(['sign_in_required', 'quota_reached', 'daily_cap_reached', 'calls_disabled']).optional(),
+    /** Booking a table in the call is switched on. Missing means no. */
+    bookings: z.boolean().optional(),
     /** Used for "Uses 1 of your 3 calls today". null for guests. */
     quota: z
       .object({

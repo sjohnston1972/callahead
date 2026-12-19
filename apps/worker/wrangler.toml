@@ -18,6 +18,7 @@ run_worker_first = true
 APP_HOST = "callahead.clydeford.net"
 MAIL_FROM = "CallAhead <signin@clydeford.net>"
 REAL_CALLS_ENABLED = "false"
+BOOKINGS_ENABLED = "false"
 DEV_TOOLS_ENABLED = "false"
 CALL_MODEL = "claude-haiku-5-5"
 OFFLINE_MODEL = "claude-sonnet-5-5"

@@ -65,6 +65,8 @@ const answer = (value: object) =>
   })
 
 beforeEach(() => {
+  // At night nothing rings, so these tests always run at noon.
+  vi.useFakeTimers({ now: new Date().setUTCHours(12, 0, 0, 0), toFake: ['Date'] })
   turns = []
   notes = []
   systems = []
@@ -840,6 +842,7 @@ describe('ringing back', () => {
     call.env.DEV_CALL_NUMBER = '+447700900124'
     await nextAlarm(call)
     expect(calls).toBe(0)
+    expect((await call.state()).state).toBe('failed')
   })
 })
 

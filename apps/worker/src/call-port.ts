@@ -8,7 +8,7 @@
 // - While a call is live, the CallSession Durable Object knows everything about it.
 // - D1 has one row per call for lists, quotas and sharing. `recordCall` keeps it up to date.
 // - Captions stay in the Durable Object. It deletes them after 30 days. They are never copied to D1.
-import type { CallKind, CallSnapshot, CallState } from '@callahead/contract'
+import type { Booking, BookingRequest, CallKind, CallSnapshot, CallState } from '@callahead/contract'
 import type { CallPlan } from './voice/agent'
 
 export type NewCall = {
@@ -22,13 +22,15 @@ export type NewCall = {
   timeZone: string
   /** UTC. Ring at this time. If missing, ring now. */
   scheduledFor?: string
+  /** Only if the user asked for a table. The call forgets the name and number as soon as it is over. */
+  booking?: BookingRequest
 }
 
 export type StartResult =
   /** It is ringing, waiting for its time, or Twilio did not answer clearly. The user can follow and end it. */
   | { ok: true; state: CallState; scheduledFor?: string }
-  /** unfit_question: names, contact details, abuse. calls_disabled: switched off. refused: Twilio said no. */
-  | { ok: false; reason: 'unfit_question' | 'calls_disabled' | 'refused' }
+  /** unfit_question, unfit_note: names, contact details, abuse. calls_disabled: switched off. refused: Twilio said no. */
+  | { ok: false; reason: 'unfit_question' | 'unfit_note' | 'calls_disabled' | 'refused' }
 
 /** The parts of a call snapshot that the Durable Object knows. The API adds the branch, the questions and sharing. */
 export type LiveCall = Pick<
@@ -37,7 +39,7 @@ export type LiveCall = Pick<
 > &
   Partial<
     Pick<CallSnapshot, 'statusDetail' | 'scheduledFor' | 'startedAt' | 'endedAt' | 'captionsExpireAt' | 'summaryText'>
-  >
+  > & { booking?: Booking }
 
 /**
  * Sent on every change of state. It can arrive twice or out of order: ignore it unless `lastSeq` is higher than
@@ -56,7 +58,7 @@ export type CallReport = {
   startedAt?: string
   endedAt?: string
   /** Only with a final state: the checked answers. Replace everything that was stored before. */
-  result?: Pick<LiveCall, 'findings' | 'followUps' | 'summaryText'>
+  result?: Pick<LiveCall, 'findings' | 'followUps' | 'summaryText' | 'booking'>
   /** Staff asked us never to ring again. Set it on the branch, whatever `lastSeq` says. */
   doNotCall?: boolean
 }

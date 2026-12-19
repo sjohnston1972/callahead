@@ -4,6 +4,8 @@ export interface Env {
   APP_HOST: string
   MAIL_FROM: string
   REAL_CALLS_ENABLED: string
+  /** 'true' lets people book a table in the call. */
+  BOOKINGS_ENABLED: string
   DEV_TOOLS_ENABLED: string
   CALL_MODEL: string
   OFFLINE_MODEL: string

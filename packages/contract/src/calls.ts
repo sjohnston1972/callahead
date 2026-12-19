@@ -123,6 +123,108 @@ export const FollowUpSchema = z.object({
 })
 export type FollowUp = z.infer<typeof FollowUpSchema>
 
+// ---------- Booking a table in the same call ----------
+
+/** Spoken to staff, so only what a name can contain. No digits, brackets or links. */
+export const PersonNameSchema = z.string().trim().min(1).max(40).regex(/^\p{L}[\p{L}\p{M} .'\u2019-]*$/u)
+
+const bookingTable = {
+  /** Local to the restaurant. The server checks that it is in the future and at most 90 days ahead. */
+  date: z.iso.date(),
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  partySize: z.number().int().min(1).max(12),
+}
+/** What we tell staff with the booking, such as "Needs a step-free route to the table." */
+const note = z.string().trim().min(1).max(200).optional()
+
+export const BookingRequestSchema = z.object({
+  ...bookingTable,
+  note,
+  firstName: PersonNameSchema,
+  lastName: PersonNameSchema,
+  phoneNumber: PhoneNumberSchema,
+})
+export type BookingRequest = z.infer<typeof BookingRequestSchema>
+
+/** A judge cannot choose the name and number. The server adds fictional ones. */
+export const DemoBookingRequestSchema = z.object({ ...bookingTable, note })
+export type DemoBookingRequest = z.infer<typeof DemoBookingRequestSchema>
+
+export const BookingStatusSchema = z.enum([
+  'requested', // nothing has been offered yet
+  'offered', // waiting for the diner's tap: `offer` is there
+  'booking', // approved, and we are asking staff
+  'checking', // the call is over, but the check is not
+  // Final:
+  'confirmed',
+  'unconfirmed', // "We are not sure the restaurant has this booking. Please ring them."
+  'not_booked', // `reason` says why
+])
+export type BookingStatus = z.infer<typeof BookingStatusSchema>
+
+export const BookingReasonSchema = z.enum([
+  // From staff
+  'full',
+  'deposit', // also a card or a cancellation fee
+  'not_by_phone',
+  'answer_taken_back',
+  'too_many_changes',
+  // From the diner's side
+  'declined',
+  'no_answer', // did not tap in time
+  'not_watching', // no page was open to ask
+  'time_passed',
+  // The call did not get that far
+  'not_offered',
+  'call_ended',
+])
+export type BookingReason = z.infer<typeof BookingReasonSchema>
+
+export const BookingOfferSchema = z.object({
+  id: IdSchema,
+  /** all_met: a popup. not_all_met: a button, beside `concerns`. */
+  kind: z.enum(['all_met', 'not_all_met']),
+  /** For the countdown only. The offer is over when a booking without this offer arrives. */
+  expiresAt: UtcTimeSchema,
+  /** Staff offered something else. The new terms are in the booking itself. */
+  change: z.boolean(),
+  concerns: z.array(z.object({ questionId: QuestionIdSchema, text: z.string() })),
+})
+export type BookingOffer = z.infer<typeof BookingOfferSchema>
+
+export const BookingSchema = z
+  .object({
+    status: BookingStatusSchema,
+    reason: BookingReasonSchema.optional(),
+    /** The terms now on the table. Staff may have offered others than the diner asked for. */
+    ...bookingTable,
+    /** A condition staff made, in the reading language, such as "only high tables". */
+    condition: z.string().optional(),
+    offer: BookingOfferSchema.optional(),
+    /** False: staff did not confirm that they heard the note. Missing without a note. */
+    noteConfirmed: z.boolean().optional(),
+    /** An answer got worse after the diner said yes. */
+    lateWarning: z.boolean().optional(),
+  })
+  .refine((b) => (b.status === 'offered') === (b.offer !== undefined), 'An offer belongs to the status "offered"')
+  .refine((b) => (b.status === 'not_booked') === (b.reason !== undefined), 'A reason belongs to the status "not_booked"')
+export type Booking = z.infer<typeof BookingSchema>
+
+/** For the owner only. The name is deleted on the day after the booking. */
+export const BookingDetailsSchema = BookingSchema.safeExtend({
+  name: z.string().optional(),
+  restaurantPhone: PhoneNumberSchema.optional(),
+  /** Only for a confirmed booking. */
+  emailStatus: z.enum(['sending', 'sent', 'failed', 'no_address']).optional(),
+})
+export type BookingDetails = z.infer<typeof BookingDetailsSchema>
+
+/** POST /calls/:id/booking. The same answer twice is harmless. 409 for an old or expired offer. */
+export const BookingAnswerRequestSchema = z.object({ offerId: IdSchema, decision: z.enum(['book', 'decline']) })
+export type BookingAnswerRequest = z.infer<typeof BookingAnswerRequestSchema>
+export const BookingAnswerResponseSchema = z.object({ booking: BookingSchema })
+export type BookingAnswerResponse = z.infer<typeof BookingAnswerResponseSchema>
+
 // ---------- Live events: GET /calls/:id/events ----------
 
 const eventBase = { callId: IdSchema, seq: z.number().int().positive(), at: UtcTimeSchema }
@@ -143,6 +245,8 @@ export const CallEventSchema = z.discriminatedUnion('type', [
     status: FollowUpStatusSchema,
   }),
   z.object({ ...eventBase, type: z.literal('finding'), finding: FindingSchema }),
+  /** Always the whole booking. It replaces the one before. */
+  z.object({ ...eventBase, type: z.literal('booking'), booking: BookingSchema }),
 ])
 export type CallEvent = z.infer<typeof CallEventSchema>
 
@@ -166,7 +270,7 @@ const hasQuestion = (r: { questionIds: string[]; customQuestion?: string | undef
 const NEEDS_QUESTION = 'Choose at least one question'
 
 export const StartCallRequestSchema = z
-  .object({ ...startCallFields, spokenLang: LanguageSchema })
+  .object({ ...startCallFields, spokenLang: LanguageSchema, booking: BookingRequestSchema.optional() })
   .refine(hasQuestion, NEEDS_QUESTION)
 export type StartCallRequest = z.infer<typeof StartCallRequestSchema>
 
@@ -174,6 +278,7 @@ export type StartCallRequest = z.infer<typeof StartCallRequestSchema>
 export const StartDemoCallRequestSchema = z
   .object({
     ...startCallFields,
+    booking: DemoBookingRequestSchema.optional(),
     phoneNumber: PhoneNumberSchema,
     answerLang: LanguageSchema.extract(['en-GB', 'pt-PT']),
     /** "I agree to receive one automated call to this number" */
@@ -234,6 +339,8 @@ export const CallSnapshotSchema = z.object({
   findings: z.array(FindingSchema),
   followUps: z.array(FollowUpSchema),
   summaryText: z.string().optional(),
+  /** Only if the user asked for a table. */
+  booking: BookingDetailsSchema.optional(),
 })
 export type CallSnapshot = z.infer<typeof CallSnapshotSchema>
 

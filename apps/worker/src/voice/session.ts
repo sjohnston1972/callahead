@@ -1,6 +1,6 @@
 // How the API talks to a call. The types and rules are in src/call-port.ts.
 // The API must check that the user owns the call BEFORE it uses any of these.
-import type { CallState, FollowUpRequest, FollowUpResponse } from '@callahead/contract'
+import type { Booking, BookingAnswerRequest, CallState, FollowUpRequest, FollowUpResponse } from '@callahead/contract'
 import type { LiveCall, NewCall, StartResult } from '../call-port'
 import type { Env } from '../env'
 import { switchedOn } from '../test-restaurant'
@@ -20,6 +20,7 @@ export async function startCall(env: Env, call: NewCall): Promise<StartResult> {
   if (!switchedOn(env, call.kind, call.to)) return { ok: false, reason: 'calls_disabled' }
   const reply = await post(env, call.callId, 'start', call)
   if (reply.ok) return { ok: true, ...(await reply.json<{ state: CallState; scheduledFor?: string }>()) }
+  if (reply.status === 422) return { ok: false, reason: 'unfit_note' }
   return { ok: false, reason: reply.status === 400 ? 'unfit_question' : 'refused' }
 }
 
@@ -46,6 +47,14 @@ export async function sendFollowUp(
   if (reply.status === 429) return 'too_many'
   if (reply.status === 404 || reply.status === 409) return 'not_connected'
   throw new Error(`Follow-up failed: ${reply.status}`)
+}
+
+/** The diner's tap. "closed": that offer is old, has run out, or got the other answer before. */
+export async function answerOffer(env: Env, callId: string, answer: BookingAnswerRequest): Promise<Booking | 'closed'> {
+  const reply = await post(env, callId, 'booking', answer)
+  if (reply.ok) return reply.json<Booking>()
+  if (reply.status === 404 || reply.status === 409) return 'closed'
+  throw new Error(`Booking answer failed: ${reply.status}`)
 }
 
 /** Asks for the call to end, also while it is waiting or ringing. The final state arrives as an event. */
