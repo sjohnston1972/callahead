@@ -1,18 +1,33 @@
 import {
+  CallListResponseSchema,
   CallSnapshotSchema,
   EndCallResponseSchema,
   FollowUpRequestSchema,
   FollowUpResponseSchema,
+  PreviewRequestSchema,
+  PreviewResponseSchema,
+  PublishRequestSchema,
+  PublishResponseSchema,
   StartCallRequestSchema,
   StartCallResponseSchema,
+  StartDemoCallRequestSchema,
+  type CallListResponse,
   type CallSnapshot,
   type EndCallResponse,
   type FollowUpRequest,
   type FollowUpResponse,
+  type PreviewRequest,
+  type PreviewResponse,
+  type PublishRequest,
+  type PublishResponse,
   type StartCallRequest,
   type StartCallResponse,
+  type StartDemoCallRequest,
 } from '@callahead/contract'
-import { apiRequest } from './client'
+import { apiRequest, apiRequestVoid } from './client'
+
+/** Real backend branch ID for the judge demo venue (matches apps/worker/src/api/branch.ts). */
+export const DEMO_BRANCH_ID = 'casa-lima-demo'
 
 export async function startCall(
   request: StartCallRequest,
@@ -25,6 +40,33 @@ export async function startCall(
     body: validated,
     idempotencyKey,
     schema: StartCallResponseSchema,
+    signal,
+  })
+}
+
+export async function startDemoCall(
+  request: StartDemoCallRequest,
+  idempotencyKey: string,
+  signal?: AbortSignal,
+): Promise<StartCallResponse> {
+  const validated = StartDemoCallRequestSchema.parse(request)
+  return apiRequest('/demo/calls', {
+    method: 'POST',
+    body: validated,
+    idempotencyKey,
+    schema: StartCallResponseSchema,
+    signal,
+  })
+}
+
+export async function listCalls(
+  cursor?: string,
+  signal?: AbortSignal,
+): Promise<CallListResponse> {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
+  return apiRequest(`/calls${query}`, {
+    method: 'GET',
+    schema: CallListResponseSchema,
     signal,
   })
 }
@@ -65,6 +107,42 @@ export async function endCall(
     method: 'POST',
     idempotencyKey,
     schema: EndCallResponseSchema,
+    signal,
+  })
+}
+
+export async function createReportPreview(
+  callId: string,
+  request: PreviewRequest,
+  signal?: AbortSignal,
+): Promise<PreviewResponse> {
+  const validated = PreviewRequestSchema.parse(request)
+  return apiRequest(`/calls/${encodeURIComponent(callId)}/preview`, {
+    method: 'POST',
+    body: validated,
+    schema: PreviewResponseSchema,
+    signal,
+  })
+}
+
+export async function publishReport(
+  request: PublishRequest,
+  idempotencyKey: string,
+  signal?: AbortSignal,
+): Promise<PublishResponse> {
+  const validated = PublishRequestSchema.parse(request)
+  return apiRequest('/reports', {
+    method: 'POST',
+    body: validated,
+    idempotencyKey,
+    schema: PublishResponseSchema,
+    signal,
+  })
+}
+
+export async function withdrawReport(reportId: string, signal?: AbortSignal): Promise<void> {
+  await apiRequestVoid(`/reports/${encodeURIComponent(reportId)}`, {
+    method: 'DELETE',
     signal,
   })
 }

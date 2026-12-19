@@ -12,9 +12,11 @@ import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import {
   ApiError,
+  buildSignInPath,
   defaultCallStreamAdapter,
   endCall,
   getCallSnapshot,
+  getSessionScope,
   queryKeys,
   sendFollowUp,
   useSessionQuery,
@@ -119,7 +121,26 @@ export function LiveCallScreen({
   streamAdapter = defaultCallStreamAdapter,
 }: LiveCallScreenProps) {
   const { id: callId = '' } = useParams()
-  return <LiveCallScreenContent key={callId} callId={callId} streamAdapter={streamAdapter} />
+  const { t } = useTranslation()
+  const sessionQuery = useSessionQuery()
+  if (sessionQuery.isPending) {
+    return (
+      <div className="mx-auto max-w-[680px] px-5 pt-5">
+        <h1 tabIndex={-1} data-route-loading="true" className="m-0">
+          {t('live.heading')}
+        </h1>
+        <p className="mt-4 text-base text-ink-secondary">{t('live.loading')}</p>
+      </div>
+    )
+  }
+  const sessionScope = getSessionScope(sessionQuery.data)
+  return (
+    <LiveCallScreenContent
+      key={`${sessionScope}:${callId}`}
+      callId={callId}
+      streamAdapter={streamAdapter}
+    />
+  )
 }
 
 interface LiveCallScreenContentProps {
@@ -134,6 +155,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
   // Keep session query warm so CSRF token and activeCallId are available for recovery End call.
   const sessionQuery = useSessionQuery()
   const session = sessionQuery.data
+  const sessionScope = getSessionScope(session)
 
   const [call, dispatch] = useReducer(liveCallReducer, null)
   const [streamStatus, setStreamStatus] = useState<'idle' | 'connected' | 'reconnecting'>('idle')
@@ -185,7 +207,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
   streamStatusRef.current = streamStatus
 
   const snapshotQuery = useQuery({
-    queryKey: queryKeys.callSnapshot(callId),
+    queryKey: queryKeys.callSnapshot(sessionScope, callId),
     queryFn: ({ signal }) => getCallSnapshot(callId, signal),
     enabled: Boolean(callId),
     refetchOnMount: 'always',
@@ -230,14 +252,14 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
         return
       }
       dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
-      queryClient.setQueryData(queryKeys.callSnapshot(callId), fresh)
+      queryClient.setQueryData(queryKeys.callSnapshot(sessionScope, callId), fresh)
       setTerminalRefreshStatus('loaded')
       void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
     } catch {
       if (controller.signal.aborted) return
       setTerminalRefreshStatus('error')
     }
-  }, [callId, queryClient])
+  }, [callId, queryClient, sessionScope])
 
   useEffect(() => {
     return () => {
@@ -312,7 +334,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
           if (fresh.id === callId) {
             dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
             if (isTerminalState(fresh.state)) {
-              queryClient.setQueryData(queryKeys.callSnapshot(callId), fresh)
+              queryClient.setQueryData(queryKeys.callSnapshot(sessionScope, callId), fresh)
               setTerminalRefreshStatus('loaded')
             }
           }
@@ -334,7 +356,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
       }
       inFlightController?.abort()
     }
-  }, [callLoaded, callId, isTerminal, queryClient, streamStatus])
+  }, [callLoaded, callId, isTerminal, queryClient, sessionScope, streamStatus])
 
   // When the call transitions to a terminal state over SSE, load the authoritative terminal snapshot.
   useEffect(() => {
@@ -616,6 +638,17 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
     }
     composerSectionRef.current?.scrollIntoView({ block: 'center', behavior: 'auto' })
   }, [])
+
+  // In 320px/200%-text compact mode, the composer sits below Answers so far in normal flow;
+  // if new answers expand above it while the user is actively focused in the composer, keep it in view.
+  const findingsCount = call?.findings.length ?? 0
+  useLayoutEffect(() => {
+    if (!compactActionBarMode) return
+    const input = followUpTextareaRef.current
+    if (input && document.activeElement === input) {
+      input.scrollIntoView({ block: 'center', behavior: 'auto' })
+    }
+  }, [compactActionBarMode, findingsCount])
 
   const followUpMutation = useMutation({
     // Never queue follow-ups for silent offline replay (Finding 5).
@@ -940,7 +973,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
                 message={isUnauthorized ? t('errors.signInRequired') : t('live.errorTitle')}
                 action={
                   isUnauthorized ? (
-                    <LinkButton to="/sign-in" variant="primary">
+                    <LinkButton to={buildSignInPath(`/calls/${callId}/live`)} variant="primary">
                       {t('common.signIn')}
                     </LinkButton>
                   ) : isSessionActiveCall ? (
@@ -1045,7 +1078,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
           aria-label={t('live.heading')}
           className="ca-card rounded-2xl border border-border-subtle bg-surface px-3 py-2 sm:px-4 sm:py-2.5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
             <h1
               tabIndex={-1}
               className="m-0 flex min-w-0 flex-wrap items-baseline gap-x-2 text-lg leading-tight font-bold text-ink sm:text-xl"
@@ -1071,7 +1104,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
             </div>
           </div>
 
-          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge
                 label={t(`callState.${call.state}`)}

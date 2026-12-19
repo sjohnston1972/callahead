@@ -15,12 +15,14 @@ export interface AskPreselectMemory {
 }
 
 interface CallSessionMemoryContextValue {
-  /** In-memory only: preselected topics passed from Call summary "Ask again". Never persisted to browser history or storage. */
+  /** In-memory only: preselected topics passed from Call summary "Ask again" or sign-in return. Never persisted to browser history or storage. */
   askPreselect: AskPreselectMemory | null
   setAskPreselect: (next: AskPreselectMemory | null) => void
   /** In-memory only: tracks a start-call attempt whose outcome could not be confirmed. */
   unresolvedStart: UnresolvedStartIntent | null
   setUnresolvedStart: (next: UnresolvedStartIntent | null) => void
+  /** Clears every private in-memory draft (called on sign out). */
+  clearAll: () => void
 }
 
 const CallSessionMemoryContext = createContext<CallSessionMemoryContextValue | null>(null)
@@ -37,6 +39,11 @@ export function CallSessionMemoryProvider({ children }: { children: ReactNode })
     setUnresolvedStartState(next)
   }, [])
 
+  const clearAll = useCallback(() => {
+    setAskPreselectState(null)
+    setUnresolvedStartState(null)
+  }, [])
+
   return (
     <CallSessionMemoryContext.Provider
       value={{
@@ -44,6 +51,7 @@ export function CallSessionMemoryProvider({ children }: { children: ReactNode })
         setAskPreselect,
         unresolvedStart,
         setUnresolvedStart,
+        clearAll,
       }}
     >
       {children}

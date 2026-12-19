@@ -4,12 +4,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ApiError,
+  buildSignInPath,
   getCsrfToken,
   queryKeys,
   searchRestaurants,
   useSessionQuery,
 } from '../../api'
 import { useExploreState } from '../../app/ExploreStateContext'
+import { usePreferences } from '../../app/PreferencesContext'
 import { hasSevereAllergyTopic } from '../../lib/format'
 import {
   Button,
@@ -42,10 +44,30 @@ function useDebouncedValue<T>(value: T, delayMs: number): T {
 
 export function ExploreScreen() {
   const { t, i18n } = useTranslation()
-  const { state, setLocation, setQuery, setTopics, removeTopic, clearFilters, scrollYRef } =
-    useExploreState()
+  const {
+    state,
+    setLocation,
+    setQuery,
+    setTopics,
+    seedTopicsFromPreferences,
+    removeTopic,
+    clearFilters,
+    scrollYRef,
+  } = useExploreState()
+  const { savedNeeds } = usePreferences()
   const [locationDialogOpen, setLocationDialogOpen] = useState(false)
   const [topicsDialogOpen, setTopicsDialogOpen] = useState(false)
+
+  // Offer saved preference needs as a starting point on Explore, and clear previously
+  // seeded topics if saved preferences are cleared (Finding 9). Any manual edits stay temporary.
+  const savedNeedsKey = savedNeeds.join(',')
+  useEffect(() => {
+    if (state.topicsCustomised) return
+    const currentKey = state.topics.join(',')
+    if (currentKey !== savedNeedsKey) {
+      seedTopicsFromPreferences(savedNeeds)
+    }
+  }, [savedNeeds, savedNeedsKey, seedTopicsFromPreferences, state.topics, state.topicsCustomised])
 
   const searchInputRef = useRef<HTMLInputElement>(null)
   const chooseTopicsButtonRef = useRef<HTMLButtonElement>(null)
@@ -382,7 +404,21 @@ export function ExploreScreen() {
               {t('explore.clearFilters')}
             </Button>
           ) : null}
+
+          {savedNeeds.length > 0 && state.topicsCustomised ? (
+            <Button variant="ghost" onClick={() => seedTopicsFromPreferences(savedNeeds)}>
+              {t('explore.useSavedNeeds')}
+            </Button>
+          ) : null}
         </div>
+
+        {savedNeeds.length > 0 ? (
+          <p className="mt-2 mb-0 text-xs text-ink-secondary">
+            {state.topicsCustomised
+              ? t('explore.savedNeedsTemporaryChanged')
+              : t('explore.savedNeedsStartedNote')}
+          </p>
+        ) : null}
 
         {showMedicationWarning ? (
           <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-unknown-text/30 bg-unknown px-4 py-2.5 text-sm font-semibold text-unknown-text">
@@ -439,7 +475,7 @@ export function ExploreScreen() {
                 message={details.message}
                 action={
                   details.requiresSignIn ? (
-                    <LinkButton to="/sign-in" variant="primary">
+                    <LinkButton to={buildSignInPath('/')} variant="primary">
                       {t('common.signIn')}
                     </LinkButton>
                   ) : undefined

@@ -11,9 +11,20 @@ import type { z } from 'zod'
 
 let cachedCsrfToken: string | null = null
 let inFlightSessionRefresh: Promise<SessionResponse> | null = null
+let authEpoch = 0
 
 type SessionListener = (session: SessionResponse) => void
 const sessionListeners = new Set<SessionListener>()
+
+export function getAuthEpoch(): number {
+  return authEpoch
+}
+
+export function bumpAuthEpoch(): number {
+  authEpoch += 1
+  inFlightSessionRefresh = null
+  return authEpoch
+}
 
 export function setCsrfToken(token: string | null): void {
   cachedCsrfToken = token
@@ -76,15 +87,26 @@ export interface RequestOptions<TResponse> {
   allowSessionRefresh?: boolean
 }
 
+export interface VoidRequestOptions {
+  method: 'POST' | 'PUT' | 'DELETE'
+  body?: unknown
+  signal?: AbortSignal
+  idempotencyKey?: string
+  allowSessionRefresh?: boolean
+}
+
 export async function fetchSession(signal?: AbortSignal): Promise<SessionResponse> {
+  const epoch = authEpoch
   const session = await apiRequest('/session', {
     method: 'GET',
     schema: SessionResponseSchema,
     signal,
     allowSessionRefresh: false,
   })
-  setCsrfToken(session.csrfToken)
-  notifySessionListeners(session)
+  if (epoch === authEpoch) {
+    setCsrfToken(session.csrfToken)
+    notifySessionListeners(session)
+  }
   return session
 }
 
@@ -94,10 +116,17 @@ export async function fetchSession(signal?: AbortSignal): Promise<SessionRespons
  */
 export async function refreshSession(): Promise<SessionResponse> {
   if (!inFlightSessionRefresh) {
+    const epoch = authEpoch
     setCsrfToken(null)
-    inFlightSessionRefresh = fetchSession().finally(() => {
-      inFlightSessionRefresh = null
+    const pending = fetchSession().finally(() => {
+      if (inFlightSessionRefresh === pending) {
+        inFlightSessionRefresh = null
+      }
     })
+    if (epoch === authEpoch) {
+      inFlightSessionRefresh = pending
+    }
+    return pending
   }
   return inFlightSessionRefresh
 }
@@ -115,6 +144,7 @@ export async function apiRequest<TResponse>(
     headers.set('Content-Type', 'application/json')
   }
 
+  const requestEpoch = authEpoch
   const hadCsrfToken = cachedCsrfToken !== null
   if (method !== 'GET' && cachedCsrfToken) {
     headers.set(CSRF_HEADER, cachedCsrfToken)
@@ -157,22 +187,27 @@ export async function apiRequest<TResponse>(
 
     // If a write failed with 403 after a session was established, refresh /session once.
     // Only read-only search is retried once; mutations never replay automatically.
+    // Never refresh if authEpoch advanced (e.g. user signed out while this request was in flight).
     const canRefreshSession =
+      requestEpoch === authEpoch &&
       method !== 'GET' &&
       response.status === 403 &&
       hadCsrfToken &&
       options.allowSessionRefresh !== false
 
     if (canRefreshSession) {
-      let refreshed = false
+      const previousToken = cachedCsrfToken
+      let refreshSucceeded = false
+      let tokenChanged = false
       try {
-        await refreshSession()
-        refreshed = true
+        const freshSession = await refreshSession()
+        refreshSucceeded = true
+        tokenChanged = freshSession.csrfToken !== previousToken
       } catch {
-        // Keep refreshed as false when session refresh fails.
+        // Keep flags false when session refresh fails.
       }
 
-      if (refreshed && options.retryOnceOnStaleSession) {
+      if (refreshSucceeded && options.retryOnceOnStaleSession) {
         return apiRequest(path, {
           ...options,
           retryOnceOnStaleSession: false,
@@ -180,7 +215,7 @@ export async function apiRequest<TResponse>(
         })
       }
 
-      throw new ApiError(response.status, errorCode, errorMessage, retryAfter, refreshed)
+      throw new ApiError(response.status, errorCode, errorMessage, retryAfter, tokenChanged)
     }
 
     throw new ApiError(response.status, errorCode, errorMessage, retryAfter, false)
@@ -188,4 +223,83 @@ export async function apiRequest<TResponse>(
 
   const json: unknown = await response.json()
   return options.schema.parse(json)
+}
+
+/**
+ * Executes a protected write request whose 2xx response may be empty (202/204)
+ * or a minimal acknowledgement body, applying the exact same CSRF and error handling.
+ */
+export async function apiRequestVoid(
+  path: string,
+  options: VoidRequestOptions,
+): Promise<void> {
+  const headers = new Headers({
+    Accept: 'application/json',
+  })
+
+  if (options.body !== undefined) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  const requestEpoch = authEpoch
+  const hadCsrfToken = cachedCsrfToken !== null
+  if (cachedCsrfToken) {
+    headers.set(CSRF_HEADER, cachedCsrfToken)
+  }
+
+  if (options.idempotencyKey) {
+    headers.set(IDEMPOTENCY_HEADER, options.idempotencyKey)
+  }
+
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: options.method,
+    headers,
+    credentials: 'same-origin',
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
+  })
+
+  if (!response.ok) {
+    const retryAfterHeader = response.headers.get('Retry-After')
+    const parsedHeaderRetry =
+      retryAfterHeader && /^\d+$/.test(retryAfterHeader)
+        ? Number.parseInt(retryAfterHeader, 10)
+        : undefined
+
+    let rawError: unknown
+    try {
+      rawError = await response.json()
+    } catch {
+      rawError = null
+    }
+
+    const parsedError = ErrorResponseSchema.safeParse(rawError)
+    const errorCode: ErrorCode = parsedError.success ? parsedError.data.error.code : 'internal'
+    const errorMessage = parsedError.success
+      ? parsedError.data.error.message
+      : `Request failed with status ${response.status}`
+    const retryAfter = parsedError.success
+      ? (parsedError.data.error.retryAfterSeconds ?? parsedHeaderRetry)
+      : parsedHeaderRetry
+
+    const canRefreshSession =
+      requestEpoch === authEpoch &&
+      response.status === 403 &&
+      hadCsrfToken &&
+      options.allowSessionRefresh !== false
+
+    if (canRefreshSession) {
+      const previousToken = cachedCsrfToken
+      let refreshed = false
+      try {
+        const freshSession = await refreshSession()
+        refreshed = freshSession.csrfToken !== previousToken
+      } catch {
+        // Keep refreshed as false when session refresh fails.
+      }
+      throw new ApiError(response.status, errorCode, errorMessage, retryAfter, refreshed)
+    }
+
+    throw new ApiError(response.status, errorCode, errorMessage, retryAfter, false)
+  }
 }

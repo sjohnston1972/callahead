@@ -1,4 +1,15 @@
-import type { BranchDetail, SessionResponse, WebsiteStatus } from '@callahead/contract'
+import type { BranchDetail, CallSnapshot, SessionResponse, WebsiteStatus } from '@callahead/contract'
+import { DEMO_BRANCH_ID } from '../../api/calls'
+
+export { DEMO_BRANCH_ID }
+export const DEFAULT_MOCK_USER_ID = 'user-mock-lisbon'
+export const DEFAULT_MOCK_USER_EMAIL = 'diner@example.com'
+export const OTHER_MOCK_USER_ID = 'user-mock-other'
+export const DEMO_MOCK_USER_ID = 'user-mock-demo'
+export const MOCK_DEMO_ACCESS_CODE = 'CALLAHEAD-DEMO'
+export const SEEDED_SHAREABLE_CALL_ID = 'call-casa-lima-shareable'
+export const SEEDED_WITHDRAWN_CALL_ID = 'call-tejo-withdrawn'
+export const SEEDED_OTHER_USER_CALL_ID = 'call-other-user-private'
 
 function isoDaysAgo(days: number): string {
   const ms = Date.now() - days * 24 * 60 * 60 * 1000
@@ -19,8 +30,8 @@ export interface MockBranchRecord {
 export function createInitialSession(): SessionResponse {
   return {
     user: {
-      id: 'user-mock-lisbon',
-      email: 'diner@example.com',
+      id: DEFAULT_MOCK_USER_ID,
+      email: DEFAULT_MOCK_USER_EMAIL,
       isDemo: false,
     },
     csrfToken: 'mock-csrf-token-lisbon',
@@ -39,6 +50,283 @@ export function createInitialSession(): SessionResponse {
       },
     },
   }
+}
+
+export function createDemoBranch(): MockBranchRecord {
+  const today = isoDaysAgo(0)
+  return {
+    coordinates: { latitude: 38.7117, longitude: -9.1303 },
+    detail: {
+      id: DEMO_BRANCH_ID,
+      name: 'Casa Lima (demo)',
+      address: 'Rua de São Miguel 18, 1100-544 Lisboa',
+      neighbourhood: 'Alfama',
+      cuisine: 'Portuguese',
+      photo: {
+        ref: 'lisbon-casa-lima',
+        attributions: [{ name: 'CallAhead Studio', url: 'https://example.com/credits/casa-lima' }],
+      },
+      websiteUrl: 'https://casalima.example.com',
+      timeZone: 'Europe/Lisbon',
+      defaultSpokenLang: 'pt-PT',
+      isDemo: true,
+      calling: {
+        available: true,
+        lastPhoneCheckAt: null,
+      },
+      website: {
+        status: 'guide_found',
+        checkedAt: today,
+        claims: [],
+        pdfTexts: [],
+      },
+      googleListing: null,
+      reports: [],
+      corrections: [],
+    },
+  }
+}
+
+export function createInitialSeedCalls(): Array<{ ownerUserId: string; snapshot: CallSnapshot }> {
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+  const twoHoursAgoEnd = new Date(Date.now() - 118 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+  const captionsExpire = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .replace(/\.\d{3}Z$/, 'Z')
+  const threeDaysAgo = isoDaysAgo(3)
+
+  return [
+    {
+      ownerUserId: DEFAULT_MOCK_USER_ID,
+      snapshot: {
+        id: SEEDED_SHAREABLE_CALL_ID,
+        kind: 'real',
+        branch: {
+          id: 'branch-casa-lima',
+          name: 'Casa Lima',
+          address: 'Rua de São Miguel 18, 1100-544 Lisboa',
+          timeZone: 'Europe/Lisbon',
+        },
+        state: 'complete',
+        createdAt: twoHoursAgo,
+        startedAt: twoHoursAgo,
+        endedAt: twoHoursAgoEnd,
+        sharing: { status: 'private' },
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: [
+          'peanuts',
+          'cross_contact',
+          'allergen_menu',
+          'step_free_route',
+          'accessible_toilet',
+          'doors_and_steps',
+        ],
+        customQuestion: 'Do you use a separate fryer for chips?',
+        lastSeq: 18,
+        revision: 5,
+        captionsExpireAt: captionsExpire,
+        summaryText:
+          'Staff said peanuts are used in desserts while grilled mains can be prepared without them, were unsure about shared equipment, confirmed an allergen menu is available on request, confirmed a step-free entrance, and said there is no accessible toilet.',
+        captions: [
+          {
+            utteranceId: 'seed-utt-1',
+            final: true,
+            speaker: 'staff',
+            original: 'Casa Lima, boa tarde.',
+            originalLang: 'pt-PT',
+            translated: 'Casa Lima, good afternoon.',
+            translationStatus: 'ok',
+          },
+          {
+            utteranceId: 'seed-utt-2',
+            final: true,
+            speaker: 'staff',
+            original:
+              'Os amendoins estão na tarte de sobremesa. A entrada não tem degraus, mas a casa de banho não é acessível.',
+            originalLang: 'pt-PT',
+            translated:
+              'Peanuts are in the dessert tart. The entrance has no steps, though the toilet is not accessible.',
+            translationStatus: 'ok',
+          },
+        ],
+        findings: [
+          {
+            id: 'seed-f-peanuts',
+            questionId: 'peanuts',
+            topic: 'peanuts',
+            status: 'answered',
+            value: 'partial',
+            text: 'Peanuts are in desserts; grilled dishes can be prepared without peanuts.',
+            caveats: ['Confirm daily specials with kitchen staff before ordering.'],
+            source: 'staff',
+            observedAt: twoHoursAgoEnd,
+            eligibleForSharing: true,
+          },
+          {
+            id: 'seed-f-cross',
+            questionId: 'cross_contact',
+            topic: 'cross_contact',
+            status: 'unsure',
+            value: 'unknown',
+            text: 'Staff were unsure whether utensils, surfaces or frying oil are shared.',
+            caveats: ['Ask to speak to the chef on arrival.'],
+            source: 'staff',
+            observedAt: twoHoursAgoEnd,
+            eligibleForSharing: true,
+          },
+          {
+            id: 'seed-f-menu',
+            questionId: 'allergen_menu',
+            topic: 'allergen_menu',
+            status: 'answered',
+            value: 'yes',
+            text: 'An allergen menu is available on request at the table.',
+            caveats: [],
+            source: 'staff',
+            observedAt: twoHoursAgoEnd,
+            eligibleForSharing: true,
+          },
+          {
+            id: 'seed-f-route',
+            questionId: 'step_free_route',
+            topic: 'step_free_route',
+            status: 'answered',
+            value: 'yes',
+            text: 'Step-free route from the street directly to ground-floor dining tables.',
+            caveats: ['Narrow cobblestone pavement outside the front door.'],
+            source: 'staff',
+            observedAt: twoHoursAgoEnd,
+            eligibleForSharing: true,
+          },
+          {
+            id: 'seed-f-toilet',
+            questionId: 'accessible_toilet',
+            topic: 'accessible_toilet',
+            status: 'answered',
+            value: 'no',
+            text: 'No wheelchair-accessible toilet on site.',
+            caveats: [],
+            source: 'staff',
+            observedAt: twoHoursAgoEnd,
+            eligibleForSharing: true,
+          },
+          {
+            id: 'seed-f-doors',
+            questionId: 'doors_and_steps',
+            topic: 'doors_and_steps',
+            status: 'not_asked',
+            value: 'unknown',
+            text: 'This question was not reached during the call.',
+            caveats: [],
+            source: 'staff',
+            observedAt: twoHoursAgoEnd,
+            eligibleForSharing: false,
+          },
+          {
+            id: 'seed-f-custom',
+            questionId: 'custom',
+            topic: 'custom',
+            status: 'answered',
+            value: 'partial',
+            text: 'You asked: "Do you use a separate fryer for chips?" Staff said chips share a fryer with starters.',
+            caveats: ['Ask kitchen staff before ordering fried items.'],
+            source: 'staff',
+            observedAt: twoHoursAgoEnd,
+            eligibleForSharing: false,
+          },
+        ],
+        followUps: [
+          {
+            messageId: 'seed-fu-1',
+            clientMessageId: 'seed-cm-1',
+            text: 'Do you use a separate fryer for chips?',
+            status: 'spoken',
+          },
+        ],
+      },
+    },
+    {
+      ownerUserId: DEFAULT_MOCK_USER_ID,
+      snapshot: {
+        id: SEEDED_WITHDRAWN_CALL_ID,
+        kind: 'real',
+        branch: {
+          id: 'branch-tejo',
+          name: 'Marisqueira Tejo',
+          address: 'Cais do Sodré 42, 1200-109 Lisboa',
+          timeZone: 'Europe/Lisbon',
+        },
+        state: 'complete',
+        createdAt: threeDaysAgo,
+        startedAt: threeDaysAgo,
+        endedAt: threeDaysAgo,
+        sharing: { status: 'withdrawn', reportId: 'report-tejo-withdrawn-1' },
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['step_free_route'],
+        lastSeq: 6,
+        revision: 2,
+        captionsExpireAt: captionsExpire,
+        summaryText: 'Staff confirmed level access from the street to ground-floor tables.',
+        captions: [],
+        findings: [
+          {
+            id: 'seed-tejo-route',
+            questionId: 'step_free_route',
+            topic: 'step_free_route',
+            status: 'answered',
+            value: 'yes',
+            text: 'Step-free route from the street to ground-floor tables.',
+            caveats: [],
+            source: 'staff',
+            observedAt: threeDaysAgo,
+            eligibleForSharing: true,
+          },
+        ],
+        followUps: [],
+      },
+    },
+    {
+      ownerUserId: OTHER_MOCK_USER_ID,
+      snapshot: {
+        id: SEEDED_OTHER_USER_CALL_ID,
+        kind: 'real',
+        branch: {
+          id: 'branch-casa-lima',
+          name: 'Casa Lima',
+          address: 'Rua de São Miguel 18, 1100-544 Lisboa',
+          timeZone: 'Europe/Lisbon',
+        },
+        state: 'complete',
+        createdAt: threeDaysAgo,
+        startedAt: threeDaysAgo,
+        endedAt: threeDaysAgo,
+        sharing: { status: 'private' },
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['peanuts'],
+        lastSeq: 4,
+        revision: 1,
+        captions: [],
+        findings: [
+          {
+            id: 'other-f-peanuts',
+            questionId: 'peanuts',
+            topic: 'peanuts',
+            status: 'answered',
+            value: 'partial',
+            text: 'Private call belonging to another user.',
+            caveats: [],
+            source: 'staff',
+            observedAt: threeDaysAgo,
+            eligibleForSharing: true,
+          },
+        ],
+        followUps: [],
+      },
+    },
+  ]
 }
 
 export function createInitialLisbonBranches(): MockBranchRecord[] {

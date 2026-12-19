@@ -6,15 +6,9 @@ import {
   IDEMPOTENCY_HEADER,
 } from '@callahead/contract'
 import { describe, expect, it } from 'vitest'
-import {
-  endCall,
-  EventSourceCallStreamAdapter,
-  getCallSnapshot,
-  getSession,
-  sendFollowUp,
-  startCall,
-} from '../src/api'
+import { endCall, EventSourceCallStreamAdapter, getCallSnapshot, getSession, sendFollowUp, startCall } from '../src/api'
 import { buildCallScript, type MockCallScenario } from '../src/mocks/callScripts'
+import { setMockCallSpeed } from '../src/mocks/callEngine'
 import { configureMockSession } from '../src/mocks/handlers'
 
 function collectStrings(value: unknown): string[] {
@@ -228,8 +222,28 @@ describe('Call scripts, contract schemas, and strict call mocks', () => {
     const snap = await getCallSnapshot(first.callId)
     expect(() => CallSnapshotSchema.parse(snap)).not.toThrow()
 
+    // While a call is active, starting a different call is rejected with 409 conflict (Finding 15)
+    await expect(
+      startCall(
+        {
+          branchId: 'branch-oliveira',
+          spokenLang: 'pt-PT',
+          readingLang: 'en-GB',
+          questionIds: ['cross_contact'],
+          confirmRecentCheck: true,
+        },
+        'key-concurrent-blocked',
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'conflict' })
+
+    // End first call and wait for it to reach a terminal state before testing daily quota
+    const end1 = await endCall(first.callId, 'end-key-1')
+    const end2 = await endCall(first.callId, 'end-key-1')
+    expect(end1.state).toBe(end2.state)
+    await new Promise<void>((resolve) => setTimeout(resolve, 400))
+
     // 7. Quota limit: 2 more distinct calls reach daily limit of 3, 4th returns 429 quota_reached
-    await startCall(
+    const second = await startCall(
       {
         branchId: 'branch-oliveira',
         spokenLang: 'pt-PT',
@@ -239,7 +253,10 @@ describe('Call scripts, contract schemas, and strict call mocks', () => {
       },
       'key-quota-2',
     )
-    await startCall(
+    await endCall(second.callId, 'end-key-2')
+    await new Promise<void>((resolve) => setTimeout(resolve, 400))
+
+    const third = await startCall(
       {
         branchId: 'branch-tejo',
         spokenLang: 'pt-PT',
@@ -248,6 +265,9 @@ describe('Call scripts, contract schemas, and strict call mocks', () => {
       },
       'key-quota-3',
     )
+    await endCall(third.callId, 'end-key-3')
+    await new Promise<void>((resolve) => setTimeout(resolve, 400))
+
     await expect(
       startCall(
         {
@@ -272,12 +292,7 @@ describe('Call scripts, contract schemas, and strict call mocks', () => {
     )
     expect(stillSame.callId).toBe(first.callId)
 
-    // 8. End call idempotency
-    const end1 = await endCall(first.callId, 'end-key-1')
-    const end2 = await endCall(first.callId, 'end-key-1')
-    expect(end1.state).toBe(end2.state)
-
-    // 9. Follow-up missing idempotency key rejected
+    // 8. Follow-up missing idempotency key rejected
     const badFu = await fetch(`${API_BASE}/calls/${first.callId}/follow-ups`, {
       method: 'POST',
       headers: {
@@ -418,7 +433,8 @@ describe('Call scripts, contract schemas, and strict call mocks', () => {
     expect(beforeSummarising[0]?.event.type === 'finding' && beforeSummarising[0].event.finding.status).toBe('answered')
     expect(duringSummarising[0]?.event.type === 'finding' && duringSummarising[0].event.finding.status).toBe('unsure')
 
-    // 2. Non-colliding call IDs across calls
+    // 2. Start c1, exercise follow-ups on c1, then after c1 finishes start c2 and confirm non-colliding IDs
+    setMockCallSpeed('fast')
     await getSession()
     const c1 = await startCall(
       {
@@ -429,16 +445,6 @@ describe('Call scripts, contract schemas, and strict call mocks', () => {
       },
       'key-non-collide-1',
     )
-    const c2 = await startCall(
-      {
-        branchId: 'branch-casa-lima',
-        spokenLang: 'pt-PT',
-        readingLang: 'en-GB',
-        questionIds: ['peanuts'],
-      },
-      'key-non-collide-2',
-    )
-    expect(c1.callId).not.toBe(c2.callId)
 
     // 3. Follow-up real server behaviours over SSE on a connected call
     const adapter = new EventSourceCallStreamAdapter()
@@ -488,6 +494,20 @@ describe('Call scripts, contract schemas, and strict call mocks', () => {
     // Observed spoken -> accepted -> spoken transition!
     expect(statuses).toEqual(['spoken', 'accepted', 'spoken'])
     expect(customFindingText).toContain('You asked: "Do you use a separate fryer?"')
+
+    // End c1 and start c2 to verify non-colliding IDs
+    await endCall(c1.callId, 'end-c1-non-collide')
+    await new Promise<void>((resolve) => setTimeout(resolve, 400))
+    const c2 = await startCall(
+      {
+        branchId: 'branch-casa-lima',
+        spokenLang: 'pt-PT',
+        readingLang: 'en-GB',
+        questionIds: ['peanuts'],
+      },
+      'key-non-collide-2',
+    )
+    expect(c1.callId).not.toBe(c2.callId)
   })
 
   it('Issue #4 (review new finding 1): ending Casa Lima early after provisional cross-contact goes through summarising and downgrades the finding before complete', async () => {

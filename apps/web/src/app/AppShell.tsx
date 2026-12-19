@@ -1,6 +1,7 @@
 import { Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
+import { buildSignInPath, useSessionQuery } from '../api'
 import {
   ArrowLeftIcon,
   BookmarkIcon,
@@ -14,6 +15,7 @@ import { ActiveCallBanner } from './ActiveCallBanner'
 import { isMocksEnabled } from './env'
 import { ErrorBoundary } from './ErrorBoundary'
 import { RouteFocusManager } from './RouteFocusManager'
+import { useSignOut } from './useSignOut'
 
 const TOP_LEVEL_PATHS = new Set(['/', '/saved', '/calls'])
 
@@ -23,6 +25,19 @@ export function AppShell() {
   const isTopLevel = TOP_LEVEL_PATHS.has(pathname)
   const isLiveCallRoute = /^\/calls\/[^/]+\/live$/.test(pathname)
   const showMobileBottomNav = isTopLevel
+
+  const sessionQuery = useSessionQuery()
+  const signOutMutation = useSignOut()
+  const user = sessionQuery.data?.user ?? null
+  const signInHref = buildSignInPath(pathname)
+
+  const accountStatusText = user
+    ? user.isDemo
+      ? t('auth.demoSessionLabel')
+      : user.email
+        ? t('auth.signedInAs', { email: user.email })
+        : t('auth.signedInGeneric')
+    : t('auth.guestStatus')
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `inline-flex min-h-12 items-center gap-2 rounded-full px-4 py-2 text-base font-semibold no-underline transition-colors ${
@@ -50,19 +65,28 @@ export function AppShell() {
         className={
           isLiveCallRoute
             ? 'z-30 border-b border-border-subtle bg-canvas'
-            : 'sticky top-0 z-30 border-b border-border-subtle bg-canvas/95 backdrop-blur-xs'
+            : 'z-30 border-b border-border-subtle bg-canvas/95 backdrop-blur-xs md:sticky md:top-0'
         }
       >
         {isMocksEnabled ? (
           <div className="border-b border-unknown-text/20 bg-unknown px-4 py-1 text-center text-xs font-bold text-unknown-text">
-            <span className="inline-flex items-center gap-1.5">
-              <InfoIcon size={14} />
-              <span>{t('brand.demoData')}</span>
+            <span className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5">
+              <span className="inline-flex items-center gap-1.5">
+                <InfoIcon size={14} />
+                <span>{t('brand.demoData')}</span>
+              </span>
+              {isLiveCallRoute && sessionQuery.isSuccess ? (
+                <span className="md:hidden">· {accountStatusText}</span>
+              ) : null}
             </span>
           </div>
         ) : null}
 
-        <div className="mx-auto flex min-h-16 max-w-[1200px] flex-wrap items-center justify-between gap-x-2 gap-y-1 px-4 py-2 sm:px-5">
+        <div
+          className={`mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-x-2 gap-y-1 px-4 sm:px-5 ${
+            isLiveCallRoute ? 'min-h-14 py-1' : 'min-h-16 py-2'
+          }`}
+        >
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
             {!isTopLevel ? (
               <Link
@@ -106,15 +130,71 @@ export function AppShell() {
             </NavLink>
           </nav>
 
-          {/* Mobile preferences link in header */}
-          <Link
-            to="/preferences"
-            aria-label={t('nav.preferences')}
-            className="ml-auto inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-full text-ink hover:bg-surface-subtle md:hidden"
-          >
-            <SlidersIcon size={21} />
-          </Link>
+          {/* Mobile preferences link in header (omitted on Live call to keep mobile header compact) */}
+          {!isLiveCallRoute ? (
+            <Link
+              to="/preferences"
+              aria-label={t('nav.preferences')}
+              className="ml-auto inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-full text-ink hover:bg-surface-subtle md:hidden"
+            >
+              <SlidersIcon size={21} />
+            </Link>
+          ) : null}
+
+          {/* Single responsive account status bar: compact inline on Live mobile, full-width second row on other mobile routes, inline on desktop */}
+          {sessionQuery.isSuccess ? (
+            <div
+              data-testid="header-account"
+              className={
+                isLiveCallRoute
+                  ? 'ml-auto flex min-w-0 flex-wrap items-center gap-2 md:ml-0'
+                  : 'flex w-full min-w-0 flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-1.5 md:w-auto md:border-t-0 md:pt-0'
+              }
+            >
+              <span
+                className={`ca-badge min-w-0 rounded-full border border-border-subtle bg-surface px-3 py-1 text-xs font-semibold text-ink md:text-sm ${
+                  isLiveCallRoute && isMocksEnabled ? 'hidden md:inline-flex' : ''
+                }`}
+              >
+                {accountStatusText}
+              </span>
+              {user ? (
+                <button
+                  type="button"
+                  disabled={signOutMutation.isPending}
+                  onClick={() => signOutMutation.mutate()}
+                  className="inline-flex min-h-12 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border-control bg-surface px-4 py-2 text-xs font-bold text-ink hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-55 md:text-sm"
+                >
+                  {signOutMutation.isPending ? t('auth.signingOut') : t('auth.signOut')}
+                </button>
+              ) : (
+                <Link
+                  to={signInHref}
+                  className="inline-flex min-h-12 shrink-0 items-center justify-center rounded-full border border-border-control bg-surface px-4 py-2 text-xs font-bold text-ink no-underline hover:bg-surface-subtle md:text-sm"
+                >
+                  {t('common.signIn')}
+                </Link>
+              )}
+            </div>
+          ) : null}
         </div>
+
+        {signOutMutation.isError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-center gap-3 border-t border-destructive/30 bg-canvas px-4 py-2 text-sm font-semibold text-destructive"
+          >
+            <span>{t('auth.signOutError')}</span>
+            <button
+              type="button"
+              disabled={signOutMutation.isPending}
+              onClick={() => signOutMutation.mutate()}
+              className="inline-flex min-h-12 cursor-pointer items-center justify-center rounded-full border border-destructive bg-surface px-4 py-1.5 text-sm font-bold text-destructive hover:bg-surface-subtle"
+            >
+              {t('common.retry')}
+            </button>
+          </div>
+        ) : null}
       </header>
 
       <ActiveCallBanner />

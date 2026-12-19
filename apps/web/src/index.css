@@ -28,6 +28,45 @@
   --nav-bottom-height: 76px;
 }
 
+/* Text size display preference (applied synchronously before first paint) */
+html[data-text-size="large"] {
+  font-size: 118.75%;
+}
+
+html[data-text-size="extra_large"] {
+  font-size: 137.5%;
+}
+
+/* High contrast mode: every text/background pair exceeds WCAG AAA 7:1 contrast */
+html[data-contrast="high"] {
+  --color-canvas: #FFFFFF;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #F2F2F2;
+  --color-section-band: #EDEDED;
+  --color-text: #000000;
+  --color-text-secondary: #1A1A1A;
+  --color-action: #00473E;
+  --color-action-hover: #00332C;
+  --color-action-text: #FFFFFF;
+  --color-selected: #FFE4B5;
+  --color-selected-text: #1F0F00;
+  --color-unknown: #FFF0B3;
+  --color-unknown-text: #261200;
+  --color-destructive: #8C0F0F;
+  --color-destructive-hover: #6B0A0A;
+  --color-destructive-text: #FFFFFF;
+  --color-border-control: #000000;
+  --color-border-subtle: #333333;
+  --color-focus: #000000;
+}
+
+html[data-contrast="high"] .ca-card,
+html[data-contrast="high"] .ca-badge,
+html[data-contrast="high"] .ca-chip,
+html[data-contrast="high"] .ca-band {
+  border-color: #000000;
+}
+
 @theme {
   --color-canvas: var(--color-canvas);
   --color-surface: var(--color-surface);
@@ -174,7 +213,7 @@
 }
 
 .ca-live-captions-box {
-  height: 51dvh;
+  height: 50.1dvh;
   min-height: 240px;
 }
 

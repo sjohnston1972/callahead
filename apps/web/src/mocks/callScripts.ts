@@ -1242,7 +1242,7 @@ export function buildCallScript(options: {
   steps.push(
     {
       delayMs: 3000,
-      fastDelayMs: 250,
+      fastDelayMs: 350,
       event: captionEvent({
         utteranceId: 'utt-cl-12',
         final: true,
@@ -1253,7 +1253,7 @@ export function buildCallScript(options: {
     },
     {
       delayMs: 2000,
-      fastDelayMs: 140,
+      fastDelayMs: 450,
       event: { type: 'state', state: 'summarising' },
     },
     // During summarising, server checks provisional findings and may downgrade answered -> unsure

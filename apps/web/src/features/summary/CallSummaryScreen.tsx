@@ -8,7 +8,14 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
-import { ApiError, getCallSnapshot, queryKeys, useSessionQuery } from '../../api'
+import {
+  ApiError,
+  buildSignInPath,
+  getCallSnapshot,
+  getSessionScope,
+  queryKeys,
+  useSessionQuery,
+} from '../../api'
 import { useCallSessionMemory } from '../../app/CallSessionMemoryContext'
 import {
   formatLanguageName,
@@ -55,17 +62,18 @@ export function CallSummaryScreen() {
   const { t } = useTranslation()
   const { setAskPreselect } = useCallSessionMemory()
 
-  // Keep session warm so navigation/banner stay consistent.
-  useSessionQuery()
+  // Keep session warm so navigation/banner and session-scoped query keys stay consistent.
+  const sessionQuery = useSessionQuery()
+  const sessionScope = getSessionScope(sessionQuery.data)
 
   const snapshotQuery = useQuery({
-    queryKey: queryKeys.callSnapshot(callId),
+    queryKey: queryKeys.callSnapshot(sessionScope, callId),
     queryFn: ({ signal }) => getCallSnapshot(callId, signal),
-    enabled: Boolean(callId),
+    enabled: Boolean(callId) && !sessionQuery.isPending,
     refetchOnMount: 'always',
   })
 
-  if (snapshotQuery.isPending) {
+  if (sessionQuery.isPending || snapshotQuery.isPending) {
     return (
       <div className="mx-auto max-w-[680px] px-5 pt-5">
         <h1 tabIndex={-1} data-route-loading="true" className="m-0">
@@ -104,7 +112,7 @@ export function CallSummaryScreen() {
               message={isUnauthorized ? t('errors.signInRequired') : t('summary.errorTitle')}
               action={
                 isUnauthorized ? (
-                  <LinkButton to="/sign-in" variant="primary">
+                  <LinkButton to={buildSignInPath(`/calls/${callId}`)} variant="primary">
                     {t('common.signIn')}
                   </LinkButton>
                 ) : undefined
@@ -146,7 +154,15 @@ export function CallSummaryScreen() {
   )
   const customFindings = snapshot.findings.filter((f) => f.questionId === 'custom')
 
-  const hasShareableFindings = isTerminal && snapshot.findings.some((f) => f.eligibleForSharing)
+  const isShareableKind = snapshot.kind === 'real'
+  const hasShareableFindings =
+    isTerminal && isShareableKind && snapshot.findings.some((f) => f.eligibleForSharing)
+  const sharingUnavailableMessage =
+    snapshot.kind === 'demo'
+      ? t('summary.sharingUnavailableDemo')
+      : snapshot.kind === 'simulated'
+        ? t('summary.sharingUnavailableSimulated')
+        : t('summary.sharingUnavailable')
   const severeAllergyAsked = hasSevereAllergyTopic(snapshot.questionIds)
   const unresolvedTopics = getUnresolvedTopics(snapshot)
 
@@ -471,7 +487,7 @@ export function CallSummaryScreen() {
               </LinkButton>
             ) : (
               <p className="ca-card m-0 rounded-2xl border border-border-subtle bg-surface px-4 py-3 text-sm text-ink-secondary">
-                {t('summary.sharingUnavailable')}
+                {sharingUnavailableMessage}
               </p>
             )}
 

@@ -11,6 +11,21 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <title>CallAhead</title>
+    <script>
+      (function () {
+        try {
+          var raw = window.localStorage.getItem('callahead.displayPreferences.v1');
+          if (!raw) return;
+          var parsed = JSON.parse(raw);
+          if (parsed && (parsed.textSize === 'standard' || parsed.textSize === 'large' || parsed.textSize === 'extra_large')) {
+            document.documentElement.dataset.textSize = parsed.textSize;
+          }
+          if (parsed && (parsed.contrast === 'standard' || parsed.contrast === 'high')) {
+            document.documentElement.dataset.contrast = parsed.contrast;
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

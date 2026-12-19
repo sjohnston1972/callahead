@@ -254,7 +254,11 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
       await screen.findByRole('heading', { level: 2, name: /Calling is not available right now/i }),
     ).toBeInTheDocument()
     expect(screen.getByText(/need to sign in before CallAhead can place/i)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/sign-in')
+    const main = screen.getByRole('main')
+    expect(within(main).getByRole('link', { name: 'Sign in' })).toHaveAttribute(
+      'href',
+      '/sign-in?returnTo=%2Frestaurants%2Fbranch-casa-lima%2Fask',
+    )
     expect(screen.getByRole('button', { name: 'Review call details' })).toBeDisabled()
     r1.unmount()
 

@@ -1,7 +1,6 @@
 import { lazy } from 'react'
 import { Route, Routes } from 'react-router'
 import { ExploreScreen } from '../features/explore/ExploreScreen'
-import type { PlaceholderPageKey } from '../features/placeholders/PlaceholderScreen'
 import { AppShell } from './AppShell'
 import { NotFoundScreen } from './NotFoundScreen'
 
@@ -10,11 +9,12 @@ const WebsiteCheckScreen = lazy(() => import('../features/restaurant/WebsiteChec
 const AskRestaurantScreen = lazy(() => import('../features/ask/AskRestaurantScreen'))
 const LiveCallScreen = lazy(() => import('../features/live/LiveCallScreen'))
 const CallSummaryScreen = lazy(() => import('../features/summary/CallSummaryScreen'))
-const PlaceholderScreen = lazy(() => import('../features/placeholders/PlaceholderScreen'))
-
-function LazyPlaceholder({ titleKey }: { titleKey: PlaceholderPageKey }) {
-  return <PlaceholderScreen titleKey={titleKey} />
-}
+const ShareReportScreen = lazy(() => import('../features/sharing/ShareReportScreen'))
+const CallsListScreen = lazy(() => import('../features/calls/CallsListScreen'))
+const DemoScreen = lazy(() => import('../features/demo/DemoScreen'))
+const PreferencesScreen = lazy(() => import('../features/account/PreferencesScreen'))
+const SavedScreen = lazy(() => import('../features/account/SavedScreen'))
+const SignInScreen = lazy(() => import('../features/account/SignInScreen'))
 
 export function AppRoutes() {
   return (
@@ -23,14 +23,14 @@ export function AppRoutes() {
         <Route index element={<ExploreScreen />} />
         <Route path="/restaurants/:id" element={<WebsiteCheckScreen />} />
         <Route path="/restaurants/:id/ask" element={<AskRestaurantScreen />} />
-        <Route path="/calls" element={<LazyPlaceholder titleKey="callsTitle" />} />
+        <Route path="/calls" element={<CallsListScreen />} />
         <Route path="/calls/:id" element={<CallSummaryScreen />} />
         <Route path="/calls/:id/live" element={<LiveCallScreen />} />
-        <Route path="/calls/:id/share" element={<LazyPlaceholder titleKey="shareReportTitle" />} />
-        <Route path="/saved" element={<LazyPlaceholder titleKey="savedTitle" />} />
-        <Route path="/preferences" element={<LazyPlaceholder titleKey="preferencesTitle" />} />
-        <Route path="/sign-in" element={<LazyPlaceholder titleKey="signInTitle" />} />
-        <Route path="/demo" element={<LazyPlaceholder titleKey="demoTitle" />} />
+        <Route path="/calls/:id/share" element={<ShareReportScreen />} />
+        <Route path="/saved" element={<SavedScreen />} />
+        <Route path="/preferences" element={<PreferencesScreen />} />
+        <Route path="/sign-in" element={<SignInScreen />} />
+        <Route path="/demo" element={<DemoScreen />} />
         <Route path="*" element={<NotFoundScreen />} />
       </Route>
     </Routes>

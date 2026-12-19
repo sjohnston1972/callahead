@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import {
   ApiError,
+  buildSignInPath,
   getRestaurant,
   queryKeys,
   startWebsiteCheck,
@@ -363,7 +364,7 @@ export function WebsiteCheckScreen() {
               message={errorDetails.message}
               action={
                 errorDetails.requiresSignIn ? (
-                  <LinkButton to="/sign-in" variant="primary">
+                  <LinkButton to={buildSignInPath(`/restaurants/${id}`)} variant="primary">
                     {t('common.signIn')}
                   </LinkButton>
                 ) : undefined
@@ -524,7 +525,7 @@ export function WebsiteCheckScreen() {
             }
             action={
               backgroundErrorDetails.requiresSignIn ? (
-                <LinkButton to="/sign-in" variant="primary">
+                <LinkButton to={buildSignInPath(`/restaurants/${branch.id}`)} variant="primary">
                   {t('common.signIn')}
                 </LinkButton>
               ) : undefined
@@ -540,7 +541,7 @@ export function WebsiteCheckScreen() {
             <p className="m-0 text-sm font-semibold text-destructive">{checkStartError.message}</p>
             {checkStartError.requiresSignIn ? (
               <div>
-                <LinkButton to="/sign-in" variant="primary">
+                <LinkButton to={buildSignInPath(`/restaurants/${branch.id}`)} variant="primary">
                   {t('common.signIn')}
                 </LinkButton>
               </div>
