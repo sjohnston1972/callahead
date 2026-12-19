@@ -1,6 +1,6 @@
 # Design: book a table in the same call
 
-Status: waiting for Steven's approval. Size: a project, across all three tracks. Built straight after milestone 3.
+Status: approved by Steven on 19 Dec 2026. Size: a project, across all three tracks. Built straight after milestone 3.
 
 ## Why
 A diner with allergies or access needs has just heard that a restaurant can look after them. Booking in the same call finishes the job, without a second phone call that they may not be able to make. Steven: "the icing on the cake".

@@ -109,13 +109,14 @@ ConversationRelay is used rather than Agent Connect because Agent Connect's SDK 
 8. Call quotas and global spending caps.
 9. Judge demo mode.
 10. Warnings and caveats wherever findings are shown.
+11. Booking a table in the same call, with a confirmation email. Approved by Steven on 19 Dec 2026. Design: `docs/superpowers/specs/2026-12-19-table-booking-design.md`. Where it differs from this file, the design wins. Switched off if it is not finished by 13 Jan.
 
 ### Stretch (only if all v1 milestones pass by 13 Jan)
 1. **Inbound callback line:** a restaurant that missed the call rings the Twilio number back; the agent recognises the caller ID and resumes the open enquiry.
 2. "Show to staff" card: the user's allergies translated into the local language, full screen.
 
 ### Out of scope
-Payments, table booking, native apps, restaurant owner portal, storing call audio.
+Payments, native apps, restaurant owner portal, storing call audio.
 
 ## 6. Technology stack
 
@@ -267,7 +268,7 @@ rate_limits (
 - **Retention:** captions and typed follow-up text are deleted 30 days after the call ends, by a daily scheduled job in the Worker. This covers `caption` rows in `call_events` and `text` in `follow_ups`. Findings and the summary stay until the owner deletes them.
 - **Call log:** each call keeps its own log of what was said by both sides, with timings, for fault finding. Only the operator (Steven) can read it. It is deleted with the captions, 30 days after the call. Decided by Steven on 19 Dec 2026.
 - General system logs (Cloudflare Worker logs, error reports) and browser telemetry still exclude locations, needs, captions, question text and phone numbers, because the 30 day deletion does not reach them.
-- The agent tells the restaurant only what the question needs ("a customer with a severe peanut allergy"), never names or contact details.
+- The agent tells the restaurant only what the question needs ("a customer with a severe peanut allergy"), never names or contact details. The only exception is a booking that the user has just approved (section 5, item 11).
 
 ## 10. Allergen and access topics
 
@@ -347,7 +348,7 @@ Public `CallState` values are exactly those in `Frontend.md`. Internal sub-state
 2. Always say yes if asked whether it is a robot or AI.
 3. Ask only the selected questions, one at a time, in plain words; each spoken turn under about 25 words. Question wording follows the table in `Frontend.md` screen 03.
 4. Ask typed follow-ups at the next natural pause, translated into the spoken language. Follow-ups are capped at 300 characters by the frontend. Before they are spoken, the server screens them, and the customer's own question before the call, with a pattern for contact details and a fast model that looks for names, addresses, abuse and instructions. If the screening fails, the question is not asked.
-5. Never book, agree to anything, give medical advice, or argue. Accept "I don't know" and move on.
+5. Never book (except as in section 5, item 11), agree to anything, give medical advice, or argue. Accept "I don't know" and move on.
 6. Close with a short readback for confirmation, then thank staff.
 
 ### 11.5 Tools available to the model in the call
