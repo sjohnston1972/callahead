@@ -23,6 +23,8 @@ type LogLine = { at: number; event: string; text?: string }
 const StatusSchema = z.object({ status: z.string(), sequence: z.number().int().nonnegative() })
 
 export class CallSession implements DurableObject {
+  private lineNumber = 0
+
   constructor(
     protected readonly ctx: DurableObjectState,
     protected readonly env: Env,
@@ -111,8 +113,8 @@ export class CallSession implements DurableObject {
    * and nowhere else, so that alarm() can delete it.
    */
   private note(event: string, text?: string): void {
-    // Each line has its own key, so lines written at the same moment cannot overwrite each other.
-    const key = `log:${Date.now()}:${crypto.randomUUID()}`
+    // Time first, then a counter, so lines from the same millisecond stay in order.
+    const key = `log:${Date.now()}:${String(this.lineNumber++).padStart(6, '0')}`
     void this.ctx.storage.put(key, { at: Date.now(), event, text })
   }
 
