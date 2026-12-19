@@ -287,6 +287,35 @@ it('protects cursors and photos, credits authors, refuses non-images and provide
   expect(ErrorResponseSchema.parse(await failure.json()).error.code).toBe('internal')
 })
 
+it('stops at the daily limit of one visitor, and then of the whole site', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime('2026-12-19T00:00:00Z')
+  let minute = 0
+  const searchFrom = ip => {
+    vi.setSystemTime(Date.UTC(2026, 11, 19) + 60000 * minute++)
+    return post('/restaurants/search', { city: 'Lisbon', topics: [] }, { ...guest.headers, 'CF-Connecting-IP': ip })
+  }
+  const statuses = async (ip, n) => {
+    const seen = []
+    for (let i = 0; i < n; i++) seen.push((await searchFrom(ip)).status)
+    return seen.filter(s => s === 429).length
+  }
+  expect(await statuses('192.0.2.1', 45)).toBe(5)
+  expect(await statuses('192.0.2.2', 40)).toBe(0) // the five refusals did not use up the day
+  expect(await statuses('192.0.2.3', 25)).toBe(5) // 40 + 40 + 20 = 100 for the whole site
+  expect(remote).toHaveBeenCalledTimes(100)
+})
+
+it('asks Google once when a page asks again within a minute', async () => {
+  restaurant()
+  const google = () => remote.mock.calls.filter(([url]) => String(url).includes('places.googleapis.com')).length
+  expect((await request('/restaurants/v')).status).toBe(200)
+  await Promise.all(pending)
+  const first = google()
+  expect((await request('/restaurants/v')).status).toBe(200)
+  expect(google()).toBe(first)
+})
+
 it('atomically enforces the IP limit across different addresses', async () => {
   const responses = await Promise.all(Array.from({ length: 12 }, (_, i) =>
     post('/auth/magic-link', { email: 'user' + i + '@example.test' }, { ...guest.headers, 'CF-Connecting-IP': '192.0.2.1' })))
@@ -443,7 +472,8 @@ it('removes only expired data from all five tables', async () => {
   await cleanupExpired(env)
   for (const table of ['sessions', 'sign_in_tokens', 'rate_limits', 'report_previews', 'idempotency_keys']) {
     const rows = sql.prepare('SELECT * FROM ' + table).all()
-    expect(rows).toHaveLength(table === 'rate_limits' ? 3 : 1)
+    // guest, magic-ip, magic-email, and the two daily limits for emails
+    expect(rows).toHaveLength(table === 'rate_limits' ? 5 : 1)
     expect(JSON.stringify(rows)).not.toContain('"old"')
   }
   expect(sql.prepare("PRAGMA index_info('previews_expiry')").get().name).toBe('expires_at')

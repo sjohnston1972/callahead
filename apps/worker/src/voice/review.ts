@@ -86,6 +86,7 @@ Look at the last thing staff said. Return one answer for each question that it a
 - key: the key of the question.
 - status: "answered" for a clear answer, "unsure" if staff were not sure or do not know.
 - value: whether the need of the customer is met, using yes_means for that question. It does not mean that staff said yes. Use "partial" if it is met only for some dishes or with conditions. It must be "unknown" when the status is "unsure". Example: "No, nothing is shared" meets the need for shared equipment, so the value is "yes".
+- If staff refuse to take questions, say they cannot help, or ask the customer to ring or write instead, that answers nothing: return an empty list.
 - If staff only agree with the summary that the assistant read back, nothing changes: return an empty list. If they correct it, return the corrected answers.
 ${KNOWN_PROBLEM_RULE}
 - text: one plain sentence with only what staff said. Do not fill gaps. Never write that something is safe.

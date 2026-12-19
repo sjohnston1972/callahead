@@ -5,7 +5,7 @@ import {
 import { z } from 'zod'
 import type { Env } from '../env'
 import { confirmation, current, demoLogin, logout, magic, session, verify } from './auth'
-import { Failure, input, limit, logUnexpected } from './common'
+import { dailyLimit, Failure, input, limit, logUnexpected } from './common'
 import { photo, search } from './places'
 import { branch, check, correct } from './branch'
 
@@ -74,6 +74,7 @@ export async function handleApi(request: Request, env: Env, ctx: ExecutionContex
       if (ref) {
         route = '/photos/:ref'
         await limit(env, 'photos', ip, 120, 60)
+        await dailyLimit(env, 'photos', ip)
         return await photo(env, input(z.string().max(16000), ref))
       }
     }

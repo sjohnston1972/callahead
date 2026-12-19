@@ -45,7 +45,7 @@ export async function branch(env: Env, ctx: ExecutionContext, id: string, ip: st
   const row = await venue(env, id)
   const place = row.google_place_id
   await limit(env, 'details', ip, 60, 60)
-  const p = place ? await details(env, place) : null
+  const p = place ? await details(env, place, ip) : null
   const country = p?.country ?? row.country_code ?? ''
   const knownZone = zone(p?.zone) ?? zone(row.timezone)
   const timeZone = knownZone ?? defaults.get(country)
