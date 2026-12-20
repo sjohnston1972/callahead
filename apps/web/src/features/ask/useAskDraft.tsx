@@ -20,7 +20,7 @@ import {
 import { useCallSessionMemory } from '../../app/CallSessionMemoryContext'
 import { useExploreState } from '../../app/ExploreStateContext'
 import { usePreferences } from '../../app/PreferencesContext'
-import { isWithin14Days } from '../../lib/format'
+import { formatWait, isWithin14Days } from '../../lib/format'
 import { type BookingFieldRefs } from '../booking/BookingFields'
 import {
   createInitialBookingDraft,
@@ -409,7 +409,7 @@ export function useAskDraft({
           }
           if (error.code === 'rate_limited' && error.retryAfterSeconds) {
             setSubmitError({
-              message: t('ask.startRateLimited', { seconds: error.retryAfterSeconds }),
+              message: t('ask.startRateLimited', { wait: formatWait(error.retryAfterSeconds) }),
               requiresSignIn: false,
             })
             return

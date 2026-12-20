@@ -345,4 +345,39 @@ describe('Explore screen', () => {
     await user.click(within(alert).getByRole('button', { name: 'Try again' }))
     expect(await screen.findByRole('link', { name: /Casa Lima/i })).toBeInTheDocument()
   })
+
+  it('says in plain words how long to wait when the search limit is reached', async () => {
+    server.use(
+      http.post(`${API_BASE}/restaurants/search`, () =>
+        HttpResponse.json(
+          { error: { code: 'rate_limited', message: 'Too many requests', retryAfterSeconds: 42024 } },
+          { status: 429 },
+        ),
+      ),
+    )
+    render(<App queryClient={createAppQueryClient()} initialEntries={['/']} />)
+    expect((await screen.findAllByText(/Please try again in about 12 hours\./))[0]).toBeVisible()
+  })
+
+  it('does not search again when the diner comes back to Explore within 15 minutes', async () => {
+    let searches = 0
+    server.events.on('request:start', ({ request }) => {
+      if (request.url.endsWith('/restaurants/search')) searches += 1
+    })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const user = userEvent.setup()
+      render(<App queryClient={createAppQueryClient()} initialEntries={['/']} />)
+      await user.click(await screen.findByRole('link', { name: /Casa Lima/ }))
+      await screen.findByRole('link', { name: 'Call Ahead' })
+      vi.setSystemTime(Date.now() + 14 * 60_000)
+      await user.click(screen.getAllByRole('link', { name: /Back|Explore/ })[0] as HTMLElement)
+      expect(await screen.findByRole('link', { name: /Casa Lima/ })).toBeVisible()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(searches).toBe(1)
+    } finally {
+      vi.useRealTimers()
+      server.events.removeAllListeners()
+    }
+  })
 })

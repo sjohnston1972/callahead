@@ -15,7 +15,7 @@ import {
 import { useExploreState } from '../../app/ExploreStateContext'
 import { usePreferences } from '../../app/PreferencesContext'
 import { CUISINES } from '../../lib/cuisines'
-import { hasSevereAllergyTopic } from '../../lib/format'
+import { formatWait, hasSevereAllergyTopic } from '../../lib/format'
 import {
   Button,
   ChevronDownIcon,
@@ -35,6 +35,7 @@ import { IntroDialog, isIntroSeen } from '../intro/IntroDialog'
 import { TopicFilterDialog } from './TopicFilterDialog'
 
 const MAX_AUTO_EMPTY_PAGES = 3
+const KEEP_RESULTS_MS = 15 * 60_000
 
 export function ExploreScreen() {
   // The header exists once the page is in the document, so look for its slot before the first paint.
@@ -115,7 +116,9 @@ export function ExploreScreen() {
       ),
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
     enabled: sessionQuery.isSuccess && state.locationSettled,
-    staleTime: 30_000,
+    // Coming back to Explore shows the same results again. Every search costs one of the day's limit.
+    staleTime: KEEP_RESULTS_MS,
+    gcTime: KEEP_RESULTS_MS,
   })
 
   // Track automatic follow-up fetches when a filtered page returns empty with a nextCursor.
@@ -258,7 +261,7 @@ export function ExploreScreen() {
       }
       if (error.code === 'rate_limited' && error.retryAfterSeconds) {
         return {
-          message: t('explore.errorRateLimited', { seconds: error.retryAfterSeconds }),
+          message: t('explore.errorRateLimited', { wait: formatWait(error.retryAfterSeconds) }),
           requiresSignIn: false,
         }
       }

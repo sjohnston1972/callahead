@@ -29,6 +29,7 @@ import {
 import { useExploreState } from '../../app/ExploreStateContext'
 import { useSavedBranches } from '../../app/SavedBranchesContext'
 import {
+  formatWait,
   hasSevereAllergyTopic,
   formatLocalDate,
   formatLocalDateTime,
@@ -167,7 +168,7 @@ export function WebsiteCheckScreen() {
         }
         if (error.code === 'rate_limited' && error.retryAfterSeconds) {
           setCheckStartError({
-            message: t('restaurant.checkRateLimited', { seconds: error.retryAfterSeconds }),
+            message: t('restaurant.checkRateLimited', { wait: formatWait(error.retryAfterSeconds) }),
             requiresSignIn: false,
           })
           return

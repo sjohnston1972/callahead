@@ -488,6 +488,7 @@ The confirmation before "Start call" shows quota use, for example "Uses 1 of you
 - A branch checked by phone in the last 14 days shows existing reports first; calling again needs explicit confirmation.
 - Respect `do_not_call`.
 - Validate `X-Twilio-Signature` on every Twilio webhook and on the ConversationRelay WebSocket upgrade where Twilio supplies it.
+- Searches per UTC day: 80 for each visitor (one internet address) and 150 for the whole site, which stays below Google's 5,000 free searches a month. Explore keeps its results for 15 minutes.
 - Rate limits on search, checks, corrections and sign-in emails; 429 responses include `Retry-After`.
 - Idempotency keys stored for 24 hours.
 

@@ -318,10 +318,10 @@ it('stops at the daily limit of one visitor, and then of the whole site', async 
     for (let i = 0; i < n; i++) seen.push((await searchFrom(ip)).status)
     return seen.filter(s => s === 429).length
   }
-  expect(await statuses('192.0.2.1', 45)).toBe(5)
-  expect(await statuses('192.0.2.2', 40)).toBe(0) // the five refusals did not use up the day
-  expect(await statuses('192.0.2.3', 25)).toBe(5) // 40 + 40 + 20 = 100 for the whole site
-  expect(remote).toHaveBeenCalledTimes(100)
+  expect(await statuses('192.0.2.1', 85)).toBe(5)
+  expect(await statuses('192.0.2.2', 60)).toBe(0) // the five refusals did not use up the day
+  expect(await statuses('192.0.2.3', 15)).toBe(5) // 80 + 60 + 10 = 150 for the whole site
+  expect(remote).toHaveBeenCalledTimes(150)
 })
 
 it('asks Google once when a page asks again within a minute', async () => {

@@ -63,7 +63,8 @@ export async function limit(env: Env, scope: string, identity: string, max: numb
  * The visitor limit comes first, so one visitor cannot use up the day for everybody else.
  */
 const DAILY = {
-  searches: { visitor: 40, site: 100 },
+  // Google gives 5,000 of these searches free each month: 150 a day stays below that.
+  searches: { visitor: 80, site: 150 },
   details: { visitor: 80, site: 200 },
   photos: { visitor: 400, site: 800 },
   checks: { visitor: 20, site: 50 },

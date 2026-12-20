@@ -41,6 +41,14 @@ export function formatLocalTime(isoDate: string, timeZone: string): string {
   }
 }
 
+/** "42 seconds", "5 minutes" or "about 12 hours". Nobody can picture 42024 seconds. */
+export function formatWait(seconds: number): string {
+  const say = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`
+  if (seconds < 60) return say(Math.max(1, Math.ceil(seconds)), 'second')
+  if (seconds < 3600) return say(Math.ceil(seconds / 60), 'minute')
+  return 'about ' + say(Math.ceil(seconds / 3600), 'hour')
+}
+
 export function formatElapsedSeconds(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds))
   const minutes = Math.floor(safe / 60)

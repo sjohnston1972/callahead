@@ -26,7 +26,7 @@ import {
   DEMO_COUNTRIES,
   isValidDemoPhoneNumber,
 } from '../../lib/demoPhone'
-import { formatLanguageName, generateClientId } from '../../lib/format'
+import { formatWait, formatLanguageName, generateClientId } from '../../lib/format'
 import { Button, CheckboxRow, ErrorNotice, InfoIcon, LinkButton, PhoneIcon, StickyActions } from '../../ui'
 import { QuestionSelector } from '../ask/QuestionSelector'
 import { BookingFields, type BookingFieldRefs } from '../booking/BookingFields'
@@ -224,7 +224,7 @@ function DemoScreenContent({
         if (error.code === 'rate_limited') {
           setCodeError(
             error.retryAfterSeconds
-              ? t('demo.rateLimitedSeconds', { seconds: error.retryAfterSeconds })
+              ? t('demo.rateLimitedSeconds', { wait: formatWait(error.retryAfterSeconds) })
               : t('demo.rateLimitedGeneric'),
           )
           return
@@ -320,7 +320,7 @@ function DemoScreenContent({
         if (error.code === 'rate_limited') {
           setCallError(
             error.retryAfterSeconds
-              ? t('demo.rateLimitedSeconds', { seconds: error.retryAfterSeconds })
+              ? t('demo.rateLimitedSeconds', { wait: formatWait(error.retryAfterSeconds) })
               : t('demo.rateLimitedGeneric'),
           )
           return

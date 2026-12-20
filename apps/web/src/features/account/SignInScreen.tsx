@@ -16,6 +16,7 @@ import {
 import { isMocksEnabled } from '../../app/env'
 import { useSignOut } from '../../app/useSignOut'
 import { Button, ErrorNotice, InfoIcon, LinkButton } from '../../ui'
+import { formatWait } from '../../lib/format'
 
 function getResendWaitSeconds(): number {
   const g = globalThis as { __CALLAHEAD_FAST_MOCKS__?: boolean }
@@ -137,7 +138,7 @@ export function SignInScreen() {
       }
       if (error instanceof ApiError) {
         if (error.code === 'rate_limited' && error.retryAfterSeconds) {
-          setSubmitError(t('signIn.rateLimited', { seconds: error.retryAfterSeconds }))
+          setSubmitError(t('signIn.rateLimited', { wait: formatWait(error.retryAfterSeconds) }))
           return
         }
         if (error.status === 403 && error.sessionRefreshed) {
