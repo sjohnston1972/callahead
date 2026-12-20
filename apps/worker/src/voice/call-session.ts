@@ -475,8 +475,8 @@ export class CallSession implements DurableObject {
       // The main switch may have been turned off while this call was waiting.
       if (!switchedOn(this.env, call.kind, call.to)) throw new TwilioRefusal('calls are switched off')
       if (!call.to) throw new TwilioRefusal('no number')
-      // Staff may have said "never ring again" to somebody else since then. If we cannot check, we do not ring.
-      if (call.kind === 'real' && !(await mayRing(this.env, call.callId).catch(() => false))) throw new TwilioRefusal('opted out, or not checked')
+      // Somebody may have said "never ring again" since then, also on a demo call. If we cannot check, we do not ring.
+      if (call.kind !== 'test' && !(await mayRing(this.env, call.callId).catch(() => false))) throw new TwilioRefusal('opted out, or not checked')
       if (call.cancelled) throw new TwilioRefusal('cancelled')
       call.twilioCallSid = await createCall(this.env, call.callId, call.to, extraSeconds)
       this.save()
