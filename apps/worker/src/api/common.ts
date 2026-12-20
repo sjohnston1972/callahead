@@ -82,21 +82,49 @@ export function demoLimits(env: Env, now = Date.now()): { perNumber: number; per
  * Work that costs money has a limit per visitor and one for the whole site, each per UTC day.
  * The visitor limit comes first, so one visitor cannot use up the day for everybody else.
  */
+// Per address, browser total, and minimum available to demo browsers.
 const DAILY = {
-  // Google gives 5,000 of these searches free each month: 150 a day stays below that.
-  searches: { visitor: 80, site: 150 },
-  names: { visitor: 60, site: 150 },
-  details: { visitor: 60, site: 160 },
-  callDetails: { visitor: 8, site: 40 },
-  photos: { visitor: 400, site: 800 },
-  checks: { visitor: 20, site: 50 },
-  bookingEmails: { visitor: 10, site: 30 },
-  emails: { visitor: 10, site: 60 },
+  searches: [60, 150, 40],
+  names: [60, 130, 35],
+  details: [60, 160, 40],
+  photos: [400, 800, 200],
+  checks: [20, 50, 15],
+} as const
+
+export function audience(ip: string, session: { user_id: string | null; is_demo: number | null } | null) {
+  if (!session?.user_id) return ip
+  return (session.is_demo ? 'demo/' : 'member/') + ip
 }
-export async function dailyLimit(env: Env, work: keyof typeof DAILY, ip: string) {
-  const { visitor, site } = DAILY[work]
-  await limit(env, 'daily-' + work, ip, visitor, 86400)
-  await limit(env, 'daily-' + work, 'whole site', site, 86400)
+
+export async function dailyLimit(env: Env, work: keyof typeof DAILY | 'emails' | 'callDetails' | 'bookingDetails' | 'bookingEmails', visitor: string) {
+  let scope = 'daily-' + work
+  let individual: number
+  let site: number
+  if (work === 'emails') {
+    const member = visitor.startsWith('member/')
+    await limit(env, scope, member ? visitor.slice(7) : visitor, 10, 86400)
+    return limit(env, scope, member ? 'members' : 'guests', 30, 86400)
+  }
+  if (work === 'bookingEmails' || work === 'callDetails' || work === 'bookingDetails') {
+    individual = work === 'bookingEmails' ? 10 : 8
+    site = work === 'bookingDetails' ? 10 : 30
+  } else {
+    if (work === 'names' && visitor.startsWith('booking/')) {
+      scope += '/booking'
+      individual = 10
+      site = 20
+    } else {
+      const [each, total, reserve] = DAILY[work]
+      const demo = visitor.startsWith('demo/')
+      const guest = !demo && !visitor.startsWith('member/')
+      await limit(env, scope, visitor, demo && work === 'searches' ? 20 : each, 86400)
+      if (guest) await limit(env, scope, 'guests', total / 2, 86400)
+      if (!demo) await limit(env, scope, 'non-demo', total - reserve, 86400)
+      return limit(env, scope, 'whole site', total, 86400)
+    }
+  }
+  await limit(env, scope, visitor, individual, 86400)
+  await limit(env, scope, 'whole site', site, 86400)
 }
 
 const saved = z.object({ status: z.int(), headers: z.record(z.string(), z.string()), body: z.string().nullable() })

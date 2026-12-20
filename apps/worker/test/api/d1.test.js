@@ -1,3 +1,6 @@
+import { Buffer } from 'node:buffer'
+import { deflateSync } from 'node:zlib'
+import worker from '../../src/index'
 import { readFileSync, readdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -119,7 +122,12 @@ it('rejects external return paths and never consumes a token on GET, rotates ses
   const page = await request(path)
   expect(page.headers.get('Referrer-Policy')).toBe('same-origin')
   expect(page.headers.get('Content-Security-Policy')).toContain("default-src 'none'")
-  expect(await page.text()).toContain('<button')
+  const html = await page.text()
+  expect(html).toContain(email)
+  expect(html).toContain('This browser did not request')
+  expect(html).toContain('min-height:56px')
+  expect(html).toContain(':focus-visible')
+  expect(html).toContain('<button')
   expect(sql.prepare('SELECT used_at FROM sign_in_tokens').get().used_at).toBeNull()
   for (const headers of [{}, { Origin: 'null' }, { Origin: 'https://other.test' }]) {
     expect((await request(path, headers, '', 'POST')).status).toBe(403)
@@ -158,6 +166,7 @@ async function expiredPage(response) {
 it('rejects expired tokens and limits by hashed identity', async () => {
   const path = await link()
   sql.exec("UPDATE sign_in_tokens SET expires_at='2000-01-01T00:00:00Z'")
+  await expiredPage(await request(path))
   await expiredPage(await submit(path))
   await expiredPage(await submit('/auth/verify?token=' + '0'.repeat(64)))
   await link()
@@ -337,10 +346,10 @@ it('stops at the daily limit of one visitor, and then of the whole site', async 
     for (let i = 0; i < n; i++) seen.push((await searchFrom(ip)).status)
     return seen.filter(s => s === 429).length
   }
-  expect(await statuses('192.0.2.1', 85)).toBe(5)
-  expect(await statuses('192.0.2.2', 60)).toBe(0) // the five refusals did not use up the day
-  expect(await statuses('192.0.2.3', 15)).toBe(5) // 80 + 60 + 10 = 150 for the whole site
-  expect(remote).toHaveBeenCalledTimes(150)
+  expect(await statuses('192.0.2.1', 65)).toBe(5)
+  expect(await statuses('192.0.2.2', 5)).toBe(0) // the five refusals did not use up the day
+  expect(await statuses('192.0.2.3', 20)).toBe(10)
+  expect(remote).toHaveBeenCalledTimes(75)
 })
 
 it('asks Google once when a page asks again within a minute', async () => {
@@ -509,8 +518,8 @@ it('removes only expired data from all five tables', async () => {
   await cleanupExpired(env)
   for (const table of ['sessions', 'sign_in_tokens', 'rate_limits', 'report_previews', 'idempotency_keys']) {
     const rows = sql.prepare('SELECT * FROM ' + table).all()
-    // guest, magic-ip, magic-email, and the two daily limits for emails
-    expect(rows).toHaveLength(table === 'rate_limits' ? 5 : 1)
+    // guest, magic-ip, magic-email, the daily limit for one address, and the two daily limits for emails
+    expect(rows).toHaveLength(table === 'rate_limits' ? 6 : 1)
     expect(JSON.stringify(rows)).not.toContain('"old"')
   }
   expect(sql.prepare("PRAGMA index_info('previews_expiry')").get().name).toBe('expires_at')
@@ -637,15 +646,24 @@ it.each([
   expect(remote.mock.calls.some(([url]) => String(url).includes('127.0.0.1'))).toBe(false)
 })
 
-function makePdf(lines) {
+function makePdf(lines, compress = false, rich = false) {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count ' + lines.length + ' /Kids [' + lines.map((_,i) => (4+i*2)+' 0 R').join(' ') + '] >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
   lines.forEach((line, i) => {
     objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> /Contents ' + (5+i*2) + ' 0 R >>')
     const content = line ? 'BT /F1 12 Tf 10 700 Td (' + line + ') Tj ET' : '0 0 100 100 re f'
-    objects.push('<< /Length ' + content.length + ' >>\nstream\n' + content + '\nendstream')
+    const stream = compress ? deflateSync(content).toString('latin1') : content
+    objects.push('<< ' + (compress ? '/Filter /FlateDecode ' : '') + '/Length ' + stream.length + ' >>\nstream\n' + stream + '\nendstream')
   })
+  if (rich) {
+    objects[3] = objects[3].replace('/Resources <<', '/Annots [6 0 R] /Resources << /XObject << /Photo#20A 7 0 R >>')
+    const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD8qqKKKAP/2Q==', 'base64').toString('latin1')
+    const size = objects[4].match(/\/Length (\d+)/)[1]
+    objects[4] = objects[4].replace('/Length ' + size, '/DecodeParms << /Predictor 1 >> /Length 8 0 R')
+    objects.push('<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F 4 /A << /S /URI /URI (https://cafe.test/) >> >>',
+      '<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpeg.length + ' >>\nstream\n' + jpeg + '\nendstream', size)
+  }
   let data = '%PDF-1.4\n'
   let index = '0000000000 65535 f \n'
   objects.forEach((object, i) => {
@@ -656,6 +674,21 @@ function makePdf(lines) {
   return data + 'xref\n0 ' + size + '\n' + index + 'trailer\n<< /Root 1 0 R /Size ' + size +
     ' >>\nstartxref\n' + data.length + '\n%%EOF'
 }
+
+it.each(['\n','%x\n','\x00'])('counts inflated bytes across streams after %j',async gap=>{
+  const data = deflateSync(new Uint8Array(2_100_000))
+  const stream = Buffer.concat([Buffer.from('<< /Filter /Fl#61teDecode /Length '+data.length+' >>'+gap+'stream\n'),
+    data, Buffer.from('\nendstream\n')])
+  restaurant({home:Buffer.concat([Buffer.from('%PDF-1.4\n'),stream,stream])})
+  const { crawl } = await import('../../src/api/crawl')
+  await expect(crawl('https://cafe.test/',new AbortController().signal,env.APP_HOST))
+    .rejects.toMatchObject({reason:'too_large'})
+})
+
+it('reads a compressed menu within the text budget', async () => {
+  restaurant({ home: Buffer.from(makePdf([sentence], true, true), 'latin1') })
+  expect((await runCheck()).claims).toHaveLength(1)
+})
 
 it('proves snippets against exact PDF pages and excludes hidden instructions', async () => {
   const valid = { ...claim, document: 2, page: 2, topic: 'milk', text: soup, snippet: soup }
@@ -789,29 +822,40 @@ it('rejects credentials, explicit ports, local names and non-HTTPS schemes befor
 })
 
 const dishoom = "We make every effort to avoid cross-contamination, but sadly can't guarantee dishes and drinks are allergen-free."
-it('keeps cited warnings and filters assertions even in negated statements', async () => {
-  const warnings = [dishoom, 'We cannot guarantee dishes and drinks are allergen-free.',
-    'We cannot promise our cakes are nut-free.', 'No dish from this kitchen is guaranteed safe.',
-    'We never describe our lunch specials as peanut-free.', 'We are unable to certify our bread as coeliac-friendly.',
-    'We can’t say anything fried here is safe.', 'Our chefs cannot confirm the sauces are free of peanuts.',
-    'We do not advertise the buffet as allergen-free.', 'No member of staff can promise a safe meal.',
-    'We cannot ensure the entire preparation area is nut-free.', 'We cannot say the soup is suitable for coeliacs.',
-    'Food may contain milk.', 'There is a risk of cross-contact.', 'Traces of nuts are possible.',
-    'We use shared fryers.', "This isn't safe for allergies."]
-  const statements = ['Not safe for allergies','Cannot guarantee a peanut-free kitchen','100% nut-free',
-    'The buffet is allergen-free','Our bread is coeliac-friendly','Our soup is free from peanuts']
-  const lines = [...warnings,...statements]
+it('keeps cited cautions without assurances', async () => {
+  const lines = ['Food may contain milk.', 'Food may contain traces of nuts.', 'There is a risk of cross-contact.', 'We use shared fryers.', dishoom,
+    'We cannot guarantee that any dish is free from allergens.', 'No dish is guaranteed safe.',
+    'No podemos garantizar que sea libre de frutos secos.', 'Nao garantimos pratos sem amendoim.']
   restaurant({ home: '<p>'+lines.join(' ')+'</p>', claims: lines.map(text =>
-    ({ ...claim, kind:warnings.includes(text)?'warning':'statement', topic:'milk', text, snippet:text })) })
-  expect((await runCheck()).claims.map(c=>c.text)).toEqual(warnings)
+    ({ ...claim, kind:'warning', topic:'milk', text, snippet:text })) })
+  expect((await runCheck()).claims.map(c=>c.text)).toEqual(lines)
 })
 
-it.each([{page:2},{snippet:'short'},{text:'All dishes are safe.'},{text:'Milk is not mentioned.'}])(
-  'fails closed on rejected warning %j alongside verified guide evidence',async invalid=>{
+it.each(['No shared utensils. Safe for everyone.', 'We use shared fryers but are nut-free.',
+  'Nut free and risk free.', 'Nut free, with no risk of traces.', 'Nut free and not shared.',
+  'Nut free without risk.', 'Nut free with no traces.', 'Nut free with zero risk.',
+  'Sem nozes e sem risco de vestigios.', 'Sem nozes e nao compartilhado.',
+  'Libre de frutos secos sin riesgo de trazas.', 'Libre de nueces y no compartido.',
+  'Free from nuts.', 'Suitable for people with a nut allergy.', 'Sem frutos de casca rija.',
+  'Adequado para pessoas com alergia a nozes.', 'Libre de frutos secos.',
+  'Apto para personas alérgicas a los cacahuetes.', 'Contains no peanuts.'])(
+  'applies the same wording rule to warnings: %s', async text => {
+    restaurant({home:'<h2>Allergens</h2><p>'+soup+'</p>', claims:[{...claim,kind:'warning',text,snippet:soup}]})
+    expect(await runCheck()).toMatchObject({status:'no_guide_found',claims:[]})
+  })
+
+it.each(['We cannot guarantee that '+soup, soup+'5 more words.', soup.slice(0,-1)+' and wheat.'])(
+  'requires complete sentences in %s', async home => {
+    restaurant({home:'<p>'+home+'</p>', claims:[{...claim, snippet: home.endsWith('wheat.') ? soup.slice(0,-1) : soup}]})
+    expect((await runCheck()).claims).toEqual([])
+  })
+
+it.each([{page:2},{page:null},{snippet:'short'},{text:'All dishes are safe.'},{text:'Milk is not mentioned.'}])(
+  'keeps valid claims after dropping warning %j alongside verified guide evidence',async invalid=>{
     restaurant({home:'<p>'+soup+' '+dishoom+'</p>', claims:[
       {...claim,topic:'milk',text:soup,snippet:soup},
       {...claim,kind:'warning',text:dishoom,snippet:dishoom,...invalid}]})
-    expect((await runCheck()).status).toBe('could_not_check')
+    expect(await runCheck()).toMatchObject({status:'guide_found',claims:[{text:soup}]})
   })
 
 it('fails when only access survives a rejected guide citation', async () => {
@@ -874,7 +918,7 @@ it.each(['could_not_check','checking'])('retries stale %s and hides first lease 
 })
 
 it.each([
-  ['sparse','<p>'+sentence.repeat(5)+'</p><!--'+'x'.repeat(90000)+'-->'],
+  ['sparse','<p>'+Array(5).fill(sentence).join(' ')+'</p><!--'+'x'.repeat(90000)+'-->'],
   ['SPA','<p>'+sentence+'</p><div id="root"></div><script src="bundle.js"></script>'],
   ['mixed PDF',makePdf([sentence,''])],
 ])('treats %s as incomplete',async (_,home)=>{
@@ -945,7 +989,7 @@ it('keeps script strings out of the prompt and reads following markup', async ()
 })
 
 it('treats a short script-driven footer as incomplete',async ()=>{
-  restaurant({home:'<p>'+sentence.repeat(5)+'</p><script src="bundle.js"></script>'})
+  restaurant({home:'<p>'+Array(5).fill(sentence).join(' ')+'</p><script src="bundle.js"></script>'})
   expect((await runCheck()).status).toBe('partly_checked')
 })
 
@@ -1147,18 +1191,17 @@ it('loads past names in parallel and stops waiting after three seconds', async (
   expect(calls.find(c => c.id === '1').branch.name).toBe(unavailable)
 })
 
-it('limits past names for each internet address, whatever the account, and apart from full details', async () => {
+it('reserves name lookups for each audience apart from full details', async () => {
   const h = await pastCalls()
   remote.mockImplementation(async () => named())
   const { dailyLimit } = await import('../../src/api/common')
-  for (let i = 0; i < 60; i++) await dailyLimit(env, 'names', 'local')
+  for (let i = 0; i < 60; i++) await dailyLimit(env, 'names', 'member/local')
   expect((await snapshot(h, '1')).branch.name).toBe(unavailable)
   expect((await list(h)).find(c => c.id === '3').branch.name).toBe(unavailable)
   expect(remote).not.toHaveBeenCalled()
-  const elsewhere = { ...h, 'CF-Connecting-IP': '192.0.2.7' }
-  expect((await snapshot(elsewhere, '1')).branch.name).toBe('Cafe')
-  for (let i = 0; i < 89; i++) await dailyLimit(env, 'names', 'other' + i % 2)
-  expect((await list({ ...h, 'CF-Connecting-IP': '192.0.2.8' })).find(c => c.id === '3').branch.name).toBe(unavailable)
+  await dailyLimit(env, 'names', 'local')
+  await dailyLimit(env, 'names', 'demo/local')
+  await dailyLimit(env, 'names', 'booking/u')
   await dailyLimit(env, 'details', 'local')
 })
 
@@ -1305,7 +1348,7 @@ it('does not repeat a request that the email service calls wrong, and counts one
   const h = await bookingSetup()
   const { callId } = await start(h, 201, bookedPlan)
   const { dailyLimit } = await import('../../src/api/common')
-  for (let i = 0; i < 59; i++) await dailyLimit(env, 'emails', String(i))
+  for (let i = 0; i < 29; i++) await dailyLimit(env, 'emails', String(i))
   remote.mockReset().mockImplementation(async url => new Response(null, { status: url.includes('resend') ? 422 : 503 }))
   await checked(callId)
   expect(remote.mock.calls.filter(([url]) => url.includes('resend'))).toHaveLength(1)
@@ -1850,7 +1893,7 @@ it('shows saved evidence at the daily page limit and keeps calls separate', asyn
   await start(h)
 })
 
-it.each([['details', 60, 160], ['callDetails', 8, 40], ['bookingEmails', 10, 30], ['emails', 10, 60]])('limits %s by visitor and site', async (scope, visitor, site) => {
+it.each([['details', 60, 80], ['callDetails', 8, 30], ['bookingDetails', 8, 10], ['bookingEmails', 10, 30], ['emails', 10, 30]])('limits %s by visitor and site', async (scope, visitor, site) => {
   for (let i = 0; i < visitor; i++) await dailyLimit(env, scope, 'one')
   await expect(dailyLimit(env, scope, 'one')).rejects.toMatchObject({ code: 'rate_limited' })
   for (let i = visitor; i < site; i++) await dailyLimit(env, scope, String(i))
@@ -2020,7 +2063,7 @@ it('checks running and recent calls before lookup', async () => {
   expect(remote).not.toHaveBeenCalled()
 })
 
-it.each([['emails',60], ['callDetails',39]])('sends named confirmations after exhausting %s', async (scope,n) => {
+it.each([['emails',30], ['callDetails',29]])('sends named confirmations after exhausting %s', async (scope,n) => {
   const h = await bookingSetup()
   const { callId } = await start(h, 201, bookedPlan)
   vi.setSystemTime(Date.now() + 61000)
@@ -2122,4 +2165,104 @@ it.each([
   const settings = readFileSync(new URL('../../wrangler.toml', import.meta.url), 'utf8')
   const vars = Object.fromEntries([...settings.matchAll(/^([A-Z_]+) = "(.*)"/gm)].map(([, name, value]) => [name, value]))
   expect(demoLimits(vars, Date.parse(time))).toEqual({ perNumber, perDay })
+})
+
+it('recognises only the browser marker for the requested link', async () => {
+  const response = await post('/auth/magic-link', { email })
+  const url = JSON.parse(remote.mock.lastCall[1].body).text.match(/https:\/\/\S+/)[0]
+  const headers = { Cookie: cookie(response) }
+  expect(response.headers.get('Set-Cookie')).toContain('HttpOnly; Secure; SameSite=Lax')
+  const page = await worker.fetch(new Request(url, { headers }), env, {})
+  expect(page.headers.get('Content-Security-Policy')).toContain("style-src 'nonce-")
+  expect(await page.text()).not.toContain('This browser did not request')
+  expect(await (await request(await link(), headers)).text()).toContain('This browser did not request')
+})
+
+it.each(['/','/api/v1/session','/api/v1/missing'])('sets browser headers for %s', async route => {
+  env.ASSETS = { fetch: () => new Response('app') }
+  const r = await worker.fetch(new Request(origin + route), env, {})
+  expect(r.headers.get('X-Frame-Options')).toBe('DENY')
+  expect(r.headers.get('X-Content-Type-Options')).toBe('nosniff')
+  expect(r.headers.get('Referrer-Policy')).toBe('no-referrer')
+  const policy = r.headers.get('Content-Security-Policy')
+  expect(policy).toContain("frame-ancestors 'none'")
+  if (route === '/') {
+    expect(policy).toContain("script-src 'self' 'sha256-")
+    expect(policy).not.toContain('unsafe-inline')
+    expect(await r.text()).toBe('app')
+  }
+})
+
+it.each([['searches',150,40],['details',160,40],['photos',800,200],
+  ['checks',50,15],['names',130,35]])('keeps %s available to judges', async (work,total,reserve) => {
+  for (let i=0;i<total/2;i++) await dailyLimit(env,work,String(i))
+  await expect(dailyLimit(env,work,'extra')).rejects.toMatchObject({code:'rate_limited'})
+  for (let i=total/2;i<total-reserve;i++) await dailyLimit(env,work,'member/'+i)
+  await expect(dailyLimit(env,work,'member/extra')).rejects.toMatchObject({code:'rate_limited'})
+  for (let i=0;i<reserve;i++) await dailyLimit(env,work,'demo/'+i)
+  await expect(dailyLimit(env,work,'demo/extra')).rejects.toMatchObject({code:'rate_limited'})
+})
+
+it('reserves sign-in emails for existing accounts', async () => {
+  for (let i=0;i<30;i++) await dailyLimit(env,'emails',String(i))
+  expect((await post('/auth/magic-link', { email })).status).toBe(429)
+  sql.prepare("INSERT INTO users(id,email,created_at) VALUES('returning',?,?)").run(email,new Date().toISOString())
+  await link()
+  for (let i=0;i<29;i++) await dailyLimit(env,'emails','member/'+i)
+  expect((await post('/auth/magic-link', { email })).status).toBe(429)
+})
+
+it('chooses the email pool by the address, not by who asks', async () => {
+  const member = await actor('signed-in') // anybody signed in
+  for (let i=0;i<30;i++) await dailyLimit(env,'emails',String(i))
+  // A signed-in person cannot use the pool of existing accounts for a new address.
+  expect((await post('/auth/magic-link', { email: 'new@example.test' }, member)).status).toBe(429)
+  sql.prepare("INSERT INTO users(id,email,created_at) VALUES('returning',?,?)").run(email,new Date().toISOString())
+  await link()
+})
+
+it('sends at most 5 sign-in emails a day to one address', async () => {
+  sql.prepare("INSERT INTO users(id,email,created_at) VALUES('returning',?,?)").run(email,new Date().toISOString())
+  // 16 minutes apart, so the limit for 15 minutes is not what stops it.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    for (let i=0;i<6;i++) {
+      vi.setSystemTime(Date.parse('2027-01-10T08:00:00Z') + i * 16 * 60_000)
+      expect((await post('/auth/magic-link', { email }, { ...guest.headers, 'CF-Connecting-IP': '192.0.2.' + i })).status).toBe(i < 5 ? 202 : 429)
+    }
+  } finally { vi.useRealTimers() }
+})
+
+it('leaves half the demo search reserve for another address', async () => {
+  for (let i=0;i<110;i++) await dailyLimit(env,'searches','member/'+i)
+  for (let i=0;i<20;i++) await dailyLimit(env,'searches','demo/a')
+  await expect(dailyLimit(env,'searches','demo/a')).rejects.toMatchObject({code:'rate_limited'})
+  for (let i=0;i<20;i++) await dailyLimit(env,'searches','demo/b')
+})
+
+it('keeps menu lines, headings and cells',async()=>{
+  const lines = [soup,'Satay (contains peanuts)','Milk','Contains soy']
+  restaurant({home:'<h2>Menu</h2>'+soup+'<li>'+lines[1]+'</li><table><tr><td>Soup</td><td>Milk</td></tr></table>Tofu: Contains soy',
+    claims:lines.map(text=>({...claim,text,snippet:text,topic:'milk'}))})
+  expect((await runCheck()).claims.map(c=>c.text)).toEqual(lines)
+})
+
+it.each(['spaces','tags','comments','root','stray','pdf'])('bounds reader work for %s', async shape => {
+  const compressed = deflateSync(new Uint8Array(16_000_000))
+  const inputs = {
+    stray: '<p>Prices < 10</p><img alt="missing end>',
+    root: '<script></script><div ' + 'id=root '.repeat(249000) + '>',
+    spaces: '<p' + ' '.repeat(500000) + '>',
+    tags: '<p title="'.repeat(40000),
+    comments: '<p style="' + '/*'.repeat(200000) + '">',
+    pdf: Buffer.concat([Buffer.from('%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length ' + compressed.length +
+      ' >>\nstream\n'), compressed, Buffer.from('\nendstream\nendobj\n%%EOF')]),
+  }
+  restaurant({home:shape === 'pdf' ? inputs.pdf : inputs[shape] + '<p>'+sentence+'</p>'})
+  const start = performance.now()
+  const { crawl } = await import('../../src/api/crawl')
+  const result = crawl('https://cafe.test/', new AbortController().signal, env.APP_HOST)
+  if (shape === 'pdf') await expect(result).rejects.toMatchObject({reason:'too_large'})
+  else expect((await result).documents[0].pages[0].text).toContain(sentence)
+  expect(performance.now() - start).toBeLessThan(1500)
 })

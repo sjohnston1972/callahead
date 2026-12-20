@@ -32,7 +32,6 @@ async function inspect(env: Env, place: string, signal: AbortSignal, known?: { s
   const { documents, incomplete } = await crawl(site, signal, env.APP_HOST)
   if (signal.aborted) throw new Error()
   const result = await extract(env, documents, signal).catch(() => { throw new CheckError('claude') })
-  if (result.warningRejected) throw new CheckError('citation')
   const { guide, claims, rejected } = result
   if (!guide && !incomplete && rejected) throw new CheckError('citation')
   if (!guide && incomplete) console.warn(incomplete)

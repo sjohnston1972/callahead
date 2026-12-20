@@ -323,7 +323,7 @@ export async function details(env: Env, id: string, visitor: { ip: string } | { 
   // Confirmation runs without a browser. Charge the same account as the call.
   if ('account' in visitor) {
     if (visitor.ip) await limit(env, 'call-details-ip', visitor.ip, 8, 86400)
-    await dailyLimit(env, 'callDetails', visitor.account)
+    await dailyLimit(env, visitor.ip ? 'callDetails' : 'bookingDetails', visitor.account)
   } else {
     await dailyLimit(env, 'details', visitor.ip)
   }
