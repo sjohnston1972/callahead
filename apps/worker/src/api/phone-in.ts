@@ -3,15 +3,7 @@ import type { Env } from '../env'
 import type { CallPlan } from '../voice/agent'
 import { demoUser } from './auth'
 import { demoId } from './branch'
-import { Failure, hash, iso } from './common'
-
-/** Demo calls on the website and by phone share these. There are more while the judges are at work. */
-export function demoLimits(env: Env, now = Date.now()): { perNumber: number; perDay: number } {
-  const judging = now >= Date.parse(env.JUDGING_STARTS) && now < Date.parse(env.JUDGING_ENDS)
-  return judging
-    ? { perNumber: Number(env.JUDGING_CALLS_PER_NUMBER_PER_DAY), perDay: Number(env.JUDGING_CALLS_PER_DAY) }
-    : { perNumber: Number(env.DEMO_CALLS_PER_NUMBER_PER_DAY), perDay: Number(env.DEMO_CALLS_PER_DAY) }
-}
+import { demoLimits, Failure, hash, iso } from './common'
 
 /**
  * Stands for a caller's number, only to count their calls today. It is different every day, it cannot be turned
@@ -52,9 +44,4 @@ export async function admitCaller(env: Env, from: string, callSid: string, plan:
     .first()
   if (added) return callId
   return (await env.DB.prepare('SELECT id FROM calls WHERE id=?').bind(callId).first()) ? callId : null
-}
-
-/** The call could not begin, so it does not count. */
-export async function forgetCaller(env: Env, callId: string): Promise<void> {
-  await env.DB.prepare('DELETE FROM calls WHERE id=? AND last_seq=0').bind(callId).run()
 }

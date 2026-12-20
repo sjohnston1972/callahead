@@ -70,6 +70,14 @@ export async function limit(env: Env, scope: string, identity: string, max: numb
   if (count > max) throw new Failure('rate_limited', start + seconds - now)
 }
 
+/** Demo calls on the website and by phone share these. There are more while the judges are at work. */
+export function demoLimits(env: Env, now = Date.now()): { perNumber: number; perDay: number } {
+  const judging = now >= Date.parse(env.JUDGING_STARTS) && now < Date.parse(env.JUDGING_ENDS)
+  return judging
+    ? { perNumber: Number(env.JUDGING_CALLS_PER_NUMBER_PER_DAY), perDay: Number(env.JUDGING_CALLS_PER_DAY) }
+    : { perNumber: Number(env.DEMO_CALLS_PER_NUMBER_PER_DAY), perDay: Number(env.DEMO_CALLS_PER_DAY) }
+}
+
 /**
  * Work that costs money has a limit per visitor and one for the whole site, each per UTC day.
  * The visitor limit comes first, so one visitor cannot use up the day for everybody else.

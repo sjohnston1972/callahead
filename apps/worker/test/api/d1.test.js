@@ -5,8 +5,8 @@ import { SessionResponseSchema, SearchResponseSchema, ErrorResponseSchema } from
 import { handleApi } from '../../src/api/handler'
 import { cleanupExpired } from '../../src/api/cleanup'
 import { current, idempotencyOwner } from '../../src/api/auth'
-import { Failure, idempotent, dailyLimit, limit } from '../../src/api/common'
-import { admitCaller, callerKey, demoLimits, forgetCaller } from '../../src/api/phone-in'
+import { demoLimits, Failure, idempotent, dailyLimit, limit } from '../../src/api/common'
+import { admitCaller, callerKey } from '../../src/api/phone-in'
 
 // Only adapt D1's calling convention. All statements run on SQLite.
 function adapter(sql) {
@@ -2077,13 +2077,11 @@ it('counts callers per number and in total, together with demo calls from the we
   await start(await actor('demo'), 429, { ...demoPlan, phoneNumber: '+447700900124' })
 })
 
-it('counts the same phone call once, and not at all when it could not begin', async () => {
+it('counts the same phone call once', async () => {
   await setupCalls('demo')
   const id = await ringsIn(CALLER, 'CAsame')
   expect(await ringsIn(CALLER, 'CAsame')).toBe(id)
   expect(sql.prepare('SELECT count(*) AS n FROM calls').get().n).toBe(1)
-  await forgetCaller(env, id)
-  expect(sql.prepare('SELECT count(*) AS n FROM calls').get().n).toBe(0)
 })
 
 it('never stores the number of a caller, and forgets how it counted them by the next night', async () => {
@@ -2103,6 +2101,16 @@ it('never stores the number of a caller, and forgets how it counted them by the 
   await cleanupExpired(env)
   vi.useRealTimers()
   expect(sql.prepare('SELECT to_number FROM calls').get().to_number).toBeNull()
+})
+
+it('tells the website about the higher limit during judging', async () => {
+  await setupCalls('demo')
+  Object.assign(env, { DEMO_CALLS_PER_DAY: '1', JUDGING_STARTS: '2000-01-01T00:00:00Z', JUDGING_ENDS: '2999-01-01T00:00:00Z', JUDGING_CALLS_PER_DAY: '2', JUDGING_CALLS_PER_NUMBER_PER_DAY: '9' })
+  const quota = async () => (await (await request('/session', await actor('demo'))).json()).calling
+  await ringsIn()
+  expect(await quota()).toMatchObject({ allowed: true, quota: { dailyLimit: 2 } })
+  await ringsIn()
+  expect(await quota()).toMatchObject({ allowed: false, reason: 'daily_cap_reached' })
 })
 
 it.each([

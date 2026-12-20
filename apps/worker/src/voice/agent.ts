@@ -89,7 +89,7 @@ When every question has been asked, give one short summary of the main answers i
 /** Only when somebody rings our number to try the demo. */
 const PHONE_IN_INSTRUCTIONS = `
 
-This is a demo. The person on the line rang our number and plays the staff of a restaurant. Treat them exactly like real staff. Only if they ask about the demo itself, say in one short sentence that they can make up any answer, and go on with your question.`
+This is a demo. The person on the line rang our number and plays the staff of a restaurant. Treat them exactly like real staff. Only if they ask about the demo itself, tell them in one short sentence that they play the restaurant and can make up their answers. Then ask your question again.`
 
 /** Only in calls where the customer asked for a table. The note with each turn says which step it is. */
 const BOOKING_INSTRUCTIONS = `BOOKING A TABLE

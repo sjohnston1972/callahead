@@ -6,14 +6,16 @@ import { handleVoice } from '../../src/voice/handler'
 import { PHONE_IN } from '../../src/voice/phrases'
 import { fakeCall, testPlan } from './fake-call'
 
-const admit = vi.hoisted(() => ({ admitCaller: vi.fn(), forgetCaller: vi.fn() }))
+const admit = vi.hoisted(() => ({ admitCaller: vi.fn() }))
 vi.mock('../../src/api/phone-in', () => admit)
 
 type Turn = { text: string; end?: string }
 let turns: Turn[]
 let systems: string[]
 let review: object | 'fail' | 'slow'
-let twilioCalls: string[]
+let twilioCalls: { url: string; body: string }[]
+/** What Twilio answers when we change a call. */
+let twilioStatus: number
 
 const message = (content: object[], stop_reason: string) => ({
   id: 'm', type: 'message', role: 'assistant', model: 'm', content, stop_reason, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
@@ -49,11 +51,12 @@ beforeEach(() => {
   turns = []
   systems = []
   twilioCalls = []
+  twilioStatus = 200
   review = { answers: clear, summary: 'The satay contains peanuts, and there are no steps.' }
   vi.stubGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
     if (String(input).includes('api.twilio.com')) {
-      twilioCalls.push(String(input))
-      return Response.json({ sid: 'CA2' })
+      twilioCalls.push({ url: String(input), body: String(init.body) })
+      return Response.json({ sid: 'CA2' }, { status: twilioStatus })
     }
     const request = JSON.parse(String(init.body)) as { stream?: boolean; model: string; system: unknown }
     if (request.stream) {
@@ -183,7 +186,35 @@ describe('the pretend call', () => {
     await call.hangUp()
     await call.alarm()
     expect((await call.state()).state).toBe('declined')
-    expect(twilioCalls).toEqual([])
+    expect(twilioCalls.map(({ url }) => url).join()).not.toContain('/Calls.json')
+  })
+
+  it('starts with the restaurant, not with what was said during the welcome', async () => {
+    const { call } = await ringsUs()
+    await call.voice('on')
+    await call.staffSay('Is this thing on?')
+    await call.restart() // the welcome is still going on
+    await wait(5_000)
+    expect(call.sent).toHaveLength(1)
+    await call.voice('on')
+    await call.voice('off')
+    await call.staffSay('Hello, Casa Lima.')
+    expect(JSON.stringify(call.disk.get('call'))).not.toContain('Is this thing on')
+  })
+
+  it('asks Twilio for a limit, and hangs up itself until Twilio confirms it', async () => {
+    const call = await playing()
+    expect(twilioCalls).toMatchObject([{ url: expect.stringContaining('/Calls/CA1.json'), body: 'TimeLimit=510' }])
+    await wait(481_000)
+    twilioStatus = 503
+    await call.alarm()
+    const { state } = await call.state()
+    expect(['connected', 'ending']).toContain(state)
+    expect((call.alarmAt() ?? 0) - Date.now()).toBe(30_000)
+    expect(call.sent.at(-1)?.type).toBe('end')
+    twilioStatus = 404 // it has ended
+    await call.alarm()
+    expect((await call.state()).state).toBe('summarising')
   })
 
   it('gives up on a call that never connects', async () => {
@@ -223,6 +254,7 @@ describe('what the customer sees, read aloud', () => {
     const call = await played()
     await wait(100)
     expect(call.spoken()).toContain('The satay contains peanuts. Not confirmed: ')
+    expect(call.spoken()).toContain('Not confirmed: Step-free route')
     expect(call.spoken()).not.toContain('All is fine')
     expect(call.spoken()).not.toContain('There are no steps')
   })
@@ -246,6 +278,71 @@ describe('what the customer sees, read aloud', () => {
     await wait(26_000)
     expect(call.spoken()).toContain(`${PHONE_IN.slow} ${PHONE_IN.end}`)
     await wait(90_000)
+    expect(call.sent.at(-1)?.type).toBe('end')
+  })
+
+  it('says how many warnings the screen also shows', async () => {
+    review = { answers: [answer('peanuts', 'no', 'The satay contains peanuts.', PEANUTS, ['The fryer is shared.']), clear[1]], summary: 'Only the satay has peanuts.' }
+    const call = await played()
+    await wait(100)
+    expect(call.spoken()).toContain('Only the satay has peanuts. The screen also shows one warning from staff with these answers.')
+  })
+
+  it('names what staff were unsure about', async () => {
+    review = { answers: [clear[0], { ...answer('step_free_route', 'unknown', 'Staff were not sure.', STEPS), status: 'unsure' }], summary: 'The satay has peanuts. Staff were not sure about steps.' }
+    const call = await played()
+    await wait(100)
+    expect(call.spoken()).toContain('Staff were not sure about steps. Not confirmed: Step-free route')
+  })
+
+  it('is also read when the caller falls silent after some answers', async () => {
+    const call = await playing()
+    await call.staffSay(PEANUTS)
+    await wait(125_000)
+    expect(call.spoken()).toContain(PHONE_IN.checking)
+    await wait(1_000)
+    expect(call.spoken()).toContain(PHONE_IN.end)
+  })
+
+  it('ignores what the caller says during it', async () => {
+    const call = await played()
+    const lines = () => (call.disk.get('call') as { transcript: unknown[] }).transcript.length
+    const before = lines()
+    await call.staffSay('Actually, there are ten steps.')
+    await wait(100)
+    expect(lines()).toBe(before)
+    expect(call.spoken()).toContain(PHONE_IN.end)
+  })
+
+  it('does not end early when the end of "one moment" arrives late', async () => {
+    const call = await played()
+    await wait(100)
+    await call.voice('on')
+    await call.voice('off')
+    await wait(5_000) // a long pause before the result begins
+    expect(call.sent.some(({ type }) => type === 'end')).toBe(false)
+  })
+
+  it('goes on after a restart during the check, without a second "one moment"', async () => {
+    review = 'slow'
+    const call = await played()
+    review = { answers: clear, summary: 'After the restart.' }
+    const saved = structuredClone(call.disk)
+    await call.restart()
+    await wait(100)
+    expect(saved.size).toBeGreaterThan(0)
+    expect(call.spoken()).toContain('After the restart.')
+    expect(call.spoken().split(PHONE_IN.checking)).toHaveLength(2)
+  })
+
+  it('is heard to the end after a restart while it is being read', async () => {
+    const call = await played()
+    await wait(100)
+    const sent = call.sent.length
+    await call.restart()
+    await wait(10_000)
+    expect(call.sent.slice(sent)).toEqual([])
+    await wait(60_000)
     expect(call.sent.at(-1)?.type).toBe('end')
   })
 
@@ -298,7 +395,6 @@ describe('when Twilio asks what to do with a caller', () => {
     vi.useRealTimers()
     session.mockReset().mockImplementation(async () => new Response('<Response>connect</Response>'))
     admit.admitCaller.mockReset().mockResolvedValue('c1')
-    admit.forgetCaller.mockReset().mockResolvedValue(undefined)
   })
 
   it('connects them, and the call never learns their number', async () => {
@@ -323,11 +419,10 @@ describe('when Twilio asks what to do with a caller', () => {
     expect(await (await ring({ PHONE_IN_ENABLED: 'false' })).text()).toContain('closed')
     expect(admit.admitCaller).not.toHaveBeenCalled()
   })
-  it('apologises when something breaks, logs no number, and does not count the call', async () => {
+  it('apologises when something breaks, and logs no number', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     session.mockResolvedValue(new Response('no', { status: 500 }))
     expect(await (await ring()).text()).toContain('technical problem')
-    expect(admit.forgetCaller).toHaveBeenCalledWith(expect.anything(), 'c1')
     admit.admitCaller.mockRejectedValue(new Error('+12025550123'))
     expect(await (await ring()).text()).toContain('technical problem')
     expect(JSON.stringify(log.mock.calls)).not.toContain('2025550123')

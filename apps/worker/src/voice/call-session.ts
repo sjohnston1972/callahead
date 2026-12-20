@@ -47,7 +47,7 @@ import { describe, parseRelayMessage, type RelayMessage, type RelayReply, spoken
 import { finalFindings, isFitToAsk, isOldNews, type QuestionToCheck, type Review, reviewBooking, reviewCall, takeNotes, type TranscriptLine } from './review'
 import { atGoodHour, atLocalClock, isNight, localTime, minutesLater } from './times'
 import { sameLanguage, translate } from './translate'
-import { createCall, hangUp, HINTS, relayTwiml, TwilioRefusal } from './twilio'
+import { createCall, hangUp, HINTS, limitCall, relayTwiml, TwilioRefusal } from './twilio'
 import { HELLO, mayBeRecording, onlyWelcome, soundsRecorded, whoAnswered } from './who-answered'
 
 const StartSchema = z.object({
@@ -75,8 +75,14 @@ const SPEAK_FIRST_AFTER_MS = 3_000
 const SPEAK_FIRST_DEMO_MS = 6_000
 /** The check after a demo call, while the caller waits. */
 const RESULTS_WITHIN_MS = 25_000
-/** The longest time to read out the results. */
-const RESULTS_MAX_MS = 90_000
+/** For the welcome and the results of a demo, on top of the longest conversation. */
+const DEMO_EXTRA_SECONDS = 180
+/** Our voice never speaks faster or slower than this. */
+const FASTEST_MS_PER_LETTER = 45
+const SLOWEST_MS_PER_LETTER = 100
+/** If a hang-up fails, we try again this often, for this long. */
+const HANG_UP_AGAIN_MS = 30_000
+const HANG_UP_WITHIN_MS = 60 * 60_000
 /** How long staff get to add something after our introduction, if they spoke during it. */
 const AFTER_INTRO_MS = 1_500
 /** "Hello?" is not an answer. Staff heard our question at the end, so give them time to answer it. */
@@ -126,6 +132,10 @@ type StoredCall = {
   kind: z.infer<typeof StartSchema>['kind']
   /** The other person rang us, to try the demo. We never ring them. */
   phoneIn?: boolean
+  /** Until then we explain the demo, and "hello?" is not yet the restaurant. */
+  explainingUntil?: number
+  /** The results are being read out. They cannot be over before `from`, and they are over by `until`. */
+  reading?: { from: number; until: number }
   /** Deleted as soon as the last attempt is over. */
   to?: string
   timeZone: string
@@ -285,8 +295,6 @@ export class CallSession implements DurableObject {
   private staySilent = false
   /** We have changed language, and said nothing in it yet. */
   private mustSpeak = false
-  /** Until then, we are explaining the phone-in demo, and "hello?" is not an answer. */
-  private explainingUntil = 0
   /** The check of the answers while a demo caller waits for them. */
   private results: Promise<boolean> | undefined
   /** Attempts where a machine answered. Notes about them may still arrive, and must not count. */
@@ -325,9 +333,9 @@ export class CallSession implements DurableObject {
         this.desk.startClock()
         for (const lines of lostNotes) this.desk.notesFailed(lines)
         this.watchLimit(this.call)
-        if (this.call.phoneIn && this.call.outcome) void this.readResults(this.call)
+        if (this.call.phoneIn && this.call.outcome) this.afterGoodbye(this.call, '', true)
       }
-      if (this.call?.state === 'ending') this.hangUpIn(GIVE_UP_AFTER_MS)
+      if (this.call?.state === 'ending') this.hangUpIn(Math.max((this.call.reading?.until ?? 0) - Date.now(), GIVE_UP_AFTER_MS))
     })
   }
 
@@ -457,12 +465,17 @@ export class CallSession implements DurableObject {
       const call = this.newCall({ ...start, kind: 'demo' })
       // They rang us, so it is a person, and this is the only attempt.
       Object.assign(call, { phoneIn: true, person: true, attempt: 1, twilioCallSid: callSid })
-      call.overdueAt = Date.now() + Number(this.env.MAX_CALL_SECONDS) * 1000 + SPARE_MS
+      call.overdueAt = Date.now() + this.demoSeconds() * 1000
       this.call = call
       this.setState('ringing')
       await this.ctx.storage.setAlarm(Date.now() + NO_NEWS_MS)
     }
     return this.connectTwiml(this.call)
+  }
+
+  /** The longest that a demo call can last, with the welcome and the results. */
+  private demoSeconds(): number {
+    return Number(this.env.MAX_CALL_SECONDS) + DEMO_EXTRA_SECONDS
   }
 
   /** Nothing happens until the alarm goes off at this time. */
@@ -698,7 +711,12 @@ export class CallSession implements DurableObject {
       const neverPlaced = call.statusSequence < 0 && !call.connectedAt
       if (!neverPlaced && Date.now() < call.overdueAt) return this.ctx.storage.setAlarm(call.overdueAt)
       call.outcome ??= 'failed'
-      if (call.twilioCallSid) await hangUp(this.env, call.twilioCallSid).catch(() => undefined)
+      const over = !call.twilioCallSid || (await hangUp(this.env, call.twilioCallSid).then(() => true, (error: unknown) => isOver(error)))
+      // Twilio may have no limit for a call that somebody made to us. So we try until it has really ended.
+      if (call.phoneIn && !over && Date.now() < call.overdueAt + HANG_UP_WITHIN_MS) {
+        this.sendToTwilio({ type: 'end' })
+        return this.ctx.storage.setAlarm(Date.now() + HANG_UP_AGAIN_MS)
+      }
       return this.finish(call)
     }
     if (call?.state === 'summarising' && !(await this.review(call))) {
@@ -1113,6 +1131,8 @@ export class CallSession implements DurableObject {
     const secrets = this.desk.secrets()
     const text = secrets ? hide(message.voicePrompt.trim(), secrets) : message.voicePrompt.trim()
     if (!text) return
+    // Before and after the pretend call, nothing that the caller says is part of it.
+    if (call.phoneIn && (call.outcome || Date.now() < (call.explainingUntil ?? 0))) return
     clearTimeout(this.keyTimer)
     if (!this.staffUtteranceId) this.utteranceBegan = Date.now()
     const utteranceId = (this.staffUtteranceId ??= crypto.randomUUID())
@@ -1153,7 +1173,6 @@ export class CallSession implements DurableObject {
     clearTimeout(this.introTimer)
     // The end of a menu that we have already answered.
     if (this.utteranceBegan < this.keyPressedAt) return
-    if (Date.now() < this.explainingUntil) return
     this.greeting.push(text)
     const heard = this.greeting.join(' ')
     if (!call.phoneIn && (call.inMenu || this.deciding || mayBeRecording(heard, call.machine === true))) {
@@ -1275,7 +1294,7 @@ export class CallSession implements DurableObject {
     clearTimeout(this.introTimer)
     if (call.history.length > 0 || call.inMenu || call.machine || this.deciding) return
     const wait = call.phoneIn ? SPEAK_FIRST_DEMO_MS : SPEAK_FIRST_AFTER_MS
-    this.introTimer = setTimeout(() => this.introduce(call, '(Nobody has spoken yet.)'), Math.max(this.explainingUntil - Date.now(), 0) + wait)
+    this.introTimer = setTimeout(() => this.introduce(call, '(Nobody has spoken yet.)'), explaining(call) + wait)
   }
 
   // ---------- Only in the phone-in demo: before and after the pretend call ----------
@@ -1288,22 +1307,29 @@ export class CallSession implements DurableObject {
   }
 
   private explainDemo(call: StoredCall): void {
-    this.explainingUntil = Date.now() + PHONE_IN.welcome.length * 90
+    call.explainingUntil = Date.now() + PHONE_IN.welcome.length * SLOWEST_MS_PER_LETTER
+    call.overdueAt = Date.now() + this.demoSeconds() * 1000
+    this.save()
     this.tell(PHONE_IN.welcome)
+    if (call.twilioCallSid) {
+      const limited = limitCall(this.env, call.twilioCallSid, this.demoSeconds() + 30)
+      this.ctx.waitUntil(limited.catch((error: unknown) => this.note(`Twilio set no limit: ${errorName(error)}`)))
+    }
     this.waitToIntroduce(call)
     this.watchSilence(call)
   }
 
   private explanationOver(call: StoredCall): void {
-    if (!this.explainingUntil) return
-    this.explainingUntil = 0
+    if (!call.explainingUntil) return
+    delete call.explainingUntil
+    this.save()
     this.waitToIntroduce(call)
   }
 
   /** The real check of the answers, while the caller waits. Then they hear what the customer would see. */
-  private async readResults(call: StoredCall): Promise<void> {
-    this.tell(PHONE_IN.checking)
-    const check = this.check(call).catch(() => false)
+  private async readResults(call: StoredCall, restarted = false): Promise<void> {
+    if (!restarted) this.tell(PHONE_IN.checking)
+    const check = call.reviewed ? Promise.resolve(true) : this.check(call).catch(() => false)
     this.results = check
     // After a failure, the normal check after the call tries again.
     void check.then((done) => (this.results = done ? check : undefined))
@@ -1315,7 +1341,12 @@ export class CallSession implements DurableObject {
     const result = checked ? `${PHONE_IN.results} ${resultAloud(call)}` : PHONE_IN.slow
     const words = `${result} ${PHONE_IN.end}`
     this.tell(words)
-    this.hangUpAfterSpeech(PHONE_IN.checking + words)
+    const now = Date.now()
+    // "One moment, please" may still be going on, so its end must not look like the end of this.
+    const until = now + (PHONE_IN.checking.length + words.length) * SLOWEST_MS_PER_LETTER + GIVE_UP_AFTER_MS
+    call.reading = { from: now + words.length * FASTEST_MS_PER_LETTER, until }
+    this.setState('ending')
+    this.hangUpIn(until - now)
   }
 
   /** After a restart: if staff are still waiting for an answer, give it now. */
@@ -1347,7 +1378,7 @@ export class CallSession implements DurableObject {
       }
       if (call.inMenu || this.deciding) return after(MENU_SILENCE_MS, () => this.leaveMachine(call))
       if (call.machine) return after(MACHINE_SILENCE_MS, () => this.leaveMachine(call))
-      return after(CHECK_SILENCE_MS + Math.max(this.explainingUntil - Date.now(), 0), () => this.introduce(call, '(Nobody has spoken yet.)'))
+      return after(CHECK_SILENCE_MS + explaining(call), () => this.introduce(call, '(Nobody has spoken yet.)'))
     }
     if (call.machine && !this.introducing && !this.heardAnyone(call)) {
       return after(MACHINE_SILENCE_MS, () => this.leaveMachine(call))
@@ -1363,7 +1394,7 @@ export class CallSession implements DurableObject {
     const leave = () => {
       call.outcome = 'staff_ended'
       this.sayFixed(call, goodbye)
-      this.hangUpAfterSpeech(goodbye)
+      this.afterGoodbye(call, goodbye)
     }
     if (call.holdUntil) {
       // Noises in the kitchen start this again, but the end of the hold does not move.
@@ -1385,7 +1416,7 @@ export class CallSession implements DurableObject {
   private introduce(call: StoredCall, greeting: string): void {
     clearTimeout(this.introTimer)
     if (call.history.length > 0 || call.outcome) return
-    this.explainingUntil = 0
+    delete call.explainingUntil
     this.greeting.push('(We introduced ourselves.)')
     const text = introduction(call.plan, call.speaking)
     call.history.push({ role: 'user', content: greeting }, { role: 'assistant', content: text })
@@ -1799,8 +1830,9 @@ export class CallSession implements DurableObject {
     this.hangUpAfterSpeech(apology)
   }
 
-  private afterGoodbye(call: StoredCall, text: string): void {
-    if (call.phoneIn && (call.outcome === 'completed' || call.outcome === 'staff_ended')) this.ctx.waitUntil(this.readResults(call))
+  /** Somebody who plays the restaurant hears the results first. */
+  private afterGoodbye(call: StoredCall, text: string, restarted = false): void {
+    if (call.phoneIn && (call.outcome === 'completed' || call.outcome === 'staff_ended')) this.ctx.waitUntil(this.readResults(call, restarted))
     else this.hangUpAfterSpeech(text)
   }
 
@@ -1813,14 +1845,14 @@ export class CallSession implements DurableObject {
   private ourVoice(call: StoredCall, on: boolean): void {
     if (on) {
       this.heardOurVoice = true
-      // Two speeches can follow each other. The pause between them is not the end.
-      if (call.phoneIn && call.state === 'ending') this.hangUpIn(RESULTS_MAX_MS)
+      // There was only a pause.
+      if (call.reading) this.hangUpIn(call.reading.until - Date.now())
       for (const speech of [this.speech, ...call.recent]) if (speech?.text) speech.voiced = true
     } else if (this.heardOurVoice) {
       this.confirmAsked(call)
       this.introductionOver(call)
       this.explanationOver(call)
-      if (call.state === 'ending') this.hangUpIn(call.phoneIn ? 1_500 : 600)
+      if (call.state === 'ending' && Date.now() >= (call.reading?.from ?? 0)) this.hangUpIn(call.reading ? 1_500 : 600)
     }
   }
 
@@ -1860,17 +1892,28 @@ export class CallSession implements DurableObject {
   }
 }
 
-/** What the customer sees, in words that work without a screen. Every unclear answer is named, and every warning is read. */
-function resultAloud(call: StoredCall): string {
-  const findings = Object.values(call.findings)
+/** What the customer sees, in words that work without a screen. Every uncertain answer is named, and no warning goes unmentioned. */
+function resultAloud({ findings: all, summaryText, plan }: StoredCall): string {
+  const findings = Object.values(all)
+  const words = RESULT_WORDS[plan.readingLang]
+  const answered = findings.filter(({ status }) => status === 'answered')
   const unclear = findings.filter(({ status }) => status !== 'answered').map(({ topic }) => (topic === 'custom' ? 'your question' : TOPICS[topic].label))
-  // The short summary says "read each answer" when something is missing from it. On the phone, we read them out instead.
-  const short = call.summaryText && !unclear.length && !call.summaryText.includes(RESULT_WORDS[call.plan.readingLang].readWarnings)
-  const full = findings.flatMap(({ status, text, caveats }) => [...(status === 'answered' ? [text] : []), ...caveats]).map((text) => (/[.!?]$/.test(text) ? text : `${text}.`))
-  if (!full.length) return PHONE_IN.nothing
-  const answers = short ? [call.summaryText] : full
-  return [...answers, ...(unclear.length ? [PHONE_IN.unclear(unclear.join(', '))] : [])].join(' ')
+  const warnings = findings.flatMap(({ caveats }) => caveats)
+  // If the checks found a mistake, the summary only counts the answers. Then we read out the checked answers with their warnings.
+  const isSummary = summaryText && summaryText !== words.partSummary(answered.length, findings.length)
+  const texts = isSummary ? [summaryText.replace(words.readWarnings, '').trim()] : [...answered.map(({ text }) => text), ...warnings]
+  return [
+    ...(texts.length ? texts.map((text) => (/[.!?]$/.test(text) ? text : `${text}.`)) : [PHONE_IN.nothing]),
+    ...(unclear.length ? [PHONE_IN.unclear(unclear.join(', '))] : []),
+    ...(isSummary && warnings.length ? [PHONE_IN.warnings(warnings.length)] : []),
+  ].join(' ')
 }
+
+/** How long the welcome of the phone-in demo still takes, at most. */
+const explaining = ({ explainingUntil = 0 }: StoredCall) => Math.max(explainingUntil - Date.now(), 0)
+
+/** Twilio does not know this call any more, or it has ended already. Any other error may mean that it goes on. */
+const isOver = (error: unknown) => error instanceof TwilioRefusal && / (400|404)\//.test(error.message)
 
 function followUpReply({ messageId, status }: TypedQuestion): Response {
   return Response.json({ messageId, status }, { status: 202 })

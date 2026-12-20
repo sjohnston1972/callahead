@@ -4,10 +4,10 @@ import { startCall } from '../voice/session'
 import { counted, switchedOn, TEST_CALLS_PER_DAY, testId, testPhone } from '../test-restaurant'
 import type { Session } from './auth'
 import { defaults, demoId, venue, zone } from './branch'
-import { Failure, input, iso, limit, numberKey } from './common'
+import { demoLimits, Failure, input, iso, limit, numberKey } from './common'
 import { schedule } from './hours'
 import { insertBooking, prepareBooking } from './bookings'
-import { callerKey, demoLimits } from './phone-in'
+import { callerKey } from './phone-in'
 import { branchNumber, demoNumber } from './numbers'
 import { details, spokenLanguage } from './places'
 
@@ -66,11 +66,11 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       : `(SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?
       OR (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?`} THEN 'quota_reached'
     WHEN ?=0 AND (SELECT count(*) FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?)>=? THEN 'global' END`
-  const limits = demoLimits(env)
   /** `caller` is how the same number counts when it rings us. */
   function parameters(now: number, hash: string | null, to?: string, caller?: string) {
     const today = iso(now).slice(0, 10)
     const month = today.slice(0, 7)
+    const limits = demoLimits(env, now)
     return [branchId, hash, s.user_id, +demo, +demo, s.id_hash, ...cutoffs(now),
       Number(demo || !!data.confirmRecentCheck), branchId, iso(now - 14 * 86400000),
       ...demo ? [to, caller, today, limits.perNumber]

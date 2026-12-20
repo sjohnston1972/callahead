@@ -85,13 +85,14 @@ export function sayTwiml(text: string): string {
 /** Twilio answered, and said no. With any other error, the request may still have worked. */
 export class TwilioRefusal extends Error {}
 
-async function twilioPost(env: Env, path: string, fields: [string, string][]): Promise<unknown> {
+async function twilioPost(env: Env, path: string, fields: [string, string][], timeout?: number): Promise<unknown> {
   const response = await fetch(
     `https://api.twilio.com/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}${path}`,
     {
       method: 'POST',
       headers: { Authorization: `Basic ${btoa(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`)}` },
       body: new URLSearchParams(fields),
+      ...(timeout ? { signal: AbortSignal.timeout(timeout) } : {}),
     },
   )
   const body = (await response.json().catch(() => ({}))) as { code?: number }
@@ -127,5 +128,10 @@ export async function createCall(env: Env, callId: string, to: string, extraSeco
 
 /** Ends a call, whether it is ringing or connected. */
 export async function hangUp(env: Env, callSid: string): Promise<void> {
-  await twilioPost(env, `/Calls/${encodeURIComponent(callSid)}.json`, [['Status', 'completed']])
+  await twilioPost(env, `/Calls/${encodeURIComponent(callSid)}.json`, [['Status', 'completed']], 10_000)
+}
+
+/** Asks Twilio to cut off a call that somebody made to us. Calls that we make have a limit from the start. */
+export async function limitCall(env: Env, callSid: string, seconds: number): Promise<void> {
+  await twilioPost(env, `/Calls/${encodeURIComponent(callSid)}.json`, [['TimeLimit', String(seconds)]], 10_000)
 }

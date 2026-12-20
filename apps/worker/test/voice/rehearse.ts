@@ -295,3 +295,41 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
   else expect(own[1] ?? '').not.toMatch(/Hello, I'm an automated assistant|Olá, sou uma assistente automática/)
   if (outcome === 'declined') expect(end.findings.every((f) => f.status === 'not_asked')).toBe(true)
 })
+
+// Somebody rings our number and plays the restaurant. Prints how long they wait for the result.
+it.each([
+  ['a judge who plays along', `You rang a demo phone line. A voice explains that you play a restaurant. Play the staff of Casa Lima. ${FACTS}`],
+  ['a judge who asks about the demo', `You rang a demo phone line and play the staff of a restaurant, casually and with invented answers. Reply with one short spoken sentence. At the second question, ask instead: "Wait, is this the demo? What am I supposed to say?" After that, answer the questions. You are not sure about the toilet. If the caller says goodbye, say goodbye.`],
+  ['a judge who plays in Portuguese', `You rang a demo phone line and play the staff of a restaurant in Lisbon. ${PT} Your second line asks, in Portuguese, if they can speak Portuguese.`],
+])('PHONE-IN: %s', { timeout: 180_000 }, async (name, staff) => {
+  const call = fakeCall({ ANTHROPIC_API_KEY: apiKey }, plan)
+  await call.ask('phone-in', { callId: 'c1', callSid: 'CA1', timeZone: 'Europe/Lisbon', plan })
+  await call.relay({ type: 'setup', callSid: 'CA1' })
+  await call.voice('on')
+  await call.voice('off')
+  const script = [`VOICE  ${call.spoken()}`]
+  const view: Anthropic.MessageParam[] = [{ role: 'user', content: `${call.spoken()} (Now you pick up the phone as the restaurant.)` }]
+  for (let turn = 0; turn < 20; turn++) {
+    const reply = await claude.messages.create({ model: 'claude-haiku-5-5', max_tokens: 200, thinking: { type: 'disabled' }, system: staff, messages: view })
+    const line = reply.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join(' ')
+    script.push(`STAFF  ${line}`)
+    const before = call.sent.length
+    await call.staffSay(line)
+    if (call.sent.slice(before).some(({ interruptible }) => interruptible === false)) {
+      await call.voice('on')
+      await call.voice('off')
+    }
+    const said = call.sent.slice(before).map(({ token }) => token ?? '').join('').trim() || '(silence)'
+    script.push(`AGENT  ${said}`)
+    view.push({ role: 'assistant', content: line }, { role: 'user', content: said })
+    if ((await call.state()).outcome) break
+  }
+  const from = Date.now()
+  const before = call.sent.length
+  while ((await call.state()).state === 'connected' && Date.now() - from < 40_000) await new Promise((resolve) => setTimeout(resolve, 100))
+  script.push(`(The caller waited ${((Date.now() - from) / 1000).toFixed(1)} s.)`, `VOICE  ${call.sent.slice(before).map(({ token }) => token ?? '').join('')}`)
+  const { findings, outcome, summaryText } = await call.state()
+  console.log([`\n===== PHONE-IN: ${name} =====`, ...script, `outcome ${outcome}`, ...findings.map((f) => `${f.topic}: ${f.status}/${f.value} | ${f.text} | ${f.caveats.join('; ')}`), `SUMMARY ${summaryText}`].join('\n'))
+  expect(outcome).toBe('completed')
+  expect(script.at(-1)).toContain('Here is what the customer sees.')
+})

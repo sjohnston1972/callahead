@@ -87,6 +87,7 @@ export const PHONE_IN = {
     'Now, please answer the phone as your restaurant would.',
   checking: 'That was the call. One moment, please, while I check the answers for the customer.',
   results: 'Here is what the customer sees.',
+  warnings: (count: number) => (count === 1 ? 'The screen also shows one warning from staff with these answers.' : `The screen also shows ${count} warnings from staff with these answers.`),
   unclear: (labels: string) => `Not confirmed: ${labels}. The customer is told to ask about that again.`,
   nothing: 'We could not confirm any answers, and the customer is told exactly that.',
   slow: 'Sorry, the check is taking too long, so I cannot read out the result.',

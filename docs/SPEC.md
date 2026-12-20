@@ -412,8 +412,9 @@ These items add to or change `Frontend.md`. The web agent implements them using 
 Decided by Steven on 19 Dec 2026. Built in I1.
 - Our Twilio number answers. A short welcome says that this is an automated demo, that the call is turned into text, and that the caller plays the restaurant.
 - The agent then runs its normal call in English with five set questions (the same five as Scenario A). The caller can ask for another supported language.
-- The caller is asked to stay on the line after the agent's goodbye. The normal check of the answers then runs, and the caller hears a short summary of what the diner would see, always in English. If an answer is not certain, every checked answer and warning is read out, and the uncertain ones are named. If the check takes longer than 25 seconds, the caller is told so.
+- The caller is asked to stay on the line after the agent's goodbye. The normal check of the answers then runs, and the caller hears a short summary of what the diner would see, always in English. Every uncertain answer is named, and the caller hears how many warnings the screen also shows. If the checks found a mistake in the summary, the checked answers are read out with their warnings instead. If the check takes longer than 25 seconds, the caller is told so.
 - `PHONE_IN_ENABLED` (default false) switches it on. When it is off, callers hear that the demo is closed. It does not need `REAL_CALLS_ENABLED`, because we ring nobody.
+- A phone-in call lasts at most 8 minutes. Twilio is asked to enforce that, and our own timer hangs up as well, and tries again until Twilio confirms it.
 - It never rings the caller back, and its findings attach only to the demo branch and are never published.
 - The caller's number is never shown, logged or stored. A keyed hash of it, different every day, is kept only to count calls, and the clean-up deletes it in the night after that day. Callers who hide their number share one limit.
 - It shares the demo limits of section 15 with `/demo`. Over a limit, the caller hears a polite message with the website address.

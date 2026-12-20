@@ -4,7 +4,7 @@ import {
 } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
-import { dailyLimit, encoder, Failure, hash, input, iso, limit, logUnexpected, randomToken } from './common'
+import { demoLimits, dailyLimit, encoder, Failure, hash, input, iso, limit, logUnexpected, randomToken } from './common'
 
 import { counted, testPhone } from '../test-restaurant'
 import { active, cutoffs } from './admission'
@@ -66,7 +66,7 @@ export async function session(env: Env, existing: Session | null, ip: string) {
       .bind(today, user.id, Number(demo), month, Number(demo), existing?.id_hash ?? null)
       .first<{ total: number; today: number }>()
     if (!counts) throw new Failure('internal')
-    const dailyLimit = Number(demo ? env.DEMO_CALLS_PER_DAY : env.USER_CALLS_PER_DAY)
+    const dailyLimit = demo ? demoLimits(env).perDay : Number(env.USER_CALLS_PER_DAY)
     const year = Number(month.slice(0, 4))
     const monthNumber = Number(month.slice(5))
     const daysInMonth = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate()
@@ -75,7 +75,7 @@ export async function session(env: Env, existing: Session | null, ip: string) {
     const global = await env.DB.prepare(`SELECT count(*) AS n FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?`)
       .bind(Number(demo), today).first<number>('n')
     if (!demo && (counts.today >= dailyLimit || counts.total >= monthlyLimit)) calling.reason = 'quota_reached'
-    else if ((global ?? 0) >= Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY))
+    else if ((global ?? 0) >= (demo ? demoLimits(env).perDay : Number(env.GLOBAL_CALLS_PER_DAY)))
       calling.reason = 'daily_cap_reached'
     // A test account can ring the test restaurant. The page of each other restaurant still says that calls are off.
     else if (env.REAL_CALLS_ENABLED !== 'true' && !testPhone(env, user.id)) calling.reason = 'calls_disabled'
