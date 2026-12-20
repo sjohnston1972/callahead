@@ -417,6 +417,13 @@ Decided by Steven on 19 Dec 2026. Built in I1.
 ### 12.2 Topic list
 Replace the allergen selection list in `Frontend.md` screen 03 with section 10 of this file. Question wording for added topics follows the same pattern as the existing table.
 
+### 12.2a Find a restaurant
+Decided by Steven on 20 Dec 2026. It replaces the search box on Explore.
+- "Find a restaurant" is a button. It opens four short steps: where, kind of food, food allergies, access needs. Every step can be answered by tapping. Only "Another city" needs typing.
+- The first two steps have one answer and move on when it is tapped. The last two are tick lists, filled in from the diner's saved needs.
+- Nothing changes until "Show restaurants" on the last step, which runs one search. Closing earlier keeps the old filters.
+- The kind of food is sent as `query` in `POST /restaurants/search`. Nobody can search by restaurant name.
+
 ### 12.3 Fourth evidence source
 `Finding.source` and evidence rows add `'google'`, labelled "Google listing", shown in its own group on screen 02 after website, staff and community. It never appears in call summaries or published reports and never satisfies a filter.
 

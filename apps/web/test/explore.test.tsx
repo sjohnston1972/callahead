@@ -11,6 +11,14 @@ function renderAt(path = '/') {
   return render(<App queryClient={createAppQueryClient()} initialEntries={[path]} />)
 }
 
+async function searchCity(user: ReturnType<typeof userEvent.setup>, city: string) {
+  await user.click(screen.getByRole('button', { name: /^Location:/ }))
+  const field = screen.getByLabelText('City')
+  await user.clear(field)
+  await user.type(field, city)
+  await user.click(screen.getByRole('button', { name: 'Search this city' }))
+}
+
 describe('Explore screen', () => {
   it('waits for delayed /session before searching and provides retry when session initialization fails', async () => {
     const user = userEvent.setup()
@@ -65,13 +73,12 @@ describe('Explore screen', () => {
 
     // Simulate server-side session expiry before the user searches.
     expireMockSession()
-    const searchInput = screen.getByLabelText('Find a restaurant')
-    await user.type(searchInput, 'Casa')
+    await searchCity(user, 'Coimbra')
 
     // Search automatically refreshes /session and retries once -> succeeds.
     expect(await screen.findByRole('link', { name: /Casa Lima/i })).toBeInTheDocument()
     await waitFor(() => {
-      expect(screen.queryByRole('link', { name: /Taberna Oliveira/i })).not.toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: /Marisqueira Tejo/i })).not.toBeInTheDocument()
     })
 
     // Persistent 403 explains unavailable action instead of looping.
@@ -83,8 +90,7 @@ describe('Explore screen', () => {
         ),
       ),
     )
-    await user.clear(searchInput)
-    await user.type(searchInput, 'Oliveira')
+    await searchCity(user, 'Porto')
     const forbiddenAlert = await screen.findByRole('alert', {}, { timeout: 2000 })
     expect(forbiddenAlert).toHaveTextContent(/not allowed right now/i)
 
@@ -245,8 +251,7 @@ describe('Explore screen', () => {
     renderAt('/')
     await screen.findByRole('link', { name: /Casa Lima/i })
 
-    const searchInput = screen.getByLabelText('Find a restaurant')
-    await user.type(searchInput, 'many-empty-pages')
+    await searchCity(user, 'many-empty-pages')
 
     // After 1 initial empty page + 3 auto-fetched empty pages, stops and offers Show more restaurants
     // without declaring "No restaurants found".
@@ -262,18 +267,10 @@ describe('Explore screen', () => {
     expect(await screen.findByRole('link', { name: /Casa Lima/i })).toBeInTheDocument()
   })
 
-  it('filters by Peanuts, restores focus when removing chips or clearing search, and separates unknowns', async () => {
+  it('filters by Peanuts, restores focus when removing chips, and separates unknowns', async () => {
     const user = userEvent.setup()
     renderAt('/')
     await screen.findByRole('link', { name: /Casa Lima/i })
-
-    // Clearing search returns focus to the search input (Finding 12).
-    const searchInput = screen.getByLabelText('Find a restaurant')
-    await user.type(searchInput, 'Casa')
-    const clearSearchButton = screen.getByRole('button', { name: 'Clear search text' })
-    await user.click(clearSearchButton)
-    expect(searchInput).toHaveFocus()
-    expect(searchInput).toHaveValue('')
 
     // Select two topics: Peanuts and Sesame.
     await user.click(screen.getByRole('button', { name: 'Topics' }))
@@ -343,8 +340,7 @@ describe('Explore screen', () => {
     renderAt('/')
     await screen.findByRole('link', { name: /Casa Lima/i })
 
-    const searchInput = screen.getByLabelText('Find a restaurant')
-    await user.type(searchInput, 'fail-once')
+    await searchCity(user, 'fail-once')
 
     const alert = await screen.findByRole('alert', {}, { timeout: 2000 })
     expect(alert).toHaveTextContent('Could not load restaurants')

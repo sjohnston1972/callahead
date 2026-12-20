@@ -818,13 +818,11 @@ export const handlers = [
     }
 
     const { query, city, coordinates, topics, cursor } = parsed.data
-    const normalizedQuery = (query ?? '').trim().toLowerCase()
+    const normalizedQuery = (query ?? '').trim().toLowerCase().replace(/ restaurants$/, '')
     const normalizedCity = (city ?? '').trim().toLowerCase()
 
     // Deterministic triggers for failed search tests.
     if (
-      normalizedQuery === 'error' ||
-      normalizedQuery === 'fail' ||
       normalizedCity === 'error' ||
       normalizedCity === 'fail'
     ) {
@@ -839,7 +837,7 @@ export const handlers = [
       )
     }
 
-    if (normalizedQuery === 'fail-once' && !failedOnceTriggered) {
+    if (normalizedCity === 'fail-once' && !failedOnceTriggered) {
       failedOnceTriggered = true
       return HttpResponse.json(
         {
@@ -852,8 +850,8 @@ export const handlers = [
       )
     }
 
-    // Deterministic empty-first-page pagination fixture (Coimbra or query "paged").
-    if (normalizedCity === 'coimbra' || normalizedQuery === 'paged') {
+    // Deterministic empty-first-page pagination fixture (Coimbra).
+    if (normalizedCity === 'coimbra') {
       if (!cursor) {
         return HttpResponse.json({ results: [], nextCursor: 'mock-cursor-page-2' })
       }
@@ -878,7 +876,7 @@ export const handlers = [
     }
 
     // Deterministic >3 empty pages fixture to verify the 3-page auto-fetch limit.
-    if (normalizedQuery === 'many-empty-pages') {
+    if (normalizedCity === 'many-empty-pages') {
       const emptyChain: Record<string, string> = {
         '': 'empty-page-2',
         'empty-page-2': 'empty-page-3',
@@ -911,7 +909,7 @@ export const handlers = [
     }
 
     // Only Lisbon / Lisboa has fixture restaurants when searching by city.
-    if (city && normalizedCity !== 'lisbon' && normalizedCity !== 'lisboa') {
+    if (city && !['lisbon', 'lisboa', 'fail-once'].includes(normalizedCity)) {
       return HttpResponse.json({ results: [], nextCursor: null })
     }
 
@@ -920,7 +918,7 @@ export const handlers = [
     for (const record of branches) {
       const { detail } = record
 
-      if (normalizedQuery && normalizedQuery !== 'fail-once') {
+      if (normalizedQuery) {
         const haystack = [detail.name, detail.neighbourhood ?? '', detail.cuisine ?? '']
           .join(' ')
           .toLowerCase()

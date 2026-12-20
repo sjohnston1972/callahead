@@ -14,6 +14,7 @@ import {
 } from '../../api'
 import { useExploreState } from '../../app/ExploreStateContext'
 import { usePreferences } from '../../app/PreferencesContext'
+import { CUISINES } from '../../lib/cuisines'
 import { hasSevereAllergyTopic } from '../../lib/format'
 import {
   Button,
@@ -27,22 +28,12 @@ import {
   SearchIcon,
   SlidersIcon,
 } from '../../ui'
+import { FindWizard, type FindChoices } from './FindWizard'
 import { LocationDialog } from './LocationDialog'
 import { RestaurantCard } from './RestaurantCard'
 import { TopicFilterDialog } from './TopicFilterDialog'
 
 const MAX_AUTO_EMPTY_PAGES = 3
-
-function useDebouncedValue<T>(value: T, delayMs: number): T {
-  const [debounced, setDebounced] = useState(value)
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebounced(value), delayMs)
-    return () => window.clearTimeout(timer)
-  }, [value, delayMs])
-
-  return debounced
-}
 
 export function ExploreScreen() {
   // The header exists once the page is in the document, so look for its slot before the first paint.
@@ -52,7 +43,7 @@ export function ExploreScreen() {
   const {
     state,
     setLocation,
-    setQuery,
+    setCuisine,
     setTopics,
     seedTopicsFromPreferences,
     removeTopic,
@@ -62,6 +53,7 @@ export function ExploreScreen() {
   const { savedNeeds } = usePreferences()
   const [locationDialogOpen, setLocationDialogOpen] = useState(false)
   const [topicsDialogOpen, setTopicsDialogOpen] = useState(false)
+  const [findOpen, setFindOpen] = useState(false)
 
   // Offer saved preference needs as a starting point on Explore, and clear previously
   // seeded topics if saved preferences are cleared (Finding 9). Any manual edits stay temporary.
@@ -74,14 +66,11 @@ export function ExploreScreen() {
     }
   }, [savedNeeds, savedNeedsKey, seedTopicsFromPreferences, state.topics, state.topicsCustomised])
 
-  const searchInputRef = useRef<HTMLInputElement>(null)
+  const findButtonRef = useRef<HTMLButtonElement>(null)
   const chooseTopicsButtonRef = useRef<HTMLButtonElement>(null)
   const chipRemoveRefs = useRef<Map<Topic, HTMLButtonElement>>(new Map())
 
-  const debouncedQuery = useDebouncedValue(state.query, 300)
-
   const searchRequest: SearchRequest = useMemo(() => {
-    const trimmedQuery = debouncedQuery.trim()
     return {
       ...(state.location.mode === 'city'
         ? { city: state.location.city }
@@ -91,10 +80,10 @@ export function ExploreScreen() {
               longitude: state.location.longitude,
             },
           }),
-      ...(trimmedQuery ? { query: trimmedQuery } : {}),
+      ...(state.cuisine ? { query: CUISINES[state.cuisine] } : {}),
       topics: state.topics,
     }
-  }, [debouncedQuery, state.location, state.topics])
+  }, [state.cuisine, state.location, state.topics])
 
   const searchRequestKey = useMemo(() => JSON.stringify(searchRequest), [searchRequest])
 
@@ -189,7 +178,7 @@ export function ExploreScreen() {
 
   const locationLabel = state.location.mode === 'city' ? state.location.city : t('explore.nearMe')
 
-  const hasActiveFilters = state.query.trim().length > 0 || state.topics.length > 0
+  const hasActiveFilters = state.cuisine !== null || state.topics.length > 0
   const showMedicationWarning = hasSevereAllergyTopic(state.topics)
 
   const results = useMemo(() => {
@@ -274,9 +263,17 @@ export function ExploreScreen() {
     void searchQuery.fetchNextPage()
   }
 
-  function handleClearSearch() {
-    searchInputRef.current?.focus()
-    setQuery('')
+  function handleRemoveCuisine() {
+    findButtonRef.current?.focus()
+    setCuisine(null)
+  }
+
+  function handleFindFinished(choices: FindChoices) {
+    setLocation(choices.location)
+    setCuisine(choices.cuisine)
+    // Untouched saved needs stay "saved needs" instead of becoming a temporary change.
+    if (choices.topics.join() !== state.topics.join()) setTopics(choices.topics)
+    setFindOpen(false)
   }
 
   function handleRemoveTopic(topic: Topic) {
@@ -294,7 +291,7 @@ export function ExploreScreen() {
     if (state.topics.length > 0) {
       chooseTopicsButtonRef.current?.focus()
     } else {
-      searchInputRef.current?.focus()
+      findButtonRef.current?.focus()
     }
     clearFilters()
   }
@@ -343,35 +340,19 @@ export function ExploreScreen() {
         {!locationSlot && locationButton}
       </div>
 
-      {/* Labelled search box */}
+      {/* Opens the short questions that set the filters */}
       <div className="mt-2">
-        <label htmlFor="restaurant-search" className="sr-only">
-          {t('explore.searchLabel')}
-        </label>
-        <div className="relative flex items-center">
-          <span className="pointer-events-none absolute left-4 text-ink-secondary">
-            <SearchIcon size={20} />
-          </span>
-          <input
-            ref={searchInputRef}
-            id="restaurant-search"
-            type="search"
-            value={state.query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t('explore.searchPlaceholder')}
-            className="min-h-12 w-full rounded-full border border-border-control bg-surface py-2.5 pr-12 pl-12 text-base text-ink placeholder:text-ink-secondary"
-          />
-          {state.query ? (
-            <button
-              type="button"
-              onClick={handleClearSearch}
-              aria-label={t('explore.clearSearch')}
-              className="absolute right-1 inline-flex min-h-12 min-w-12 cursor-pointer items-center justify-center rounded-full text-ink hover:bg-surface-subtle"
-            >
-              <CloseIcon size={18} />
-            </button>
-          ) : null}
-        </div>
+        <button
+          ref={findButtonRef}
+          id="find-restaurant"
+          type="button"
+          aria-haspopup="dialog"
+          onClick={() => setFindOpen(true)}
+          className="flex min-h-12 w-full cursor-pointer flex-wrap items-center justify-center gap-x-2.5 rounded-[28px] bg-action px-3 py-2.5 md:w-auto md:min-w-80 text-base font-bold text-action-text hover:bg-action-hover"
+        >
+          <SearchIcon size={20} />
+          <span>{t('explore.find.title')}</span>
+        </button>
       </div>
 
       {/* Topic filter controls and removable chips */}
@@ -386,6 +367,20 @@ export function ExploreScreen() {
             <SlidersIcon size={18} />
             <span>{t('layout.topics')}</span>
           </Button>
+
+          {state.cuisine ? (
+            <span className="ca-chip ca-selected inline-flex min-h-12 items-center gap-1 rounded-full border border-selected-text/35 bg-selected pl-4 pr-1 text-sm font-bold text-selected-text">
+              <span>{t(`cuisines.${state.cuisine}`)}</span>
+              <button
+                type="button"
+                onClick={handleRemoveCuisine}
+                aria-label={t('explore.removeTopic', { label: t(`cuisines.${state.cuisine}`) })}
+                className="inline-flex min-h-12 min-w-12 cursor-pointer items-center justify-center rounded-full text-selected-text hover:bg-selected-text/10"
+              >
+                <CloseIcon size={16} />
+              </button>
+            </span>
+          ) : null}
 
           {state.topics.map((topic) => (
             <span
@@ -524,7 +519,7 @@ export function ExploreScreen() {
                 <Button
                   variant="secondary"
                   onClick={() => {
-                    searchInputRef.current?.focus()
+                    findButtonRef.current?.focus()
                     clearFilters()
                     setLocation({ mode: 'city', city: 'Lisbon' })
                   }}
@@ -679,6 +674,14 @@ export function ExploreScreen() {
           </section>
         )}
       </div>
+
+      {findOpen ? (
+        <FindWizard
+          initial={{ location: state.location, cuisine: state.cuisine, topics: state.topics }}
+          onFinish={handleFindFinished}
+          onClose={() => setFindOpen(false)}
+        />
+      ) : null}
 
       <LocationDialog
         open={locationDialogOpen}

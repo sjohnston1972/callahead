@@ -605,7 +605,7 @@ main details[open] > summary::after {
 #main-content > div {
   padding-top: 0;
 }
-#main-content > div:has(#restaurant-search) > div:first-of-type + div {
+#main-content > div:has(#find-restaurant) > div:first-of-type + div {
   margin-top: 0;
 }
 .banner + h1 {

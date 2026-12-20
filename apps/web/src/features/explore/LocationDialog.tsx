@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { LocationSelection } from '../../app/ExploreStateContext'
 import { Button, Dialog, PinIcon } from '../../ui'
+import { useMyLocation } from './useMyLocation'
 
 interface LocationDialogProps {
   open: boolean
@@ -21,33 +22,25 @@ export function LocationDialog({
     currentLocation.mode === 'city' ? currentLocation.city : 'Lisbon',
   )
   const [cityError, setCityError] = useState<string | null>(null)
-  const [geoStatus, setGeoStatus] = useState<'idle' | 'locating' | 'denied' | 'unavailable'>('idle')
-  const attemptIdRef = useRef(0)
-
-  function invalidatePendingGeolocation() {
-    attemptIdRef.current += 1
-  }
+  const {
+    status: geoStatus,
+    locate,
+    cancel,
+  } = useMyLocation((location) => {
+    onSelect(location)
+    onClose()
+  })
 
   useEffect(() => {
     if (open) {
       setCityInput(currentLocation.mode === 'city' ? currentLocation.city : '')
       setCityError(null)
-      setGeoStatus('idle')
-    } else {
-      invalidatePendingGeolocation()
     }
-  }, [open, currentLocation])
-
-  // Invalidate any pending geolocation attempt if the dialog unmounts.
-  useEffect(() => {
-    return () => {
-      attemptIdRef.current += 1
-    }
-  }, [])
+    cancel()
+  }, [open, currentLocation, cancel])
 
   function handleClose() {
-    invalidatePendingGeolocation()
-    setGeoStatus('idle')
+    cancel()
     onClose()
   }
 
@@ -58,45 +51,10 @@ export function LocationDialog({
       setCityError(t('explore.cityRequired'))
       return
     }
-    invalidatePendingGeolocation()
-    setGeoStatus('idle')
+    cancel()
     setCityError(null)
     onSelect({ mode: 'city', city: trimmed })
     onClose()
-  }
-
-  function handleUseMyLocation() {
-    if (!('geolocation' in navigator) || !navigator.geolocation) {
-      setGeoStatus('unavailable')
-      return
-    }
-
-    const attemptId = ++attemptIdRef.current
-    setGeoStatus('locating')
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        if (attemptIdRef.current !== attemptId) return
-        setGeoStatus('idle')
-        onSelect({
-          mode: 'coordinates',
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-        })
-        onClose()
-      },
-      (error) => {
-        if (attemptIdRef.current !== attemptId) return
-        if (error.code === error.PERMISSION_DENIED) {
-          setGeoStatus('denied')
-        } else {
-          setGeoStatus('unavailable')
-        }
-      },
-      {
-        enableHighAccuracy: false,
-        timeout: 10_000,
-      },
-    )
   }
 
   return (
@@ -137,7 +95,7 @@ export function LocationDialog({
           <Button
             variant="secondary"
             fullWidth
-            onClick={handleUseMyLocation}
+            onClick={locate}
             disabled={geoStatus === 'locating'}
           >
             <PinIcon size={18} />

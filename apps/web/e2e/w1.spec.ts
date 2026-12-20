@@ -321,13 +321,18 @@ test.describe('W1 core user journeys', () => {
     await dialog.locator('label[for="filter-topic-peanuts"]').click()
     await dialog.getByRole('button', { name: 'Apply' }).click()
 
-    await page.getByLabel('Find a restaurant').fill('Casa Lima')
-    await expect(page.getByRole('link', { name: /Casa Lima/i })).toBeVisible()
+    await page.getByRole('button', { name: 'Find a restaurant' }).click()
+    await page.getByRole('button', { name: 'Lisbon', exact: true }).click()
+    await page.getByRole('button', { name: 'Seafood', exact: true }).click()
+    await page.getByRole('button', { name: 'Next' }).click()
+    await page.getByRole('button', { name: 'Show restaurants' }).click()
+    await expect(page.getByRole('button', { name: 'Remove Seafood filter' })).toBeVisible()
     await expect(page.getByRole('link', { name: /Taberna Oliveira/i })).toBeHidden()
 
     const joined = consoleMessages.join('\n').toLowerCase()
     expect(joined).not.toContain('peanuts')
     expect(joined).not.toContain('casa lima')
+    expect(joined).not.toContain('seafood')
     expect(joined).not.toContain('"city"')
   })
 
@@ -337,8 +342,9 @@ test.describe('W1 core user journeys', () => {
     await page.goto('/')
     await expect(page.getByRole('link', { name: /Casa Lima/i })).toBeVisible()
 
-    const searchInput = page.getByLabel('Find a restaurant')
-    await searchInput.fill('fail-once')
+    await page.getByRole('button', { name: /^Location:/ }).click()
+    await page.getByLabel('City').fill('fail-once')
+    await page.getByRole('button', { name: 'Search this city' }).click()
 
     const alert = page.getByRole('alert')
     await expect(alert).toBeVisible()

@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 test.use({ viewport: { width: 390, height: 844 } })
 async function checkShell(page: Page) {
@@ -8,7 +9,7 @@ async function checkShell(page: Page) {
     const bar = document.querySelector('[data-testid="header-row"]')
     if (!bar) throw new Error('Missing header')
     const content = Array.from(
-      document.querySelectorAll('main h1, main .banner, main #restaurant-search, main .ca-badge'),
+      document.querySelectorAll('main h1, main .banner, main #find-restaurant, main .ca-badge'),
     )
       .map((el) => el.getBoundingClientRect())
       .filter((rect) => rect.height > 1)
@@ -95,7 +96,7 @@ test('phone shell on every route and a compact five-topic call', async ({ page }
 
 test('wordmark and tab labels stay on one line at double text size', async ({ page }) => {
   await page.goto('/')
-  await page.locator('#restaurant-search').waitFor()
+  await page.locator('#find-restaurant').waitFor()
   await page.evaluate(() => (document.documentElement.style.fontSize = '200%'))
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 })
@@ -114,5 +115,44 @@ test('wordmark and tab labels stay on one line at double text size', async ({ pa
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       width,
     )
+  }
+})
+
+test('the find steps fit a phone, also a small one with double text size', async ({ page }) => {
+  await page.goto('/')
+  for (const { width, height, text } of [
+    { width: 390, height: 844, text: '100%' },
+    { width: 320, height: 640, text: '200%' },
+  ]) {
+    await page.setViewportSize({ width, height })
+    await page.evaluate((size) => (document.documentElement.style.fontSize = size), text)
+    await page.getByRole('button', { name: 'Find a restaurant' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Find a restaurant' })
+    for (let step = 1; step <= 4; step++) {
+      await expect(dialog.getByRole('heading', { level: 3 })).toContainText(`Step ${step} of 4`)
+      const forward = dialog.getByRole('button', { name: step === 4 ? 'Show restaurants' : 'Next' })
+      // At double text size the whole dialog scrolls, so that the question keeps enough room.
+      if (text === '100%') await expect(forward).toBeInViewport({ ratio: 1 })
+      else {
+        await expect(dialog.getByRole('heading', { level: 3 })).toBeInViewport({ ratio: 1 })
+        await forward.scrollIntoViewIfNeeded()
+        await expect(forward).toBeInViewport({ ratio: 1 })
+      }
+      const tooWide = await dialog.evaluate((el) =>
+        Array.from(el.querySelectorAll('button, label, h3'))
+          .filter((item) => {
+            const rect = item.getBoundingClientRect()
+            return (
+              rect.left < -1 || rect.right > innerWidth + 1 || item.scrollWidth > item.clientWidth + 1
+            )
+          })
+          .map((item) => item.textContent),
+      )
+      expect(tooWide, `step ${step} at ${width}px`).toEqual([])
+      const { violations } = await new AxeBuilder({ page }).include('[role=dialog]').analyze()
+      expect(violations).toEqual([])
+      await forward.click()
+    }
+    await expect(dialog).toBeHidden()
   }
 })

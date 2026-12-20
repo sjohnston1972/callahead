@@ -10,6 +10,8 @@ export interface DialogProps {
   dismissible?: boolean
   children: ReactNode
   footer?: ReactNode
+  /** For long content: keeps room for it at very large text sizes, where the whole dialog then scrolls. */
+  tall?: boolean
 }
 
 const FOCUSABLE_SELECTOR =
@@ -26,6 +28,7 @@ export function Dialog({
   dismissible = true,
   children,
   footer,
+  tall = false,
 }: DialogProps) {
   const { t } = useTranslation()
   const titleId = useId()
@@ -108,10 +111,10 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="ca-dialog flex max-h-[90dvh] w-full max-w-lg flex-col rounded-t-2xl bg-canvas text-ink shadow-xl sm:rounded-2xl"
+        className="ca-dialog flex max-h-[90dvh] w-full max-w-lg flex-col overflow-y-auto rounded-t-2xl bg-canvas text-ink shadow-xl sm:rounded-2xl"
       >
-        <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-5 py-3.5">
-          <h2 id={titleId} className="m-0 text-xl font-bold text-ink">
+        <div className="flex shrink-0 flex-wrap-reverse items-center justify-between gap-3 border-b border-border-subtle px-5 py-3.5">
+          <h2 id={titleId} className="m-0 flex-[1_1_min-content] text-xl font-bold text-ink [overflow-wrap:break-word]">
             {title}
           </h2>
           <button
@@ -122,16 +125,16 @@ export function Dialog({
               if (dismissible) onClose()
             }}
             aria-label={t('common.close')}
-            className="inline-flex min-h-12 min-w-12 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border-control bg-surface text-ink hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-50"
+            className="ml-auto inline-flex size-[48px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-border-control bg-surface text-ink hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-50"
           >
             <CloseIcon size={20} />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div className={`flex-1 overflow-y-auto px-5 py-4 ${tall ? 'min-h-[14rem]' : ''}`}>{children}</div>
 
         {footer ? (
-          <div className="border-t border-border-subtle bg-canvas px-5 py-3.5">{footer}</div>
+          <div className="shrink-0 border-t border-border-subtle bg-canvas px-5 py-3.5">{footer}</div>
         ) : null}
       </div>
     </div>

@@ -1,4 +1,5 @@
 import type { Topic } from '@callahead/contract'
+import type { Cuisine } from '../lib/cuisines'
 import {
   createContext,
   useCallback,
@@ -15,7 +16,8 @@ export type LocationSelection =
 
 export interface ExploreState {
   location: LocationSelection
-  query: string
+  /** Chosen in the "Find a restaurant" steps. null means any food. */
+  cuisine: Cuisine | null
   topics: Topic[]
   /** True once the user explicitly changed topics on Explore (changes stay temporary). */
   topicsCustomised: boolean
@@ -24,20 +26,20 @@ export interface ExploreState {
 interface ExploreStateContextValue {
   state: ExploreState
   setLocation: (location: LocationSelection) => void
-  setQuery: (query: string) => void
+  setCuisine: (cuisine: Cuisine | null) => void
   setTopics: (topics: Topic[]) => void
   /** Applies saved preference needs as a starting point without marking them customised. */
   seedTopicsFromPreferences: (topics: readonly Topic[]) => void
   removeTopic: (topic: Topic) => void
   clearFilters: () => void
-  /** Clears private filters (topics and search query) on sign out. */
+  /** Clears private filters (topics and kind of food) on sign out. */
   resetPrivateExploreState: () => void
   scrollYRef: MutableRefObject<number>
 }
 
 const INITIAL_STATE: ExploreState = {
   location: { mode: 'city', city: 'Lisbon' },
-  query: '',
+  cuisine: null,
   topics: [],
   topicsCustomised: false,
 }
@@ -53,8 +55,8 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
     [],
   )
 
-  const setQuery = useCallback(
-    (query: string) => setState((prev) => ({ ...prev, query })),
+  const setCuisine = useCallback(
+    (cuisine: Cuisine | null) => setState((prev) => ({ ...prev, cuisine })),
     [],
   )
 
@@ -86,7 +88,7 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
     () =>
       setState((prev) => ({
         ...prev,
-        query: '',
+        cuisine: null,
         topics: [],
         topicsCustomised: true,
       })),
@@ -103,7 +105,7 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
       value={{
         state,
         setLocation,
-        setQuery,
+        setCuisine,
         setTopics,
         seedTopicsFromPreferences,
         removeTopic,
