@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { testId, testPhone } from '../test-restaurant'
 import type { Env } from '../env'
 import { confirmation, current, demoLogin, idempotencyOwner, logout, magic, session, verify } from './auth'
-import { dailyLimit, Failure, idempotent, input, limit, logUnexpected } from './common'
+import { audience, dailyLimit, Failure, idempotent, input, limit, logUnexpected } from './common'
 import { photo, search } from './places'
 import { branch, check, correct } from './branch'
 import { admit } from './admission'
@@ -30,7 +30,7 @@ async function privateRoute(request: Request, env: Env, path: string, ip: string
   }
   if (path === '/preferences' && (method === 'GET' || method === 'PUT'))
     return preferences(env, user, s.is_demo ? s.id_hash : null, method === 'PUT' ? await readBody(request, path) : undefined)
-  if (method === 'GET' && path === '/calls') return history(env, s, url.searchParams.get('cursor'), ip)
+  if (method === 'GET' && path === '/calls') return history(env, s, url.searchParams.get('cursor'), audience(ip, s))
   if (method === 'POST') {
     if (path === '/calls' || path === '/demo/calls')
       return run(async key => admit(env, s, ip, path === '/demo/calls', key, await readBody(request, path)))
@@ -50,7 +50,7 @@ async function privateRoute(request: Request, env: Env, path: string, ip: string
   if (match) {
     const c = await ownedCall(env, s, input(IdSchema, match[1]))
     if (method === 'GET') {
-      if (!match[2]) return snapshot(env, c, ip)
+      if (!match[2]) return snapshot(env, c, audience(ip, s))
       if (match[2] === 'events') return events(env, c, request)
     }
     if (method === 'POST') {
@@ -127,7 +127,7 @@ export async function handleApi(request: Request, env: Env, ctx: ExecutionContex
     if (request.method === 'GET') {
       if (restaurant && !restaurant[2]) {
         route = '/restaurants/:id'
-        return await branch(env, ctx, input(IdSchema, restaurant[1]), ip)
+        return await branch(env, ctx, input(IdSchema, restaurant[1]), audience(ip, await current(request, env)))
       }
       if (path === '/session') {
         route = '/session'
@@ -136,8 +136,9 @@ export async function handleApi(request: Request, env: Env, ctx: ExecutionContex
       const ref = /^\/photos\/([^/]+)$/.exec(path)?.[1]
       if (ref) {
         route = '/photos/:ref'
-        await limit(env, 'photos', ip, 120, 60)
-        await dailyLimit(env, 'photos', ip)
+        const viewer = audience(ip, await current(request, env))
+        await limit(env, 'photos', viewer, 120, 60)
+        await dailyLimit(env, 'photos', viewer)
         return await photo(env, input(z.string().max(16000), ref))
       }
     }
@@ -145,7 +146,7 @@ export async function handleApi(request: Request, env: Env, ctx: ExecutionContex
       route = '/auth/verify'
       if (request.method === 'POST' && origin !== url.origin) throw new Failure('not_allowed')
       const token = input(z.string().regex(/^[a-f0-9]{64}$/), url.searchParams.get('token'))
-      if (request.method === 'GET') return confirmation()
+      if (request.method === 'GET') return await confirmation(env, request, token)
       await readBody(request, path)
       return await verify(env, await current(request, env), token, url.origin)
     }
@@ -161,15 +162,16 @@ export async function handleApi(request: Request, env: Env, ctx: ExecutionContex
       const id = input(IdSchema, restaurant[1])
       if (restaurant[2] === 'checks') {
         input(z.strictObject({}), body)
-        return await check(env, ctx, id, ip)
+        return await check(env, ctx, id, audience(ip, old))
       }
       return await correct(env, id, ip, old.user_id, input(CorrectionRequestSchema, body))
     }
     switch (path) {
+      // The pool is chosen by the address the link goes to, not by who asks for it.
       case '/auth/magic-link': return await magic(env, ip, input(MagicLinkRequestSchema, body))
       case '/auth/demo-code': return await demoLogin(env, old, ip, input(DemoCodeRequestSchema, body).code)
       case '/auth/logout': return await logout(env, old)
-      default: return await search(env, ip, input(SearchRequestSchema, body), !!testPhone(env, old.user_id))
+      default: return await search(env, audience(ip, old), input(SearchRequestSchema, body), !!testPhone(env, old.user_id))
     }
   } catch (error) {
     if (error instanceof Failure) return error.response()

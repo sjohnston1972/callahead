@@ -97,7 +97,10 @@ export async function magic(env: Env, ip: string, data: MagicLinkRequest) {
   const path = input(LocalPathSchema.refine(s => ! /\p{Cc}/u.test(s)), data.returnTo ?? '/')
   await limit(env, 'magic-ip', ip, 10, 900)
   await limit(env, 'magic-email', email, 3, 900)
-  await dailyLimit(env, 'emails', ip)
+  const account = await env.DB.prepare('SELECT 1 FROM users WHERE email=? AND is_demo=0').bind(email).first()
+  // So that nobody can use up the pool for existing accounts by asking for links to their own.
+  await limit(env, 'daily-emails-to', email, 5, 86400)
+  await dailyLimit(env, 'emails', account ? 'member/' + ip : ip)
   const token = randomToken()
   await env.DB.prepare('INSERT INTO sign_in_tokens(token_hash,email,return_to,expires_at) VALUES(?,?,?,?)')
     .bind(await hash(token), email, path, iso(Date.now() + 900000)).run()
@@ -119,7 +122,10 @@ export async function magic(env: Env, ip: string, data: MagicLinkRequest) {
     logUnexpected('/auth/magic-link', error)
     // Keep the same acknowledgement even on provider failure.
   }
-  return new Response(null, { status: 202 })
+  return new Response(null, { status: 202, headers: {
+    'Cache-Control': 'no-store',
+    'Set-Cookie': `__Host-signin=${await hash(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=900`,
+  } })
 }
 
 export const policies = {
@@ -128,12 +134,43 @@ export const policies = {
   'Cache-Control': 'no-store',
 }
 
-export function confirmation() {
+function signInPage(title: string, content: string, status = 200) {
+  const nonce = randomToken()
   return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Sign in to CallAhead</title><main><h1>Confirm sign-in</h1>
-    <form method="post"><button type="submit">Sign in to CallAhead</button></form></main></html>`,
-    { headers: { ...policies, 'Referrer-Policy': 'same-origin', 'Content-Type': 'text/html; charset=utf-8' } })
+    <title>${title} | CallAhead</title><style nonce="${nonce}">
+    body{background:#fff9f1;color:#102a25;font:1.125rem/1.5 system-ui;margin:20px}
+    main{max-width:28rem;margin:10vh auto;overflow-wrap:anywhere}
+    h1{font-size:1.65rem;line-height:1.2}
+    button,a{display:flex;align-items:center;justify-content:center;box-sizing:border-box;
+      min-height:56px;min-width:56px;width:100%;padding:10px 20px;border:1px solid transparent;
+      border-radius:14px;background:#005e53;color:white;font:inherit;font-weight:bold;
+      cursor:pointer;text-decoration:none;text-align:center}
+    :is(button,a):hover{background:#004940}
+    :focus-visible{outline:3px solid #005e53;outline-offset:4px}
+    aside{padding:16px;background:#ffe6b9;color:#703700;border-radius:16px;margin-bottom:20px}
+    </style><main><strong>CallAhead</strong><h1>${title}</h1>${content}</main></html>`, {
+    status, headers: { ...policies, 'Content-Type': 'text/html; charset=utf-8',
+      'Referrer-Policy': status === 200 ? 'same-origin' : 'no-referrer',
+      'Content-Security-Policy': policies['Content-Security-Policy'] + "; style-src 'nonce-" + nonce + "'" },
+  })
+}
+
+function unavailable() {
+  return signInPage('Sign-in link unavailable', `<p>This link has expired or was already used.</p>
+    <a href="/sign-in">Request a new sign-in link</a>`, 403)
+}
+
+export async function confirmation(env: Env, request: Request, token: string) {
+  const digest = await hash(token)
+  const email = await env.DB.prepare(`SELECT email FROM sign_in_tokens
+    WHERE token_hash=? AND used_at IS NULL AND expires_at>?`).bind(digest, iso()).first<string>('email')
+  if (!email) return unavailable()
+  const requested = request.headers.get('Cookie')?.split(';').some(c => c.trim() === '__Host-signin=' + digest)
+  const account = email.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  return signInPage('Confirm sign-in', `<p>You will sign in as <strong><bdi>${account}</bdi></strong>.</p>
+    ${requested ? '' : '<aside><strong>This browser did not request this link.</strong> Only continue if you requested it on another device and this is your email address. The account owner can see your calls and allergy information.</aside>'}
+    <form method="post"><button type="submit">Sign in to CallAhead</button></form>`)
 }
 
 export async function verify(env: Env, old: Session | null, token: string, origin: string) {
@@ -141,15 +178,7 @@ export async function verify(env: Env, old: Session | null, token: string, origi
   const row = await env.DB.prepare(`UPDATE sign_in_tokens SET used_at=?
     WHERE token_hash=? AND used_at IS NULL AND expires_at>? RETURNING email,return_to`)
     .bind(now, await hash(token), now).first<{ email: string; return_to: string }>()
-  if (!row) {
-    return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>Sign-in link unavailable</title><main><h1>Sign-in link unavailable</h1>
-      <p>This link has expired or was already used.</p>
-      <a href="/sign-in">Request a new sign-in link</a></main></html>`, {
-      status: 403, headers: { ...policies, 'Content-Type': 'text/html; charset=utf-8' },
-    })
-  }
+  if (!row) return unavailable()
   const user = await env.DB.prepare(`INSERT INTO users(id,email,created_at) VALUES(?,?,?)
     ON CONFLICT(email) DO UPDATE SET email=excluded.email RETURNING id`)
     .bind(crypto.randomUUID(), row.email, now).first<string>('id')

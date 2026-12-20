@@ -157,12 +157,12 @@ Triggered by `POST /api/v1/restaurants/:id/checks` and automatically when a bran
 2. Fetch the home page; find candidate links whose text or URL matches allergy terms in English and the local language (allergen, allergy, alérgenos, alergénios, allergènes, Allergene, allergeni, gluten, menu, carta, ementa). Include PDFs.
 3. Fetch up to 5 candidates. Retry JavaScript-heavy pages with Browser Rendering.
 4. Extract text, keeping PDF page numbers. Send to Claude Sonnet with a strict JSON schema returning one claim per fact, each with `topic`, `claim_text`, `source_url`, `pdf_page` and a verbatim snippet.
-5. Server-side check: discard any claim whose snippet is not found in the fetched text.
+5. Quote complete sentences, lines or cells from the cited page, keeping the opening words. Discard unsupported warnings individually. Keep disclaimers and reject unqualified assurances.
 6. Status: `guide_found`, `no_guide_found`, `partly_checked`, `could_not_check` or `no_website`, matching the states in `Frontend.md`. `partly_checked` means that some of the website was read and gave evidence or a PDF text, no guide was found, and a part could not be read (for example a menu that is a picture).
 7. For PDFs, store the extracted text so the frontend can offer a text alternative.
 8. Never record absence: a missing mention is not a "no".
 
-Time limit 20 s; on timeout status is `could_not_check`.
+Time limit 20 s; on timeout status is `could_not_check`. Limit downloads to 2 MB per document, parsed HTML tags to 8,192 characters and compressed PDF stream output to 4 MB per document. Skip unsupported PDF encodings.
 
 ## 9. Data model (D1)
 
@@ -502,10 +502,20 @@ Before each outgoing call, including a demo or a retry, CallAhead checks whether
 - A request for no more calls applies to the number wherever it appears, including in demos. The permanent list stores keyed hashes. Each call except our test restaurant keeps its hash until 30 days after the call ends, even though demo numbers are cleared after 24 hours.
 - Changing `SESSION_SECRET` effectively empties the list of refused numbers, so never change it without a plan to preserve the list.
 - Validate `X-Twilio-Signature` on every Twilio webhook and on the ConversationRelay WebSocket upgrade where Twilio supplies it.
-- Searches per UTC day: 80 for each visitor (one internet address) and 150 for the whole site, which stays below Google's 5,000 free searches a month. Explore keeps its results for 15 minutes.
-- Restaurant name and address lookups per UTC day across Calls, Saved, restaurant pages and booking confirmations: 60 per visitor and 150 for the whole site. These are separate from restaurant page details.
-- Each UTC day, restaurant pages can look up full details 60 times per visitor and 160 times across the site. Calls and bookings share a separate allowance of 8 per account and 40 across the site. Browser requests for calls and bookings also have a limit of 8 per internet address. Confirmation emails request full details only if the name or stored phone number is missing.
-- Each UTC day, sign-in emails have a limit of 10 per visitor and 60 across the site. Booking confirmations have a separate limit of 10 per account and 30 across the site.
+- Explore keeps results for 15 minutes. Restaurant pages retain saved findings when lookups run out. Booking confirmations request full details only if the name or stored phone number is missing.
+- Browser limits reset at midnight UTC. Guests together can use up to half the browser total. Signed-in visitors and demo browsers share the remaining capacity, with a minimum reserved for demo use. Each address has a limit within each audience. Booking name lookups are separate (10 per account, 20 total).
+
+| Request | Per address | Browser total | Reserved within total for demo |
+|---|---:|---:|---:|
+| Search | 60 (20 for demo) | 150 | 40 |
+| Name and address | 60 | 130 | 35 |
+| Restaurant page details | 60 | 160 | 40 |
+| Photos | 400 | 800 | 200 |
+| Website checks | 20 | 50 | 15 |
+
+- Sign-in emails have separate daily pools of 30 for existing accounts and 30 for new email addresses (60 total). Each IP can request 10 per UTC day across both pools, and each address can receive 5. The pool depends only on whether the address already has an account, not on who asks.
+- Call and booking details have 30 browser lookups per UTC day (8 per account and per address) and 10 reserved for confirmation emails (8 per account). Booking emails have a separate limit of 10 per account and 30 across the site.
+- Sign-in links show the account address and warn when the browser lacks the matching request cookie. GET displays the page and POST consumes the link.
 - Rate limits on search, checks, corrections and sign-in emails; 429 responses include `Retry-After`.
 - Idempotency keys stored for 24 hours.
 

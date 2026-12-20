@@ -17,8 +17,8 @@ export function address(raw: string, base?: URL, appHost?: string) {
   } catch { return }
 }
 
-async function download(response: Response) {
-  const oversized = Number(response.headers.get('content-length')) > 5_000_000
+async function download(response: Response, maximum = 2_000_000) {
+  const oversized = Number(response.headers.get('content-length')) > maximum
   if (oversized || /^(?:image|video|audio|font)\//i.test(response.headers.get('content-type') ?? '')) {
     await response.body?.cancel()
     throw new CheckError(oversized ? 'too_large' : 'not_text')
@@ -31,7 +31,7 @@ async function download(response: Response) {
     const { done, value } = await reader.read()
     if (done) break
     size += value.length
-    if (size > 5_000_000) {
+    if (size > maximum) {
       await reader.cancel()
       throw new CheckError('too_large')
     }
@@ -130,7 +130,10 @@ function entities(text: string) {
 
 function attributes(token: string) {
   const attrs = new Map<string,string>()
-  for (const m of token.matchAll(/\s+([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+  const attribute = /\s+([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?/y
+  attribute.lastIndex = /^<[\w:-]+/.exec(token)?.[0].length ?? 0
+  let m
+  while ((m = attribute.exec(token))) {
     const key = (m[1] ?? '').toLowerCase()
     if (!attrs.has(key)) attrs.set(key, entities(m[2] ?? m[3] ?? m[4] ?? ''))
   }
@@ -138,7 +141,7 @@ function attributes(token: string) {
 }
 
 function invisible(attrs: Map<string,string>) {
-  const style = (attrs.get('style') ?? '').replace(/\/\*[\s\S]*?\*\/|\s+/g,'').toLowerCase()
+  const style = (attrs.get('style') ?? '').replace(/\/\*[\s\S]*?(?:\*\/|$)|\s+/g,'').toLowerCase()
   return attrs.has('hidden') || attrs.get('aria-hidden')?.trim().toLowerCase() === 'true' ||
     /(?:^|;)(?:display:none|visibility:hidden|(?:opacity|font-size):0(?:\.0+)?(?:px|em|rem|%)?(?:!|;|$)|clip:rect\(0|clip-path:inset\(50%|color:transparent|(?:left|top|text-indent):-\d{3,}px)/.test(style)
 }
@@ -151,10 +154,35 @@ function html(source: string) {
   let hidden = ''
   let depth = 0
   let truncated = false
-  const tokens = /<!--[\s\S]*?(?:-->|$)|<\/?[\w!:-]+(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?\/?>|[^<]+|</g
-  let match
-  while ((match = tokens.exec(source))) {
-    const token = match[0]
+  let offset = 0
+  let emptyRoot = false
+  let externalScript = false
+  while (offset < source.length) {
+    const start = offset
+    if (source.startsWith('<!--', start)) {
+      const end = source.indexOf('-->', start + 4)
+      if (end < 0) { truncated = true; break }
+      offset = end + 3
+      continue
+    }
+    if (source[start] !== '<') {
+      const next = source.indexOf('<', start)
+      offset = next < 0 ? source.length : next
+    } else if (/[a-z!/?]/i.test(source[start + 1] ?? '')) {
+      let quote = ''
+      while (++offset < source.length) {
+        const char = source[offset]
+        if (char === '<') break
+        if (quote) {
+          if (char === quote) quote = ''
+        } else if (char === '"' || char === "'") quote = char
+        else if (char === '>') break
+      }
+      if (source[offset] !== '>') continue
+      offset++
+      if (offset - start > 8192) continue
+    } else { offset++; continue }
+    const token = source.slice(start, offset)
     if (token.startsWith('<!--') || token.startsWith('<!')) continue
     const tag = /^<(\/?)([\w:-]+)/.exec(token)
     if (!tag) {
@@ -166,6 +194,7 @@ function html(source: string) {
       continue
     }
     const name = (tag[2] ?? '').toLowerCase()
+    if (!depth && /^(?:h[1-6]|li|ul|ol|p|div|section|article|main|header|footer|br|hr|tr|td|th|dt|dd|pre|table)$/.test(name)) parts.push('\n')
     if (tag[1]) {
       if (name === hidden && depth) depth--
       if (name === 'a') anchor = undefined
@@ -173,14 +202,15 @@ function html(source: string) {
     }
     if (token.endsWith('/>') && name !== 'img') continue
     if (name === 'script' || name === 'style') {
+      if (name === 'script' && attributes(token).has('src')) externalScript = true
       const close = name === 'script' ? /<\/script\s*>/ig : /<\/style\s*>/ig
-      close.lastIndex = tokens.lastIndex
+      close.lastIndex = offset
       // Some templates embed an unescaped closing tag as a quoted literal.
       let end = close.exec(source)
       while (end && /["'\x60]/.test(source[end.index-1] ?? '') &&
         source[end.index-1] === source[close.lastIndex]) end = close.exec(source)
       if (!end) { truncated = true; break }
-      tokens.lastIndex = close.lastIndex
+      offset = close.lastIndex
       continue
     }
     if (name === 'body' && hidden === 'head') depth = 0
@@ -189,6 +219,11 @@ function html(source: string) {
       continue
     }
     const attrs = attributes(token)
+    if (/^(?:div|main|app-root)$/.test(name) && /^(?:root|app|__next|__nuxt)$/i.test(attrs.get('id') ?? '')) {
+      const closing = /\s*<\//y
+      closing.lastIndex = offset
+      if (closing.test(source)) emptyRoot = true
+    }
     if (name === 'img' && anchor && !invisible(attrs)) anchor.label += ' ' + (attrs.get('alt') ?? '')
     if (/^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(name)) continue
     if (/^(template|noscript|head|iframe|svg)$/.test(name) || invisible(attrs)) {
@@ -199,7 +234,7 @@ function html(source: string) {
       links.push(anchor)
     }
   }
-  return { text: parts.join(' ').replace(/\s+/g, ' ').trim(), links, truncated: truncated || depth > 0 || links.length >= 2000 }
+  return { text: parts.join(' ').replace(/\s+/g, gap => /[\r\n]/.test(gap) ? '\n' : ' ').trim(), links, emptyRoot, externalScript, truncated: truncated || depth > 0 || links.length >= 2000 }
 }
 
 function rank(value: string) {
@@ -208,6 +243,56 @@ function rank(value: string) {
   if (/privacy|privacidade|privacidad|confidentialite|terms|termos|terminos|conditions|cookies?|careers?|carreiras|emplois|recrutement/.test(words)) return
   if (/menu|cart[ae]|ementa/.test(words)) return 1
   if (/\.pdf\b/.test(words)) return 2
+}
+
+// Measure decoded stream bytes before extracting text.
+async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
+  const source = new TextDecoder('windows-1252').decode(bytes)
+  let remaining = 4_000_000
+  let offset = 0
+  let streams = 0
+  const marker = /stream\b/g
+  while (true) {
+    const match = marker.exec(source)
+    if (!match) break
+    if (++streams > 256 || signal.aborted) throw new CheckError('budget')
+    const metadata = source.slice(offset, match.index).replace(/#([\da-f]{2})/gi,
+      (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    const eol = /^[ \t\f]*(?:\r\n?|\n)/.exec(source.slice(marker.lastIndex))
+    if (!eol) throw new CheckError('not_text')
+    const start = marker.lastIndex + eol[0].length
+    const length = /\/Length\s+(\d+)\b(?!\s+\d+\s+R\b)/.exec(metadata)
+    let end = start + Number(length?.[1])
+    if (!length || !/^\s*endstream\b/.test(source.slice(end, end + 24))) {
+      end = source.indexOf('endstream', start)
+      if (end < 0) throw new CheckError('not_text')
+      if (source[end - 1] === '\n') end--
+      if (source[end - 1] === '\r') end--
+    }
+    if (/stream\b/.test(source.slice(start, end))) throw new CheckError('not_text')
+    offset = source.indexOf('endstream', end) + 9
+    marker.lastIndex = offset
+    const filters = metadata.match(/\/Filter\b/g) ?? []
+    if (filters.length > 1) throw new CheckError('not_text')
+    if (!filters.length || (/\/Subtype\s*\/Image\b/.test(metadata) && /\/Filter\s*(?:\/DCT(?:Decode)?\b|\[\s*\/DCT(?:Decode)?\s*\])/.test(metadata))) {
+      remaining -= end - start
+      if (remaining < 0) throw new CheckError('too_large')
+      continue
+    }
+    if (!/\/Filter\s*(?:\/Fl(?:ateDecode)?\b|\[\s*\/Fl(?:ateDecode)?\s*\])/.test(metadata)) throw new CheckError('not_text')
+    const input = new Response(bytes.slice(start, end)).body
+    if (!input) throw new CheckError('not_text')
+    const reader = input.pipeThrough(new DecompressionStream('deflate')).getReader()
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      remaining -= chunk.value.byteLength
+      if (remaining < 0 || signal.aborted) {
+        await reader.cancel()
+        throw new CheckError('too_large')
+      }
+    }
+  }
 }
 
 export type Document = { sourceUrl: string; pdf: boolean; pages: { page: number; text: string }[] }
@@ -231,7 +316,7 @@ export async function crawl(site: string, signal: AbortSignal, appHost: string) 
     let url: URL | undefined = new URL('/robots.txt', origin)
     for (let hop = 0; url && hop <= 5; hop++) {
       const r = await request(url)
-      if (r.ok) return decode(await download(r), '')
+      if (r.ok) return decode(await download(r, 128_000), '')
       await r.body?.cancel()
       if ([404,410].includes(r.status)) return ''
       if (![301,302,303,307,308].includes(r.status)) break
@@ -273,15 +358,17 @@ export async function crawl(site: string, signal: AbortSignal, appHost: string) 
     const { url, bytes, type } = file
     const sourceUrl = url.href
     if (file.pdf) {
+      await checkStreams(bytes, signal)
       const pdf = await getDocumentProxy(bytes, { verbosity: 0 })
       const pages = []
       try {
         for (let page = 1; page <= pdf.numPages; page++) {
+          if (page > 100) { incomplete ??= 'budget'; break }
           if (signal.aborted) throw new Error()
           const content = await (await pdf.getPage(page)).getTextContent()
-          const text = content.items.map(item => 'str' in item ? item.str : '').join(' ').trim()
+          const text = content.items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : '') : '').join(' ').trim()
           const cost = encoder.encode(text).length + 32
-          if (cost > remaining || page > 100) { incomplete ??= 'budget'; break }
+          if (cost > remaining) { incomplete ??= 'budget'; break }
           remaining -= cost
           pages.push({ page, text })
         }
@@ -292,12 +379,13 @@ export async function crawl(site: string, signal: AbortSignal, appHost: string) 
     } else {
       const source = decode(bytes, type)
       if (!/<(?:html|body|div|p|main|a|section|article|h\d)\b/i.test(source) || source.includes('\0')) throw new CheckError('not_text')
-      const { text, links, truncated } = html(source)
+      const { text, links, truncated, emptyRoot, externalScript } = html(source)
       if (truncated) incomplete ??= 'budget'
       if (text.length < 40 || (text.match(/\p{L}/gu)?.length ?? 0) < 20 ||
         (text.length < 1000 && text.length * 100 < source.length) ||
-        (text.length < 500 && /<script\b[^>]*\bsrc\s*=/i.test(source)) ||
-        (/<script\b/i.test(source) && (/<(?:div|main|app-root)\b[^>]*\bid=["']?(?:root|app|__next|__nuxt)\b[^>]*>\s*<\//i.test(source) ||
+        (text.length < 500 && externalScript) ||
+        (/<script\b/i.test(source) && (emptyRoot ||
+
           /(?:enable|requires?) javascript|javascript (?:is )?(?:required|disabled)/i.test(source)))) incomplete ??= 'sparse'
       const encoded = encoder.encode(text.slice(0, 30000))
       const limit = Math.max(0, remaining - 32)
