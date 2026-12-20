@@ -743,10 +743,10 @@ describe('ringing back', () => {
     expect(calls).toBe(1)
   })
 
-  it('does not ring a branch that has opted out since, or when we cannot check that', async () => {
+  it.each(['real', 'demo'])('does not ring a number that has opted out since, or when we cannot check that (%s call)', async (kind) => {
     for (const change of [{ optedOut: true }, { works: false }]) {
-      const call = fakeCall()
-      await call.start({ scheduledFor: new Date(Date.now() + 60_000).toISOString() })
+      const call = fakeCall({ REAL_CALLS_ENABLED: 'true' })
+      await call.start({ kind, scheduledFor: new Date(Date.now() + 60_000).toISOString() })
       Object.assign(call.database, change)
       await nextAlarm(call)
       expect((await call.state()).state).toBe('failed')
