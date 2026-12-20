@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { LocationSelection } from '../../app/ExploreStateContext'
 import { Button, Dialog, PinIcon } from '../../ui'
@@ -31,13 +31,19 @@ export function LocationDialog({
     onClose()
   })
 
+  // Fill in the city only on opening: a late answer from the device must not wipe what is typed.
+  const currentLocationRef = useRef(currentLocation)
+  useEffect(() => {
+    currentLocationRef.current = currentLocation
+  }, [currentLocation])
   useEffect(() => {
     if (open) {
-      setCityInput(currentLocation.mode === 'city' ? currentLocation.city : '')
+      const current = currentLocationRef.current
+      setCityInput(current.mode === 'city' ? current.city : '')
       setCityError(null)
     }
     cancel()
-  }, [open, currentLocation, cancel])
+  }, [open, cancel])
 
   function handleClose() {
     cancel()

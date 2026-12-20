@@ -27,7 +27,7 @@ Start with deterministic fixtures and the six routes below. Use the PNGs as layo
 
 ## 02 Website check · `/restaurants/:id`
 
-Show branch address, official website and latest check time. Display a source link for each supported claim, including PDF page where available. Distinguish “Guide found”, “No guide found”, “Couldn’t check” and “No website listed”. Offer a text alternative to inaccessible PDFs. Keep “Choose questions” available in all states.
+Show branch address, official website and latest check time. Display a source link for each supported claim, including PDF page where available. Distinguish “Guide found”, “No guide found”, “Partly checked”, “Couldn’t check” and “No website listed”. Offer a text alternative to inaccessible PDFs. Keep “Call Ahead” available in all states.
 
 Group facts by website, dated staff report and community correction. Show conflicting answers side by side with “Reports differ”. Never infer absence from a missing mention. Show published reports for this branch only. Allow reporting an error. Preselect unanswered topics from preferences and let users recheck any answer.
 

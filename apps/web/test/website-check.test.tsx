@@ -84,8 +84,8 @@ describe('Website check screen and app routes', () => {
     await user.click(screen.getByRole('button', { name: 'Report an error' }))
     expect(screen.getByText(/Reporting an error is coming soon/i)).toBeInTheDocument()
 
-    // Choose questions link points to ask route.
-    expect(screen.getByRole('link', { name: /Choose questions/i })).toHaveAttribute(
+    // Call Ahead link points to ask route.
+    expect(screen.getByRole('link', { name: /Call Ahead/ })).toHaveAttribute(
       'href',
       '/restaurants/branch-casa-lima/ask',
     )
@@ -95,7 +95,7 @@ describe('Website check screen and app routes', () => {
     renderAt('/restaurants/branch-oliveira')
 
     expect(await screen.findByText('Taberna Oliveira')).toBeInTheDocument()
-    expect(screen.getByText('No guide found')).toBeInTheDocument()
+    expect(screen.getByText('Partly checked')).toBeInTheDocument()
 
     // Scope assertions strictly inside the conflict group and each dated finding (Weak test #5).
     const conflictRegion = screen.getByRole('region', {
@@ -129,7 +129,7 @@ describe('Website check screen and app routes', () => {
     const branch = casaLima.detail
     server.use(
       http.get(`${API_BASE}/restaurants/branch-casa-lima`, () =>
-        HttpResponse.json({ ...branch, website: { ...branch.website, status: 'could_not_check' } }),
+        HttpResponse.json({ ...branch, website: { ...branch.website, status: 'partly_checked' } }),
       ),
     )
     renderAt('/restaurants/branch-casa-lima')
@@ -156,7 +156,7 @@ describe('Website check screen and app routes', () => {
     expect(within(unansweredSection).getByText('Accessible toilet')).toBeInTheDocument()
   })
 
-  it('keeps Choose questions available when no website is listed, shows Staff unsure, and never auto-checks no_website', async () => {
+  it('keeps Call Ahead available when no website is listed, shows Staff unsure, and never auto-checks no_website', async () => {
     let checkCalls = 0
     server.use(
       http.post(`${API_BASE}/restaurants/branch-chiado/checks`, () => {
@@ -170,7 +170,7 @@ describe('Website check screen and app routes', () => {
     expect(await screen.findByText('Bistro Chiado')).toBeInTheDocument()
     expect(screen.getAllByText('No website listed').length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByText('Staff unsure').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByRole('link', { name: /Choose questions/i })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Call Ahead/ })).toBeInTheDocument()
 
     await new Promise((resolve) => setTimeout(resolve, 60))
     expect(checkCalls).toBe(0)
@@ -350,13 +350,13 @@ describe('Website check screen and app routes', () => {
     })
     expect(screen.getByText('Rua da Mouraria 29, 1100-363 Lisboa')).toBeInTheDocument()
 
-    // First poll at 1000ms fails with 500 -> branch details, warning, and Choose questions stay visible!
+    // First poll at 1000ms fails with 500 -> branch details, warning, and Call Ahead stay visible!
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1100)
     })
     expect(screen.getByText('Rua da Mouraria 29, 1100-363 Lisboa')).toBeInTheDocument()
     expect(screen.getByText('Previously retrieved')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Choose questions/i })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Call Ahead/ })).toBeInTheDocument()
     const alert = screen.getByRole('alert')
     expect(alert).toHaveTextContent('Could not refresh the latest check')
 
@@ -528,12 +528,12 @@ describe('Website check screen and app routes', () => {
     expect(within(unanswered).getByText('Sesame')).toBeInTheDocument()
   })
 
-  it('navigates from Choose questions to Ask the restaurant and opens Saved restaurants', async () => {
+  it('navigates from Call Ahead to Ask the restaurant and opens Saved restaurants', async () => {
     const user = userEvent.setup()
     renderAt('/restaurants/branch-casa-lima')
     await screen.findByText('Casa Lima')
 
-    await user.click(screen.getByRole('link', { name: /Choose questions/i }))
+    await user.click(screen.getByRole('link', { name: /Call Ahead/ }))
     expect(
       await screen.findByRole('heading', { level: 1, name: /Ask the restaurant/i }),
     ).toBeInTheDocument()
@@ -553,7 +553,7 @@ describe('Website check screen and app routes', () => {
     const section = await screen.findByRole('region',{name:'Still unanswered'})
     await user.click(within(section).getByLabelText(/^Peanuts/))
     await user.click(within(section).getByLabelText('Accessible toilet'))
-    await user.click(screen.getByRole('link',{name:'Choose questions'}))
+    await user.click(screen.getByRole('link',{name:'Call Ahead'}))
     await screen.findByRole('button',{name:'Review and call'})
     expect(screen.getByLabelText('Peanuts')).toBeChecked()
     expect(screen.getByLabelText('Accessible toilet')).toBeChecked()

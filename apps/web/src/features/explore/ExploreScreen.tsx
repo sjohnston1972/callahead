@@ -31,6 +31,7 @@ import {
 import { FindWizard, type FindResult } from './FindWizard'
 import { LocationDialog } from './LocationDialog'
 import { RestaurantCard } from './RestaurantCard'
+import { IntroDialog, isIntroSeen } from '../intro/IntroDialog'
 import { TopicFilterDialog } from './TopicFilterDialog'
 
 const MAX_AUTO_EMPTY_PAGES = 3
@@ -44,6 +45,7 @@ export function ExploreScreen() {
     state,
     setLocation,
     findStartLocation,
+    resetLocation,
     setCuisine,
     setName,
     setTopics,
@@ -54,7 +56,11 @@ export function ExploreScreen() {
     resetCount,
   } = useExploreState()
   const { savedNeeds } = usePreferences()
-  useEffect(() => findStartLocation(), [findStartLocation, resetCount])
+  const [introOpen, setIntroOpen] = useState(() => !isIntroSeen())
+  // First explain the app, then let the browser ask for the location.
+  useEffect(() => {
+    if (!introOpen) findStartLocation()
+  }, [findStartLocation, introOpen, resetCount])
   const [locationDialogOpen, setLocationDialogOpen] = useState(false)
   const [topicsDialogOpen, setTopicsDialogOpen] = useState(false)
   // Open only for the account it was opened for: a sign-out closes it with everything in it.
@@ -88,6 +94,8 @@ export function ExploreScreen() {
             },
           }),
       ...(query ? { query } : {}),
+      // A name can belong to a café or a bar just as well.
+      ...(state.name || state.cuisine === 'informal' ? { places: 'all' as const } : {}),
       topics: state.topics,
     }
   }, [state.cuisine, state.location, state.name, state.topics])
@@ -209,7 +217,8 @@ export function ExploreScreen() {
     }
     // City results have no distance. With a name, the best match matters more than the nearest place.
     if (!nearestFirst) return merged
-    return merged.sort((a, b) => (a.distanceMetres ?? 0) - (b.distanceMetres ?? 0))
+    const metres = (card: BranchCard) => card.distanceMetres ?? Number.MAX_SAFE_INTEGER
+    return merged.sort((a, b) => metres(a) - metres(b))
   }, [nearestFirst, pages])
 
   const isFilteredByTopics = state.topics.length > 0
@@ -320,9 +329,14 @@ export function ExploreScreen() {
     clearFilters()
   }
 
-  const countLabel = t(nearestFirst ? 'explore.nearestCount' : 'explore.resultsCount', {
-    count: results.length,
-  })
+  const countLabel = t(
+    !nearestFirst
+      ? 'explore.resultsCount'
+      : state.cuisine
+        ? 'explore.nearestMatches'
+        : 'explore.nearestCount',
+    { count: results.length },
+  )
   // Persistent polite announcement for loading, counts, empty and pagination outcomes.
   let liveAnnouncement: string
   if (isInitialLoading) {
@@ -393,6 +407,10 @@ export function ExploreScreen() {
           >
             <SlidersIcon size={18} />
             <span>{t('layout.topics')}</span>
+          </Button>
+          <Button variant="ghost" aria-haspopup="dialog" onClick={() => setIntroOpen(true)}>
+            <InfoIcon size={18} />
+            <span>{t('intro.open')}</span>
           </Button>
 
           {foodLabel ? (
@@ -547,7 +565,7 @@ export function ExploreScreen() {
                   onClick={() => {
                     findButtonRef.current?.focus()
                     clearFilters()
-                    setLocation(state.defaultLocation)
+                    resetLocation()
                   }}
                 >
                   {t('explore.clearFilters')}
@@ -704,10 +722,13 @@ export function ExploreScreen() {
       {findOpen ? (
         <FindWizard
           initial={{ location: state.location, cuisine: state.cuisine, name: state.name, topics: state.topics }}
+          locating={!state.locationSettled}
           onFinish={handleFindFinished}
           onClose={() => setFindOpenFor(null)}
         />
       ) : null}
+
+      <IntroDialog open={introOpen} onClose={() => setIntroOpen(false)} />
 
       <LocationDialog
         open={locationDialogOpen}

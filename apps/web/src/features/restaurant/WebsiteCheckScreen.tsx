@@ -44,6 +44,7 @@ import {
   EvidenceRow,
   InfoIcon,
   LinkButton,
+  PhoneIcon,
   RestaurantPhoto,
   SourceLink,
   StatusBadge,
@@ -82,14 +83,6 @@ function syncSearchCacheWebsiteStatus(
       })
       return changed ? { ...existing, pages } : existing
     },
-  )
-}
-
-/** "Couldn't check" would be wrong when a part of the website was read and is shown below it. */
-function isPartlyChecked(website: BranchDetail['website']): boolean {
-  return (
-    website.status === 'could_not_check' &&
-    (website.claims.length > 0 || website.pdfTexts.length > 0)
   )
 }
 
@@ -208,9 +201,7 @@ export function WebsiteCheckScreen() {
     ) {
       setCompletedAnnouncement(
         t('restaurant.checkCompletedAnnouncement', {
-          status: isPartlyChecked(branch.website)
-            ? t('guide.partly')
-            : t(`websiteStatus.${branch.website.status}`),
+          status: t(`websiteStatus.${branch.website.status}`),
         }),
       )
     } else if (branch.website.status === 'checking') {
@@ -423,7 +414,6 @@ export function WebsiteCheckScreen() {
     selection?.id === id && selection.scope === sessionScope
       ? selection.topics
       : needs.filter((topic) => unansweredTopics.some((item) => item.topic === topic))
-  const hasPdfText = branch.website.pdfTexts.length > 0
   const hasBackgroundRefreshError = branchQuery.isError
   const backgroundErrorDetails = hasBackgroundRefreshError
     ? getBranchErrorDetails(branchQuery.error)
@@ -446,6 +436,8 @@ export function WebsiteCheckScreen() {
           : t('restaurant.evidenceWebsiteChecking')
       case 'no_website':
         return t('restaurant.evidenceWebsiteNoSite')
+      case 'partly_checked':
+        return t('restaurant.evidenceWebsitePartly')
       case 'could_not_check':
         return t('restaurant.evidenceWebsiteCouldNotCheck')
       case 'no_guide_found':
@@ -503,7 +495,7 @@ export function WebsiteCheckScreen() {
       {/* Branch address, official website, and check status */}
       <section
         aria-label={branch.name}
-        className="guide-panel mt-4 rounded-2xl bg-section-band px-3 pt-2"
+        className="guide-panel mt-4 rounded-2xl bg-section-band px-3 pt-2 pb-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -515,9 +507,7 @@ export function WebsiteCheckScreen() {
             <strong>
               {branch.website.status === 'guide_found'
                 ? t('guide.title')
-                : isPartlyChecked(branch.website)
-                  ? t('guide.partly')
-                  : t(`websiteStatus.${branch.website.status}`)}
+                : t(`websiteStatus.${branch.website.status}`)}
             </strong>
             {hasBackgroundRefreshError ? (
               <StatusBadge
@@ -538,7 +528,7 @@ export function WebsiteCheckScreen() {
             </span>
           ) : null}
         </div>
-        {isPartlyChecked(branch.website) ? (
+        {branch.website.status === 'partly_checked' ? (
           <p className="m-0 mt-1 text-sm text-ink">{t('guide.partlyHint')}</p>
         ) : null}
         {branch.website.status === 'checking' && !pollTimedOut && !hasBackgroundRefreshError ? (
@@ -590,17 +580,15 @@ export function WebsiteCheckScreen() {
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-3 pt-1">
-          {branch.website.pdfTexts[0] && (
+        {branch.website.pdfTexts[0] ? (
+          <div className="flex flex-wrap items-center gap-3 pt-1">
             <SourceLink href={branch.website.pdfTexts[0].sourceUrl} label={t('guide.pdf')} />
-          )}
-          {hasPdfText ? (
             <Button variant="secondary" onClick={() => setPdfDialogOpen(true)}>
               <DocumentIcon size={18} />
               <span>{t('restaurant.readPdfAsText')}</span>
             </Button>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
       </section>
       {/* Evidence group 1: Website */}
       <section aria-labelledby="evidence-website-heading" className="mt-6">
@@ -960,8 +948,8 @@ export function WebsiteCheckScreen() {
             variant="primary"
             fullWidth
           >
-            <DocumentIcon size={20} />
-            <span>{t('restaurant.chooseQuestions')}</span>
+            <PhoneIcon size={20} />
+            <span>{t('restaurant.callAhead')}</span>
           </LinkButton>
         </div>
       </StickyActions>

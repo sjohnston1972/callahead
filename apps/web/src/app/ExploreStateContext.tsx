@@ -36,6 +36,8 @@ interface ExploreStateContextValue {
   setLocation: (location: LocationSelection) => void
   /** Asks the device where it is, once per visit (and again after a sign-out). */
   findStartLocation: () => void
+  /** Back to where Explore started. */
+  resetLocation: () => void
   setCuisine: (cuisine: Cuisine | null) => void
   setName: (name: string) => void
   setTopics: (topics: Topic[]) => void
@@ -78,34 +80,49 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  const resetLocation = useCallback(
+    () => setState((prev) => ({ ...prev, location: prev.defaultLocation, locationChosen: false })),
+    [],
+  )
+
   // The number of the visit for which the device was asked, so that late answers for an earlier
   // account are ignored.
   const visitRef = useRef(0)
   const askedForRef = useRef<number | null>(null)
+  const waitRef = useRef<number | undefined>(undefined)
   const findStartLocation = useCallback(() => {
     const visit = visitRef.current
     if (askedForRef.current === visit) return
     askedForRef.current = visit
     const settle = (found?: LocationSelection) => {
       if (visitRef.current !== visit) return
-      setState((prev) => ({
-        ...prev,
-        locationSettled: true,
-        defaultLocation: found ?? prev.defaultLocation,
-        location: found && !prev.locationChosen ? found : prev.location,
-      }))
+      window.clearTimeout(waitRef.current)
+      setState((prev) =>
+        prev.locationSettled && !found
+          ? prev
+          : {
+              ...prev,
+              locationSettled: true,
+              defaultLocation: found ?? prev.defaultLocation,
+              location: found && !prev.locationChosen ? found : prev.location,
+            },
+      )
     }
     if (!('geolocation' in navigator) || !navigator.geolocation) {
       settle()
       return
     }
-    window.setTimeout(() => settle(), START_LOCATION_WAIT_MS)
-    navigator.geolocation.getCurrentPosition(
-      ({ coords }) =>
-        settle({ mode: 'coordinates', latitude: coords.latitude, longitude: coords.longitude }),
-      () => settle(),
-      { enableHighAccuracy: false, timeout: 10_000, maximumAge: 300_000 },
-    )
+    waitRef.current = window.setTimeout(() => settle(), START_LOCATION_WAIT_MS)
+    try {
+      navigator.geolocation.getCurrentPosition(
+        ({ coords }) =>
+          settle({ mode: 'coordinates', latitude: coords.latitude, longitude: coords.longitude }),
+        () => settle(),
+        { enableHighAccuracy: false, timeout: 10_000, maximumAge: 300_000 },
+      )
+    } catch {
+      settle()
+    }
   }, [])
 
   const setCuisine = useCallback(
@@ -154,6 +171,7 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
   const resetPrivateExploreState = useCallback(() => {
     scrollYRef.current = 0
     visitRef.current += 1
+    window.clearTimeout(waitRef.current)
     setState(INITIAL_STATE)
     setResetCount((count) => count + 1)
   }, [])
@@ -164,6 +182,7 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
         state,
         setLocation,
         findStartLocation,
+        resetLocation,
         setCuisine,
         setName,
         setTopics,

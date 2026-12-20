@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, configure } from '@testing-library/react'
-import { afterAll, afterEach, beforeAll, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest'
 import { setCsrfToken } from '../src/api'
 import { resetMockState } from '../src/mocks/handlers'
 import { server } from '../src/mocks/server'
@@ -166,6 +166,9 @@ beforeAll(() => {
   })
   server.listen({ onUnhandledFrame: 'error' })
 })
+
+// Visitors who have been here before. test/intro.test.tsx covers the first visit.
+beforeEach(() => window.localStorage.setItem('callahead.introSeen.v1', '1'))
 
 afterEach(() => {
   for (const source of [...openEventSources]) {

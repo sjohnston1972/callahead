@@ -2,7 +2,23 @@ export const enGB = {
   layout: {back:'Back',account:'Account',topics:'Topics'},
   compact: {suggested:'Suggested questions',moreEmpty:'More questions',more:'More questions ({{count}} chosen)', custom:'Add your own question',introduce:'How we introduce you',change:'Change',call:'Call in {{lang}}',read:'Read replies in {{lang}}'},
   result: {question:'Question and source',conversation:'Read the conversation ({{count}} messages)', yes:'Yes',no:'No',step:'Step-free',steps:'Not step-free',separate:'Kept separate',shared:'Shared',available:'Available',unavailable:'Not available',avoid:'Some dishes without',cannot:'No dishes without',details:'See details',clear:'None',obstruction:'Present'},
-  guide: {partly:'Partly checked',partlyHint:'We could not read all of this website. For example, a menu saved as a picture cannot be read. Ask staff about anything that is missing here.',title:'Allergen guide found',pdf:'View PDF',today:'Checked today',heading:'What the guide says'},
+  intro: {
+    title: 'Welcome to CallAhead',
+    purpose:
+      'For anyone with a food allergy or an access need. We help you find out if a restaurant can meet your needs, before you go.',
+    findTitle: 'Find a restaurant',
+    findBody: 'See places near you and what their websites say about allergies.',
+    callTitle: 'Our assistant phones them',
+    callBody:
+      'You pick the questions. A computer assistant asks the staff, in their own language. It can ask for a table too.',
+    readTitle: 'Read the answers',
+    readBody: 'Follow the call as it happens, in your language. Then keep a short summary.',
+    safety: 'Answers can be wrong. Always tell staff about your allergy before you order.',
+    location: 'Your device may ask for your location. We use it to find restaurants near you.',
+    start: 'Get started',
+    open: 'How it works',
+  },
+  guide: {partlyHint:'We could not read all of this website. For example, a menu saved as a picture cannot be read. Check everything with staff, above all what is missing here.',title:'Allergen guide found',pdf:'View PDF',today:'Checked today',heading:'What the guide says'},
   brand: {
     name: 'CallAhead',
     demoData: 'Demo data',
@@ -48,7 +64,8 @@ export const enGB = {
   evidence: {
     guide_found: 'Allergen guide found',
     no_guide_found: 'No allergen guide found',
-    could_not_check: 'Website not fully checked',
+    partly_checked: 'Website partly checked',
+    could_not_check: "Couldn't check website",
     no_website: 'No website listed',
     checking: 'Checking website',
     not_checked: 'Website not checked yet',
@@ -59,6 +76,7 @@ export const enGB = {
   websiteStatus: {
     guide_found: 'Guide found',
     no_guide_found: 'No guide found',
+    partly_checked: 'Partly checked',
     could_not_check: "Couldn't check",
     no_website: 'No website listed',
     checking: 'Checking website',
@@ -82,6 +100,7 @@ export const enGB = {
     indian: 'Indian',
     japanese: 'Japanese',
     vegetarian: 'Vegetarian',
+    informal: 'Informal eats',
   },
   explore: {
     heading: 'Explore',
@@ -94,6 +113,7 @@ export const enGB = {
       accessQuestion: 'Any access needs?',
       tickHint: 'Tick all that matter to you, or leave them empty.',
       anyFood: 'Any food',
+      informalHint: 'Cafés, bars, pubs, bakeries',
       otherCity: 'Another city',
       useCity: 'Use this city',
       knowName: 'I know the name',
@@ -144,6 +164,8 @@ export const enGB = {
     moreAvailableTitle: 'No matching restaurants on the pages checked so far',
     moreAvailableDescription:
       'More pages of results are available. Choose "Show more restaurants" to keep searching.',
+    nearestMatches_one: '{{count}} best match, nearest first',
+    nearestMatches_other: '{{count}} best matches, nearest first',
     nearestCount_one: '{{count}} restaurant found near you',
     nearestCount_other: '{{count}} restaurants found, nearest first',
     resultsCount_one: '{{count}} restaurant found',
@@ -187,6 +209,8 @@ export const enGB = {
     pdfPageHeading: 'Page {{page}}',
     pdfSourceLabel: 'Original PDF',
     evidenceWebsiteHeading: 'Website',
+    evidenceWebsitePartly:
+      'No allergy details were found in the parts that could be read. Other parts could not be read.',
     evidenceWebsiteEmpty: 'No published allergen guide claims were found on the website.',
     evidenceWebsiteNotChecked: 'This website has not been checked yet.',
     evidenceWebsiteNoSite: 'This restaurant does not have a website listed.',
@@ -222,7 +246,7 @@ export const enGB = {
     stillUnansweredHeading: 'Still unanswered',
     stillUnansweredDescription: 'Topics without a confirmed, up-to-date staff answer yet.',
     mentionedOnWebsiteNotConfirmed: 'Mentioned on the website. Not confirmed by staff.',
-    chooseQuestions: 'Choose questions',
+    callAhead: 'Call Ahead',
   },
   placeholders: {
     notBuiltYet: 'Not built yet.',

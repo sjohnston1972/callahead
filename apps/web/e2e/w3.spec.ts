@@ -198,7 +198,7 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
     await page.keyboard.press('Escape')
 
     // Go to Ask, select peanuts, shared equipment, allergen menu, step-free entrance, and toilet
-    await page.getByRole('link', { name: /Choose questions/i }).click()
+    await page.getByRole('link', { name: /Call Ahead/ }).click()
     await expect(page.getByRole('button', { name: 'Review and call' })).toBeEnabled()
 
     await page.locator('label[for="ask-topic-peanuts"]').click()

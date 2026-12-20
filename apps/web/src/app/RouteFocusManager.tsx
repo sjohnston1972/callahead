@@ -57,7 +57,8 @@ export function RouteFocusManager() {
     }
 
     const focusHeading = (): void => {
-      if (userMovedFocus) return
+      // An open dialog keeps the focus, for example the introduction on the first visit.
+      if (userMovedFocus || document.querySelector('[role="dialog"]')) return
       const heading = main.querySelector<HTMLHeadingElement>('h1')
       if (!heading) return
 

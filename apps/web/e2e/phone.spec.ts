@@ -210,22 +210,28 @@ test('a restaurant can be found by name with the keyboard', async ({ page }) => 
   await expect(page.getByRole('button', { name: 'Find a restaurant' })).toBeFocused()
 })
 
-for (const { name, width, height } of [
+for (const { name, width, height, text = '100%' } of [
   { name: 'phone', width: 390, height: 844 },
+  { name: 'phone with large text and high contrast', width: 390, height: 844, text: '150%' },
   { name: 'tablet', width: 820, height: 1180 },
   { name: 'laptop', width: 1366, height: 768 },
 ]) {
   test(`the main button stays docked while scrolling on a ${name}`, async ({ page }) => {
     await page.setViewportSize({ width, height })
     for (const [path, label] of [
-      ['/restaurants/branch-casa-lima', 'Choose questions'],
+      ['/restaurants/branch-casa-lima', 'Call Ahead'],
       ['/restaurants/branch-casa-lima/ask', 'Review and call'],
       ['/calls/call-casa-lima-shareable/share', 'Preview report'],
     ] as const) {
       await page.goto(path)
       const button = page.locator('main .actions').getByText(label)
       await button.waitFor()
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = size
+        if (size !== '100%') document.documentElement.dataset.contrast = 'high'
+      }, text)
       const end = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)
+      if (label === 'Call Ahead') expect(end).toBeGreaterThan(100)
       for (const part of [0, 0.25, 0.5, 0.75, 1]) {
         await page.evaluate((y) => scrollTo(0, y), end * part)
         await expect(button, `${path} at ${part * 100}%`).toBeInViewport({ ratio: 1 })
@@ -234,27 +240,37 @@ for (const { name, width, height } of [
   })
 }
 
-for (const { name, gap, scale, lift } of [
-  { name: 'the address bar slides away', gap: 56, scale: 1, lift: 0 },
-  { name: 'the page is zoomed in a little', gap: 0, scale: 1.3, lift: 0 },
-  { name: 'the keyboard opens', gap: 320, scale: 1, lift: 320 },
+for (const { name, keyboard = 0, addressBar = 0, scale = 1, offsetTop = 0 } of [
+  { name: 'the address bar slides in', addressBar: 56 },
+  { name: 'the page is zoomed in a little', scale: 1.3 },
+  { name: 'the keyboard opens', keyboard: 320 },
+  { name: 'the keyboard is open and the page moves up', keyboard: 320, offsetTop: 210 },
+  { name: 'the keyboard is open on a zoomed page', keyboard: 320, scale: 1.05 },
 ]) {
   test(`the main button sits in the right place when ${name}`, async ({ page }) => {
     // A desktop browser has no address bar or keyboard that slides, so pretend.
-    await page.addInitScript(
-      ([g, s]) => {
-        const viewport = Object.assign(new EventTarget(), { scale: s, offsetTop: 0 })
-        Object.defineProperty(viewport, 'height', { get: () => (innerHeight - g) / s })
-        Object.defineProperty(window, 'visualViewport', { value: viewport })
-      },
-      [gap, scale] as const,
-    )
+    await page.addInitScript(() => {
+      const viewport = Object.assign(new EventTarget(), { scale: 1, offsetTop: 0, covered: 0 })
+      Object.defineProperty(viewport, 'height', {
+        get: () => (innerHeight - viewport.covered) / viewport.scale,
+      })
+      Object.defineProperty(window, 'visualViewport', { value: viewport })
+    })
     await page.goto('/restaurants/branch-casa-lima')
     const bar = page.locator('main .actions')
     await bar.waitFor()
     await page.evaluate(() => scrollTo(0, 200))
-    await expect
-      .poll(() => bar.evaluate((el) => Math.round(innerHeight - el.getBoundingClientRect().bottom)))
-      .toBe(lift)
+    const place = () =>
+      bar.evaluate((el) => Math.round(innerHeight - el.getBoundingClientRect().bottom))
+    await expect.poll(place).toBe(0)
+    const visibleEnd = await page.evaluate(
+      (change) => {
+        const viewport = Object.assign(window.visualViewport as VisualViewport, change)
+        viewport.dispatchEvent(new Event('resize'))
+        return innerHeight - viewport.offsetTop - viewport.height
+      },
+      { covered: keyboard + addressBar, scale, offsetTop },
+    )
+    await expect.poll(place).toBe(keyboard ? Math.round(visibleEnd) : 0)
   })
 }

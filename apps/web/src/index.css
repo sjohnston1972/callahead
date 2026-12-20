@@ -535,16 +535,16 @@ main details[open] > summary::after {
     font-size: clamp(16px, 6vw, 24px);
   }
 }
-.guide-panel > div:last-child {
+.guide-panel > div:last-child:not(:first-child) {
   font-size: 0.875rem;
   gap: 8px;
   padding: 0;
 }
-.guide-panel > div:last-child button {
+.guide-panel > div:last-child:not(:first-child) button {
   font-size: 0.8125rem;
   gap: 4px;
 }
-.guide-panel > div:last-child button svg {
+.guide-panel > div:last-child:not(:first-child) button svg {
   display: none;
 }
 

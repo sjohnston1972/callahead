@@ -158,8 +158,9 @@ export function StickyActions({
       el.style.position = stick ? 'sticky' : 'static'
       // Height of an on-screen keyboard that covers the bottom of the page. A smaller gap is only the
       // address bar sliding in or out while scrolling, and then the bar must stay where it is.
-      const gap = innerHeight - visible - (viewport?.offsetTop ?? 0)
-      const bottom = scale < 1.01 && gap > 120 ? gap : 0
+      const keyboardOpen = innerHeight - visible > 120
+      const visibleEnd = (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight)
+      const bottom = keyboardOpen ? Math.max(0, innerHeight - visibleEnd) : 0
       el.style.bottom = bottom + 'px'
       if (upper) {
         upper.style.position = stickUpper ? 'sticky' : 'static'

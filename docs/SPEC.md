@@ -154,7 +154,7 @@ Triggered by `POST /api/v1/restaurants/:id/checks` and automatically when a bran
 3. Fetch up to 5 candidates. Retry JavaScript-heavy pages with Browser Rendering.
 4. Extract text, keeping PDF page numbers. Send to Claude Sonnet with a strict JSON schema returning one claim per fact, each with `topic`, `claim_text`, `source_url`, `pdf_page` and a verbatim snippet.
 5. Server-side check: discard any claim whose snippet is not found in the fetched text.
-6. Status: `guide_found`, `no_guide_found`, `could_not_check` or `no_website`, matching the four states in `Frontend.md`. When only a part of the website could be read (for example because a menu is a picture), the status is `could_not_check` with the evidence that was found, and the screen says "Partly checked".
+6. Status: `guide_found`, `no_guide_found`, `partly_checked`, `could_not_check` or `no_website`, matching the states in `Frontend.md`. `partly_checked` means that some of the website was read and gave evidence or a PDF text, no guide was found, and a part could not be read (for example a menu that is a picture).
 7. For PDFs, store the extracted text so the frontend can offer a text alternative.
 8. Never record absence: a missing mention is not a "no".
 
@@ -424,7 +424,14 @@ Decided by Steven on 20 Dec 2026. It replaces the search box on Explore.
 - Nothing changes until "Show restaurants" on the last step, which runs one search. Closing earlier keeps the old filters.
 - Explore starts from the device's own location, with the nearest restaurants first. The browser asks for permission once. When it is refused, unknown or takes longer than 4 seconds, Explore starts with Lisbon. A place that the diner picks is never replaced.
 - With "Near me", the nearest restaurants come first and each card shows its distance. With a kind of food, these are Google's best matches for that food, sorted by distance. With a restaurant name, the best match comes first. For a city there is no distance, so Google's best matches come first.
-- The kind of food is sent as `query` in `POST /restaurants/search`. A small "I know the name" link on the first step asks for a name and a city instead, and then searches at once with no other filters, because a filter could hide the restaurant that was asked for.
+- The kind of food is sent as `query` in `POST /restaurants/search`. "Informal eats" means cafés, bars, pubs and bakeries. That choice and a search by name send `places: 'all'`, which is not limited to what Google calls a restaurant. The server then leaves out anything without a food or drink type, such as shops and hotels. A small "I know the name" link on the first step asks for a name and a city instead, and then searches at once with no other filters, because a filter could hide the restaurant that was asked for.
+
+### 12.2b Introduction
+Decided by Steven on 20 Dec 2026.
+- On the first visit to Explore, a short dialog says in plain words what the app is for: find a restaurant, our assistant phones them, read the answers. It also says that answers can be wrong.
+- The browser asks for the location only after the dialog is closed.
+- The device remembers that it was closed, and nothing else. "How it works" on Explore opens it again. It does not show on a direct link to a restaurant or report.
+- The main button on a restaurant page is "Call Ahead". It opens the questions. Nothing is dialled until the diner has checked them and taps "Start call".
 
 ### 12.3 Fourth evidence source
 `Finding.source` and evidence rows add `'google'`, labelled "Google listing", shown in its own group on screen 02 after website, staff and community. It never appears in call summaries or published reports and never satisfies a filter.

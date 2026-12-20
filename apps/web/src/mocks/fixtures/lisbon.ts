@@ -413,7 +413,7 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
       },
     },
 
-    // 2. Taberna Oliveira: no_guide_found, conflicting staff reports on step_free_route + community correction
+    // 2. Taberna Oliveira: partly_checked, conflicting staff reports on step_free_route + community correction
     {
       coordinates: { latitude: 38.7109, longitude: -9.1371 },
       detail: {
@@ -435,9 +435,18 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
           lastPhoneCheckAt: fiveDaysAgo,
         },
         website: {
-          status: 'no_guide_found',
+          status: 'partly_checked',
           checkedAt: twoDaysAgo,
-          claims: [],
+          claims: [
+            {
+              id: 'claim-oliveira-ask',
+              topic: 'allergen_menu',
+              text: 'The website asks guests with an allergy to speak to staff before ordering.',
+              sourceUrl: 'https://taberna-oliveira.example.com/menu',
+              snippet: 'Se tiver alguma alergia, fale connosco antes de pedir.',
+              snippetLang: 'pt-PT',
+            },
+          ],
           pdfTexts: [],
         },
         googleListing: {

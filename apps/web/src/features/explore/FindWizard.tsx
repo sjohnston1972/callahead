@@ -24,6 +24,8 @@ export type FindResult = Omit<FindChoices, 'topics' | 'location'> & {
 interface FindWizardProps {
   initial: FindChoices
   /** Called once, at the end. Closing the wizard earlier changes nothing. */
+  /** True while waiting for the device's location. */
+  locating?: boolean
   onFinish: (result: FindResult) => void
   onClose: () => void
 }
@@ -134,12 +136,13 @@ function TextField({
 }
 
 /** "Find a restaurant": four short questions, answered by tapping, or a name for who knows it. */
-export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
+export function FindWizard({ initial, locating = false, onFinish, onClose }: FindWizardProps) {
   const { t } = useTranslation()
   const [step, setStep] = useState(0)
   // Until the diner picks a place, follow the device's location, which can arrive while this is open.
   const [chosenLocation, setChosenLocation] = useState<LocationSelection | null>(null)
-  const location = chosenLocation ?? initial.location
+  // null: still waiting for the device, so no place is shown as chosen yet.
+  const location = chosenLocation ?? (locating ? null : initial.location)
   const [cuisine, setCuisine] = useState(initial.cuisine)
   // Until the diner ticks something, follow the saved needs, which can arrive while this is open.
   const [editedTopics, setEditedTopics] = useState<Topic[] | null>(null)
@@ -174,7 +177,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
 
   const stepName = STEPS[step] ?? 'where'
   const isLast = step === STEPS.length - 1
-  const currentCity = location.mode === 'city' ? location.city : null
+  const currentCity = location?.mode === 'city' ? location.city : null
   // Keep a city that was typed earlier in the list, so that the current choice is always visible.
   const cities = currentCity && !CITIES.includes(currentCity) ? [currentCity, ...CITIES] : CITIES
 
@@ -207,6 +210,8 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
     // A typed city counts, also when the diner taps Next instead of "Use this city".
     else if (otherCityOpen && typedCity) chooseLocation({ mode: 'city', city: typedCity })
     else {
+      // Next confirms the place that is shown. A late answer from the device must not replace it.
+      if (step === 0) setChosenLocation(location)
       closeOtherCity()
       goTo(step + 1)
     }
@@ -226,7 +231,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
     const wanted = name.trim()
     const city = cityInput.trim()
     // "Near me" needs no city.
-    const cityMissing = !city && location.mode === 'city'
+    const cityMissing = !city && location?.mode !== 'coordinates'
     setNameError(!wanted)
     setCityError(cityMissing)
     if (!wanted || cityMissing) {
@@ -235,7 +240,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
     }
     // No other filters: they could hide the very restaurant the diner asked for.
     onFinish({
-      location: city ? { mode: 'city', city } : chosenLocation,
+      location: city ? { mode: 'city', city } : location,
       cuisine: null,
       name: wanted,
       topics: [],
@@ -330,7 +335,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
             id="find-name-city"
             inputRef={cityInputRef}
             label={t('explore.cityLabel')}
-            hint={location.mode === 'coordinates' ? t('explore.find.cityOptional') : undefined}
+            hint={location?.mode === 'coordinates' ? t('explore.find.cityOptional') : undefined}
             value={cityInput}
             maxLength={120}
             autoComplete="address-level2"
@@ -368,7 +373,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
             <div className={GRID}>
               <Choice
                 wide
-                selected={location.mode === 'coordinates'}
+                selected={location?.mode === 'coordinates'}
                 busy={myLocation.status === 'locating'}
                 onClick={myLocation.locate}
               >
@@ -444,8 +449,20 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
               {t('explore.find.anyFood')}
             </Choice>
             {CUISINE_IDS.map((id) => (
-              <Choice key={id} selected={cuisine === id} onClick={() => chooseCuisine(id)}>
-                {t(`cuisines.${id}`)}
+              <Choice
+                key={id}
+                wide={id === 'informal'}
+                selected={cuisine === id}
+                onClick={() => chooseCuisine(id)}
+              >
+                {id === 'informal' ? (
+                  <span>
+                    {t('cuisines.informal')}
+                    <span className="block text-sm font-normal">{t('explore.find.informalHint')}</span>
+                  </span>
+                ) : (
+                  t(`cuisines.${id}`)
+                )}
               </Choice>
             ))}
           </div>

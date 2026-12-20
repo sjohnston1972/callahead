@@ -31,12 +31,13 @@ export const VALUE_STATUS_ERROR = "value must be 'unknown' unless status is 'ans
 
 // ---------- Website evidence ----------
 
-/** not_checked and checking are app states; the other four are results. */
+/** not_checked and checking are app states; the other five are results. partly_checked: something was read, not everything, and no guide was found. */
 export const WebsiteStatusSchema = z.enum([
   'not_checked',
   'checking',
   'guide_found',
   'no_guide_found',
+  'partly_checked',
   'could_not_check',
   'no_website',
 ])
@@ -126,6 +127,8 @@ export type Correction = z.infer<typeof CorrectionSchema>
 export const SearchRequestSchema = z
   .object({
     query: z.string().trim().max(200).optional(),
+    /** all: also cafés, bars, pubs and bakeries. Used for a name, and for "Informal eats". */
+    places: z.enum(['restaurants', 'all']).optional(),
     city: z.string().trim().min(1).max(120).optional(),
     coordinates: z
       .object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) })

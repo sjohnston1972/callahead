@@ -45,6 +45,7 @@ const websiteStatusConfig: Record<
 > = {
   guide_found: { tone: 'positive', icon: 'document' },
   no_guide_found: { tone: 'neutral', icon: 'info' },
+  partly_checked: { tone: 'warning', icon: 'info' },
   could_not_check: { tone: 'warning', icon: 'alert' },
   no_website: { tone: 'neutral', icon: 'info' },
   checking: { tone: 'checking', icon: 'info' },

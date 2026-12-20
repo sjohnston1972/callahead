@@ -8,6 +8,7 @@ export const CUISINES = {
   indian: 'Indian restaurants',
   japanese: 'Japanese restaurants',
   vegetarian: 'Vegetarian restaurants',
+  informal: 'Cafes, bars, pubs and bakeries',
 } as const
 
 export type Cuisine = keyof typeof CUISINES

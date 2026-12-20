@@ -169,7 +169,7 @@ test.describe('W2 core user journeys', () => {
     await expect(page.getByRole('heading', { level: 1, name: /Casa Lima/i })).toBeVisible()
 
     // 2. Website check -> Ask the restaurant
-    await page.getByRole('link', { name: /Choose questions/i }).click()
+    await page.getByRole('link', { name: /Call Ahead/ }).click()
     await expect(
       page.getByRole('heading', { level: 1, name: /Ask the restaurant/i }),
     ).toBeVisible()
@@ -302,9 +302,9 @@ test.describe('W2 core user journeys', () => {
     await page.keyboard.press('Enter')
     await expect(page.getByRole('heading', { level: 1, name: /Casa Lima/i })).toBeFocused()
 
-    // Tab to Choose questions and press Enter
-    const chooseQuestions = page.getByRole('link', { name: /Choose questions/i })
-    await tabToLocator(page, chooseQuestions)
+    // Tab to Call Ahead and press Enter
+    const callAhead = page.getByRole('link', { name: /Call Ahead/ })
+    await tabToLocator(page, callAhead)
     await page.keyboard.press('Enter')
     await expect(page.getByRole('heading', { level: 1, name: /Ask the restaurant/i })).toBeFocused()
 

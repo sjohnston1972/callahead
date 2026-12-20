@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PREFERENCES } from '../src/api/account'
+import { queryKeys } from '../src/api'
 import { App, createAppQueryClient } from '../src/app/App'
 import { server } from '../src/mocks/server'
 
@@ -168,6 +169,22 @@ describe('Find a restaurant', () => {
     )
   })
 
+  it('looks beyond restaurants for informal eats', async () => {
+    const { dialog, tap } = await openWizard()
+    await tap('Lisbon')
+    const informal = within(dialog).getByRole('button', { name: /^Informal eats/ })
+    expect(informal).toHaveTextContent('Cafés, bars, pubs, bakeries')
+    await userEvent.setup().click(informal)
+    for (const name of ['Next', 'Show restaurants']) await tap(name)
+    expect(await searchBody(2)).toEqual({
+      city: 'Lisbon',
+      query: 'Cafes, bars, pubs and bakeries',
+      places: 'all',
+      topics: [],
+    })
+    expect(screen.getByRole('button', { name: 'Remove Informal eats filter' })).toBeVisible()
+  })
+
   it('finds one restaurant by name, without filters that could hide it', async () => {
     const { user, button, dialog, tap } = await openWizard()
     // Filters from an earlier search must not stay behind.
@@ -188,7 +205,12 @@ describe('Find a restaurant', () => {
     await user.type(field, 'Oliveira')
     await user.click(again.getByRole('button', { name: 'Find it' }))
 
-    expect(await searchBody(3)).toEqual({ city: 'Lisbon', query: 'Oliveira', topics: [] })
+    expect(await searchBody(3)).toEqual({
+      city: 'Lisbon',
+      query: 'Oliveira',
+      places: 'all',
+      topics: [],
+    })
     expect(await screen.findByRole('link', { name: /Taberna Oliveira/ })).toBeVisible()
     await waitFor(() =>
       expect(screen.queryByRole('link', { name: /Casa Lima/ })).not.toBeInTheDocument(),
@@ -228,6 +250,7 @@ describe('Find a restaurant', () => {
     expect(await searchBody(2)).toEqual({
       coordinates: { latitude: 38.71, longitude: -9.13 },
       query: 'Tejo',
+      places: 'all',
       topics: [],
     })
   })
@@ -275,7 +298,12 @@ describe('Find a restaurant', () => {
     await tap('I know the name')
     await user.type(within(dialog).getByLabelText('Restaurant name'), 'Casa Lima')
     await tap('Find it')
-    expect(await searchBody(2)).toEqual({ city: 'Lisbon', query: 'Casa Lima', topics: [] })
+    expect(await searchBody(2)).toEqual({
+      city: 'Lisbon',
+      query: 'Casa Lima',
+      places: 'all',
+      topics: [],
+    })
     send()
     await waitFor(() => expect(queryClient.isFetching({ queryKey: ['preferences'] })).toBe(0))
     expect(await screen.findByRole('button', { name: 'Reset to saved needs' })).toBeVisible()
@@ -358,7 +386,7 @@ describe('Find a restaurant', () => {
   })
 
   it('puts the nearest first near me, also after Show more, and says so', async () => {
-    const card = (name: string, distanceMetres: number) => ({
+    const card = (name: string, distanceMetres?: number) => ({
       id: name,
       name,
       neighbourhood: null,
@@ -377,7 +405,10 @@ describe('Find a restaurant', () => {
         HttpResponse.json(
           ((await request.json()) as { cursor?: string }).cursor
             ? { results: [card('Third', 300), card('Second', 200)], nextCursor: null }
-            : { results: [card('Fourth', 1400), card('First', 100)], nextCursor: 'more' },
+            : {
+                results: [card('Unknown'), card('Fourth', 1400), card('First', 100)],
+                nextCursor: 'more',
+              },
         ),
       ),
     )
@@ -387,11 +418,11 @@ describe('Find a restaurant', () => {
         .getAllByRole('heading', { level: 3 })
         .map((item) => item.textContent)
     await screen.findByRole('heading', { name: 'First' })
-    expect(names()).toEqual(['First', 'Fourth'])
+    expect(names()).toEqual(['First', 'Fourth', 'Unknown'])
     await user.click(screen.getByRole('button', { name: 'Show more restaurants' }))
     await screen.findByRole('heading', { name: 'Second' })
-    expect(names()).toEqual(['First', 'Second', 'Third', 'Fourth'])
-    expect(screen.getAllByText('4 restaurants found, nearest first')[0]).toBeInTheDocument()
+    expect(names()).toEqual(['First', 'Second', 'Third', 'Fourth', 'Unknown'])
+    expect(screen.getAllByText('5 restaurants found, nearest first')[0]).toBeInTheDocument()
 
     // With a name, the best match stays on top, however far away it is.
     await user.click(screen.getByRole('button', { name: 'Find a restaurant' }))
@@ -399,20 +430,29 @@ describe('Find a restaurant', () => {
     await user.click(dialog.getByRole('button', { name: 'I know the name' }))
     await user.type(dialog.getByLabelText('Restaurant name'), 'Fourth')
     await user.click(dialog.getByRole('button', { name: 'Find it' }))
-    expect((await screen.findAllByText('2 restaurants found'))[0]).toBeInTheDocument()
-    expect(names()).toEqual(['Fourth', 'First'])
+    expect((await screen.findAllByText('3 restaurants found'))[0]).toBeInTheDocument()
+    expect(names()).toEqual(['Unknown', 'Fourth', 'First'])
   })
 })
 
 describe('where Explore starts', () => {
   const here = { coordinates: { latitude: 38.71, longitude: -9.13 }, topics: [] }
-  const open = () =>
-    render(<App queryClient={createAppQueryClient()} initialEntries={['/']} />)
+  const open = () => {
+    const client = createAppQueryClient()
+    render(<App queryClient={client} initialEntries={['/']} />)
+    return client
+  }
+  // A search also waits for the session, so let that finish first.
+  const sessionReady = async (client: ReturnType<typeof createAppQueryClient>) => {
+    await waitFor(() => expect(client.getQueryState(queryKeys.session())?.status).toBe('success'))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 30)))
+  }
 
   it('starts near the diner, with one search and no city first', async () => {
     const answer = slowGeolocation()
-    open()
-    expect((await screen.findAllByText('Finding your location...'))[0]).toBeInTheDocument()
+    const client = open()
+    await sessionReady(client)
+    expect(screen.getAllByText('Finding your location...')[0]).toBeInTheDocument()
     expect(requests).toHaveLength(0)
     answer()
     expect(await searchBody(1)).toEqual(here)
@@ -432,8 +472,11 @@ describe('where Explore starts', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       const answer = slowGeolocation()
-      open()
-      await act(() => vi.advanceTimersByTimeAsync(4100))
+      const client = open()
+      await sessionReady(client)
+      await act(() => vi.advanceTimersByTimeAsync(3000))
+      expect(requests).toHaveLength(0)
+      await act(() => vi.advanceTimersByTimeAsync(1100))
       expect(await searchBody(1)).toEqual({ city: 'Lisbon', topics: [] })
       answer()
       expect(await searchBody(2)).toEqual(here)
@@ -468,5 +511,40 @@ describe('where Explore starts', () => {
       await user.click(dialog.getByRole('button', { name }))
     expect(screen.getByRole('button', { name: 'Location: Near me' })).toBeVisible()
     expect(await searchBody(1)).toEqual(here)
+  })
+
+  it('shows no city as chosen while waiting, and keeps a confirmed Lisbon', async () => {
+    const answer = slowGeolocation()
+    const user = userEvent.setup()
+    open()
+    await user.click(await screen.findByRole('button', { name: 'Find a restaurant' }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByRole('button', { name: 'Lisbon' })).toHaveAttribute('aria-pressed', 'false')
+    await waitFor(
+      () =>
+        expect(dialog.getByRole('button', { name: 'Lisbon' })).toHaveAttribute(
+          'aria-pressed',
+          'true',
+        ),
+      { timeout: 6000 },
+    )
+    await user.click(dialog.getByRole('button', { name: 'Next' }))
+    answer()
+    for (const name of ['Any food', 'Next', 'Show restaurants'])
+      await user.click(dialog.getByRole('button', { name }))
+    expect(screen.getByRole('button', { name: 'Location: Lisbon' })).toBeVisible()
+  }, 15_000)
+
+  it('does not wipe a city that is being typed when the location arrives', async () => {
+    const answer = slowGeolocation()
+    const user = userEvent.setup()
+    open()
+    await user.click(await screen.findByRole('button', { name: 'Location: Locating' }))
+    const field = within(screen.getByRole('dialog')).getByLabelText('City')
+    await user.clear(field)
+    await user.type(field, 'Por')
+    answer()
+    await screen.findByRole('button', { name: 'Location: Near me' })
+    expect(field).toHaveValue('Por')
   })
 })

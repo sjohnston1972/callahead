@@ -52,9 +52,11 @@ describe('Lisbon mock fixtures and contract validation', () => {
     }
   })
 
-  it('covers all six website statuses across Lisbon fixtures', () => {
+  it('covers every website status across Lisbon fixtures', () => {
     const branches = createInitialLisbonBranches()
-    const statuses = new Set(branches.map((b) => b.detail.website.status))
+    const statuses = new Set(
+      branches.flatMap((b) => [b.detail.website.status, b.resolvedCheck?.status]),
+    )
 
     for (const status of WebsiteStatusSchema.options) {
       expect(statuses.has(status)).toBe(true)

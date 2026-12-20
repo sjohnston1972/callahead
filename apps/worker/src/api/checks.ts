@@ -9,6 +9,8 @@ type Row = {
   effective: WebsiteStatus; checked_at: string | null; claims_json: string | null; pdf_text_json: string | null
 }
 const latest = 'ORDER BY checked_at DESC, sequence DESC LIMIT 1'
+// Results of a check that read something, or that needed to read nothing.
+const HAS_RESULT = "('guide_found','no_guide_found','partly_checked','no_website') "
 export async function evidence(env: Env, id: string): Promise<WebsiteEvidence> {
   const read = (condition: string) => env.DB.prepare(
     'SELECT effective,checked_at,claims_json,pdf_text_json FROM check_status WHERE venue_id=? ' + condition + latest
@@ -17,7 +19,7 @@ export async function evidence(env: Env, id: string): Promise<WebsiteEvidence> {
   const status = current?.effective ?? 'not_checked'
   // Keep the evidence timestamp honest even when a more recent attempt failed.
   const row = status === 'checking' || status === 'could_not_check'
-    ? await read("AND status IN ('guide_found','no_guide_found','no_website') ") ?? (status === 'checking' ? null : current) : current
+    ? await read(`AND status IN ${HAS_RESULT}`) ?? (status === 'checking' ? null : current) : current
   return WebsiteEvidenceSchema.parse({
     status, checkedAt: row?.checked_at ?? null,
     claims: JSON.parse(row?.claims_json ?? '[]'), pdfTexts: JSON.parse(row?.pdf_text_json ?? '[]'),
@@ -34,10 +36,10 @@ async function inspect(env: Env, place: string, signal: AbortSignal, known?: { s
   const { guide, claims, rejected } = result
   if (!guide && !incomplete && rejected) throw new CheckError('citation')
   if (!guide && incomplete) console.warn(incomplete)
-  return {
-    status: guide ? 'guide_found' : incomplete ? 'could_not_check' : 'no_guide_found', claims,
-    pdfTexts: documents.filter(d => d.pdf).map(({ sourceUrl, pages }) => ({ sourceUrl, pages })),
-  }
+  const pdfTexts = documents.filter(d => d.pdf).map(({ sourceUrl, pages }) => ({ sourceUrl, pages }))
+  // Something to show, but a part could not be read: never say that there is no guide.
+  const unread = claims.length || pdfTexts.length ? 'partly_checked' : 'could_not_check'
+  return { status: guide ? 'guide_found' : incomplete ? unread : 'no_guide_found', claims, pdfTexts }
 }
 
 async function finish(env: Env, key: string, place: string, known?: { site?: string }) {
@@ -65,7 +67,7 @@ export async function start(env: Env, ctx: ExecutionContext, ip: string, id: str
   if (!place) return (await evidence(env, id)).status
   // Use the same freshness rule for the fast path and the atomic reservation.
   const empty = known && !known.site?.trim()
-  const fresh = "venue_id=? AND (checked_at>? OR (status IN ('guide_found','no_guide_found','no_website') AND checked_at>?))"
+  const fresh = "venue_id=? AND (checked_at>? OR (status IN " + HAS_RESULT + " AND checked_at>?))"
   const now = Date.now()
   const args = [id, iso(now - 600000), iso(now - (known ? 30 * 86400000 : 600000))]
   if (await env.DB.prepare('SELECT 1 FROM website_checks WHERE ' + fresh).bind(...args).first())

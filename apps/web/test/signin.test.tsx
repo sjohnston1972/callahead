@@ -148,7 +148,7 @@ describe('Sign-in, returnTo validation, and header account state', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Apply' }))
 
     await user.click(await screen.findByRole('link', { name: /Casa Lima/i }))
-    await user.click(await screen.findByRole('link', { name: /Choose questions/i }))
+    await user.click(await screen.findByRole('link', { name: /Call Ahead/ }))
 
     expect(
       await screen.findByText(/may need to choose them again after signing in/i),

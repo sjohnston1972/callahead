@@ -9,14 +9,17 @@ import { dailyLimit, encoder, Failure, hash, iso, limit } from './common'
 
 const CARD_FIELDS = [
   'places.id', 'places.displayName', 'places.addressComponents', 'places.location',
-  'places.timeZone', 'places.primaryTypeDisplayName', 'places.photos', 'nextPageToken',
+  'places.timeZone', 'places.types', 'places.primaryTypeDisplayName', 'places.photos', 'nextPageToken',
 ].join(',')
+// Google has no single type for "somewhere to eat or drink". A pub often has no 'food' type.
+const FOOD_TYPES = new Set(['food', 'restaurant', 'cafe', 'coffee_shop', 'tea_house', 'bakery', 'bar', 'pub', 'wine_bar'])
 const base = 'https://places.googleapis.com/v1/'
 const coords = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) })
 const resource = z.string().max(4096).regex(/^places\/[\w-]+\/photos\/[\w-]+$/)
 const localized = z.object({ text: z.string().min(1) })
 const placeSchema = z.object({
   id: z.string().min(1), displayName: localized, primaryTypeDisplayName: localized.optional(),
+  types: z.array(z.string()).default([]),
   location: coords.optional(), timeZone: z.object({ id: TimeZoneSchema }).optional(),
   addressComponents: z.array(z.object({
     // Google sometimes leaves this out.
@@ -128,10 +131,10 @@ export async function search(env: Env, ip: string, data: z.output<typeof SearchR
   await limit(env, 'search', ip, 30, 60)
   await dailyLimit(env, 'searches', ip)
   const key = await encryptionKey(env.SESSION_SECRET)
-  const { coordinates, city, query, topics, cursor } = data
+  const { coordinates, city, query, topics, cursor, places: scope } = data
   const body = {
     textQuery: [query || 'restaurants', city].filter(Boolean).join(' in '),
-    includedType: 'restaurant', strictTypeFiltering: true,
+    ...(scope === 'all' ? {} : { includedType: 'restaurant', strictTypeFiltering: true }),
     locationBias: coordinates ? { circle: { center: coordinates, radius: 5000 } } : undefined,
     // Near the diner, ask for the nearest. Not with a kind of food or a name: Google then returns places
     // that hardly match. The app sorts those best matches by distance itself.
@@ -153,10 +156,12 @@ export async function search(env: Env, ip: string, data: z.output<typeof SearchR
   }
   const { places: found, nextPageToken } = page.parse(await response.json())
   // One restaurant with odd details must not break the whole search, so skip it.
-  const places = found.flatMap(place => placeSchema.safeParse(place).data ?? [])
-  if (places.length < found.length) console.error('Google places skipped', found.length - places.length)
+  const readable = found.flatMap(place => placeSchema.safeParse(place).data ?? [])
+  if (readable.length < found.length) console.error('Google places skipped', found.length - readable.length)
   // If every one was skipped, something is wrong. Never show that as "no restaurants".
-  if (found.length && !places.length) throw new Failure('internal')
+  if (found.length && !readable.length) throw new Failure('internal')
+  // A search for all places can also return shops and hotels with a similar name.
+  const places = scope === 'all' ? readable.filter(p => p.types.some(t => FOOD_TYPES.has(t))) : readable
   const results: unknown[] = [] // checked by SearchResponseSchema below
   if (tester && !cursor && testName.toLowerCase().includes(query?.trim().toLowerCase() ?? '')) {
     results.push({ id: testId, name: testName, neighbourhood: null, cuisine: null, photo: null, websiteStatus: 'no_website',

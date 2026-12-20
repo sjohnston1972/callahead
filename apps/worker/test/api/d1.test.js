@@ -293,6 +293,17 @@ it('protects cursors and photos, credits authors, refuses non-images and provide
   expect(ErrorResponseSchema.parse(await failure.json()).error.code).toBe('internal')
 })
 
+it('finds cafés, bars and pubs when asked for all places, but no shops or hotels', async () => {
+  const named = (id, text, types) => ({ ...place, id, displayName: { text }, types })
+  remote.mockResolvedValueOnce(Response.json({ places: [named('a', 'Cafe', ['cafe', 'food']),
+    named('b', 'Pub', ['pub', 'bar']), named('c', 'Shop', ['store']), named('d', 'Hotel', ['hotel', 'lodging'])] }))
+  const all = await (await post('/restaurants/search', { city: 'Lisbon', query: 'Majestic', places: 'all' })).json()
+  expect(all.results.map(r => r.name)).toEqual(['Cafe', 'Pub'])
+  expect(JSON.parse(remote.mock.lastCall[1].body)).not.toHaveProperty('includedType')
+  await search([])
+  expect(JSON.parse(remote.mock.lastCall[1].body).includedType).toBe('restaurant')
+})
+
 it('stops at the daily limit of one visitor, and then of the whole site', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime('2026-12-19T00:00:00Z')
@@ -705,11 +716,26 @@ it('honours do_not_call, excludes demos, withdrawn and private fields, and accep
   expect((await (await request(path)).json()).corrections).toEqual([])
 })
 
+it('says partly checked when something was read but not everything, and does not check again for a month', async () => {
+  // The menu cannot be read, but the home page gave a fact.
+  restaurant({ home: '<p>' + sentence + '</p><a href="/menu">Menu</a>' })
+  remote.mockResolvedValueOnce(Response.json(listing))
+    .mockResolvedValueOnce(new Response('User-agent: *\nDisallow: /menu'))
+  expect(await runCheck()).toMatchObject({ status: 'partly_checked', claims: [{ snippet: expect.any(String) }] })
+
+  // A later check that fails completely says so, and keeps the old evidence with its own date.
+  const date = new Date(Date.now() - 86400000).toISOString()
+  sql.prepare("UPDATE website_checks SET checked_at=?").run(date)
+  sql.prepare("INSERT INTO website_checks VALUES('failed','v','could_not_check',?,'[]','[]')").run(new Date().toISOString())
+  const { website } = await (await request(path)).json()
+  expect(website).toMatchObject({ status: 'could_not_check', checkedAt: date, claims: [{}] })
+})
+
 it('honours robots exclusions before fetching an otherwise permitted link', async () => {
   restaurant({ home: '<p>' + sentence + '</p><a href="/menu">Menu</a>' })
   remote.mockResolvedValueOnce(Response.json(listing))
     .mockResolvedValueOnce(new Response('User-agent: *\nDisallow: /menu'))
-  expect((await runCheck()).status).toBe('could_not_check')
+  expect((await runCheck()).status).toBe('partly_checked')
   expect(remote.mock.calls.some(([url]) => String(url).endsWith('/menu'))).toBe(false)
 })
 
@@ -809,7 +835,7 @@ it('follows five robots redirects and checks wildcard exclusions before fetching
   for (let i=0;i<5;i++) remote.mockResolvedValueOnce(Response.redirect('https://www.cafe.test/'+i))
   remote.mockResolvedValueOnce(new Response('User-agent: *\nDisallow: /*?author=*$'))
   const log = vi.spyOn(console,'warn').mockImplementation(()=>{})
-  expect((await runCheck()).status).toBe('could_not_check')
+  expect((await runCheck()).status).toBe('partly_checked')
   expect(remote.mock.calls.map(([url])=>url)).toContain('https://cafe.test/')
   expect(remote.mock.calls.map(([url])=>url)).not.toContain('https://cafe.test/menu?author=x')
   expect(log).toHaveBeenCalledWith('robots')
@@ -830,7 +856,7 @@ it.each([
   ['mixed PDF',makePdf([sentence,''])],
 ])('treats %s as incomplete',async (_,home)=>{
   restaurant({home})
-  expect((await runCheck()).status).toBe('could_not_check')
+  expect((await runCheck()).status).toBe('partly_checked')
 })
 
 it('prioritises labelled icons, accented gluten and carte over other PDFs',async ()=>{
@@ -895,7 +921,7 @@ it('keeps script strings out of the prompt and reads following markup', async ()
 
 it('treats a short script-driven footer as incomplete',async ()=>{
   restaurant({home:'<p>'+sentence.repeat(5)+'</p><script src="bundle.js"></script>'})
-  expect((await runCheck()).status).toBe('could_not_check')
+  expect((await runCheck()).status).toBe('partly_checked')
 })
 
 it('checks redirects to a Squarespace PDF and retains the final source',async ()=>{
@@ -975,7 +1001,7 @@ it.each([
     if (String(url).endsWith('/menu')) return new Response('<p>Loading</p>')
     return fetchSite(url,init)
   })
-  expect(await runCheck()).toMatchObject({status:'could_not_check',checkedAt:expect.any(String),
+  expect(await runCheck()).toMatchObject({status:'partly_checked',checkedAt:expect.any(String),
     claims:[{text:sentence}],pdfTexts:[{sourceUrl:final,pages:[{text:soup}]}]})
 })
 
@@ -999,7 +1025,7 @@ it.each(['Menu','Allergens'])('handles external HTML redirects for %s',async lab
   restaurant({home:'<p>'+sentence+'</p><a href="/out">'+label+'</a>',pdf:'<p>'+sentence+'</p>'})
   const fetchSite = remote.getMockImplementation()
   remote.mockImplementation((url,init)=>String(url).endsWith('/out')?Response.redirect('https://files.test/order'):fetchSite(url,init))
-  expect((await runCheck()).status).toBe(label==='Menu'?'no_guide_found':'could_not_check')
+  expect((await runCheck()).status).toBe(label==='Menu'?'no_guide_found':'partly_checked')
 })
 
 it('overlaps candidate requests and applies the text limit in link order',async ()=>{
