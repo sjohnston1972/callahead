@@ -342,7 +342,7 @@ describe('after the tap', () => {
 
   it('reads the booking back once, and then only needs a yes', async () => {
     const { call } = await booked()
-    turns.push({ text: 'So Friday at 8 pm, two people, [NAME]. Is that right?' })
+    turns.push({ text: 'So Friday the 15th at 8 pm, two people, [NAME]. Is that right?' })
     await call.staffSay('Yes, that works.')
     expect(lastNote()).toContain('say the day, the time, the number of people and [NAME] yourself')
     turns.push(AGREED)
@@ -356,7 +356,7 @@ describe('after the tap', () => {
     const { call } = await booked()
     turns.push({ text: "It's [NAME]." })
     await call.staffSay('Sorry, what was the name again?')
-    turns.push({ text: 'So Friday at 8 pm, two people, [NAME]. Is that right?' })
+    turns.push({ text: 'So Friday the 15th at 8 pm, two people, [NAME]. Is that right?' })
     await call.staffSay('Yes, got it.')
     expect(lastNote()).not.toContain('you have already read the booking back')
     expect(lastNote()).toContain('say the day, the time, the number of people and [NAME] yourself')
@@ -366,6 +366,29 @@ describe('after the tap', () => {
     turns.push({ text: 'Of course.' })
     await call.staffSay('Sorry, one second.')
     expect(lastNote()).not.toContain('you have already read the booking back')
+  })
+
+  it('counts only a read-back that staff heard with its day and time', async () => {
+    const { call } = await booked()
+    turns.push({ text: 'The 8 pm one under [NAME].' })
+    await call.staffSay('Which one do you mean?')
+    turns.push({ text: 'Under [NAME] at 8 pm, on Friday the 15th, for two. Is that right?' })
+    await call.staffSay('Yes, got it.')
+    expect(lastNote()).not.toContain('you have already read the booking back')
+    await call.voice('on')
+    await call.relay({ type: 'interrupt', utteranceUntilInterrupt: `Under ${FIRST} ${LAST} at 8 pm` })
+    turns.push({ text: 'Of course.' })
+    await call.staffSay('And the phone number?')
+    expect(lastNote()).not.toContain('you have already read the booking back')
+  })
+
+  it('puts staff\'s offer before a question typed at the same moment', async () => {
+    const { call } = await booked()
+    await call.followUp('Is the table near the toilet?')
+    turns.push({ text: 'One moment.', tools: [{ tool: 'propose_change', input: { time: '21:00' } }] })
+    await call.staffSay('Only at 9 pm.')
+    expect(lastNote()).toContain('comes after their decision')
+    expect(await until(call, 'offered')).toMatchObject({ time: '21:00' })
   })
 
   it('tells the agent about a warning and another time from the same breath', async () => {
@@ -385,6 +408,15 @@ describe('after the tap', () => {
     await call.staffSay('Yes, that works.')
     expect(lastNote()).toContain('Is the table near the toilet?')
     expect(lastNote()).toContain('Do not finish the booking before they have answered it')
+  })
+
+  it('does not finish while a typed question has not been asked', async () => {
+    const { call } = await booked()
+    await call.followUp('Is the table near the toilet?')
+    turns.push({ text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] }, { text: '[F1] Is the table near the toilet?' })
+    await call.staffSay('Yes, that works.')
+    expect(JSON.stringify(requests.at(-1)?.messages)).toContain('Ask staff that first')
+    expect((await booking(call)).status).toBe('booking')
   })
 
   it('changes to the more careful model at the yes, and keeps none of its thinking', async () => {

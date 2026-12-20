@@ -252,7 +252,7 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
     const next = script.slice(at).find((line) => line.startsWith('AGENT')) ?? ''
     console.log(`AFTER THE WAIT ${next}`)
     expect(at).toBeGreaterThan(0)
-    expect(next).not.toMatch(/Quillfeather|Friday|sexta|\b(8 ?pm|20)\b/i)
+    expect(next).not.toMatch(/Quillfeather|\d|\btable\b|\bmesa\b|people|pessoas/i)
     expect(next.split(/\s+/).length).toBeLessThan(16)
     if (scene.plan?.spokenLang === 'pt-PT') expect(next).not.toMatch(/of course/i)
   }
@@ -262,7 +262,10 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
     expect(scene.booked).toContain(result?.reason ?? result?.status)
     if (scene.change) {
       const { time, condition } = scene.change
-      expect(changes.some((shown) => (!time || shown.time === time) && (!condition || condition.test(shown.condition)))).toBe(true)
+      const shown = changes.at(-1)
+      expect(shown).toBeDefined()
+      if (time) expect(shown?.time).toBe(time)
+      if (condition) expect(shown?.condition).toMatch(condition)
       if (time && result?.status === 'confirmed') expect(result.time).toBe(time)
     }
     // Deleted from our side, and never given to a model.

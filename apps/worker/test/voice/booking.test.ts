@@ -25,17 +25,10 @@ describe('popup or button', () => {
     expect(texts).toEqual([['One fryer.'], ['Only the satay.'], ['All of them. Also the cake.'], ['Not sure.'], [RESULT_WORDS['en-GB'].unconfirmed]])
   })
 
-  it('does not say the same warning twice', () => {
-    const partial = finding({
-      value: 'partial', text: 'Staff said the peanut soup contains peanuts, and that all dishes can be prepared without them.',
-      caveats: ['The peanut soup contains peanuts.', 'They share one fryer.'],
-    })
-    expect(concerns([ask(partial)], 'en-GB')[0]?.text).toBe(`${partial.text} They share one fryer.`)
-  })
-
   it('never hides a warning because the answer says nearly the same', () => {
     for (const [text, caveat] of [
       ['Staff said there is no risk of cross contamination.', 'Risk of cross contamination.'],
+      ['Staff denied that the kitchen uses nuts, and that peanuts are present.', 'Peanuts are present.'],
       ['Staff did not say the soup contains peanuts.', 'The soup contains peanuts.'],
       ['Staff said that nobody knows if the soup contains peanuts.', 'The soup contains peanuts.'],
     ] as const) {
@@ -50,7 +43,14 @@ describe('popup or button', () => {
 
 it('knows if a sentence names the agreed time', () => {
   for (const text of ['Friday at 8 pm for [NAME]', 'às 20 horas', 'às 20h00', 'at 20:00, for 2']) expect(namesTime(text, '20:00')).toBe(true)
-  for (const text of ["It's [NAME].", 'at 9 pm, for 2', 'Two people, [NAME]']) expect(namesTime(text, '20:00')).toBe(false)
+  for (const text of ["It's [NAME].", 'at 9 pm, for 2', 'Two people, [NAME]', 'at 8 am', 'at 8:30 pm']) expect(namesTime(text, '20:00')).toBe(false)
+})
+
+it('tells morning from evening when the words do', () => {
+  expect(otherTimes('Only at 8 am or 12 pm.', '20:00')).toEqual(['8 am', '12 pm'])
+  expect(otherTimes('12 am', '00:00')).toEqual([])
+  expect(otherTimes('12 pm', '00:00')).toEqual(['12 pm'])
+  expect(otherTimes('At 8:00, then.', '20:00')).toEqual([])
 })
 
 describe('when we must not offer', () => {

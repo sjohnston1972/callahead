@@ -7,17 +7,14 @@ import { localMoment } from './times'
 /** What we ask the restaurant for. Staff can offer something else. */
 export type Terms = { date: string; time: string; partySize: number; condition?: string }
 
-/** Is this warning already a whole statement of the answer? Part of one is not enough: "risk of peanuts" also stands in "there is no risk of peanuts". */
-const repeats = (answer: string, warning: string) =>
-  answer.split(/[.!?;]|, and that /).some((part) => plain(part).replace(/^staff (said|say) (that )?/, '') === plain(warning))
-
 /** What stands between the diner and an easy yes. Empty means a popup. */
 export function concerns(questions: QuestionToCheck[], reading: Language): BookingOffer['concerns'] {
   const words = RESULT_WORDS[reading]
   return questions.flatMap(({ questionId, question, draft }) => {
     const met = draft?.status === 'answered' && draft.value === 'yes'
     if (met && draft.caveats.length === 0) return []
-    const said = !draft ? words.unconfirmed : met ? draft.caveats.join(' ') : [draft.text, ...draft.caveats.filter((caveat) => !repeats(draft.text, caveat))].join(' ')
+    // Every warning stays, also when it seems to repeat the answer. Code cannot tell a repetition from a contradiction.
+    const said = draft ? [...(met ? [] : [draft.text]), ...draft.caveats].join(' ') : words.unconfirmed
     return [{ questionId, text: questionId === 'custom' ? `${words.youAsked(question)} ${said}` : said }]
   })
 }
@@ -47,12 +44,18 @@ export function otherTimes(text: string, agreed: string): string[] {
 /** Does this sentence name the agreed time in digits? */
 export const namesTime = (text: string, agreed: string): boolean => clockTimes(text, agreed).some(({ same }) => same)
 
+/** "8 am" and "20:00" are exact. "8" and "8:00" can be morning or evening, so they fit both. */
 function clockTimes(text: string, agreed: string): { words: string; same: boolean }[] {
-  const minutes = (hours: string, rest = '0') => (Number(hours) * 60 + Number(rest)) % 720
-  const [hours = '', rest] = agreed.split(':')
+  const [hours = 0, minutes = 0] = agreed.split(':').map(Number)
   return [...text.matchAll(CLOCK)]
     .filter((found) => Number(found[1]) < 24)
-    .map((found) => ({ words: found[0].trim(), same: minutes(found[1] ?? '', found[2]) === minutes(hours, rest) }))
+    .map((found) => {
+      const hour = Number(found[1])
+      const half = (found[3] ?? found[4])?.toLowerCase()
+      const exact = half ? (hour % 12) + (half === 'p' ? 12 : 0) : hour
+      const sameHour = half || hour > 12 || hour === 0 ? exact === hours : hour % 12 === hours % 12
+      return { words: found[0].trim(), same: sameHour && Number(found[2] ?? 0) === minutes }
+    })
 }
 
 /** How good an answer is for the diner. */

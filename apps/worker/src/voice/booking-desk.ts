@@ -69,6 +69,8 @@ export type StoredBooking = Omit<Booking, keyof Terms> &
     askAgain?: boolean
     /** We have asked the model once if staff offered something else. */
     askedForOther?: boolean
+    /** We have told the model once that a typed question comes before the end. */
+    askedForQuestion?: boolean
     /** What the agent reported. */
     told?: 'agreed' | BookingReason
     askedForResult?: boolean
@@ -249,10 +251,12 @@ export class BookingDesk {
       } else {
         next = `${
           heard === 'request'
-            ? 'You have already asked staff for this table, and they heard you, so never make the request again unless they ask you to repeat it. If they only want time, in whatever words, such as "two ticks", "bear with me" or "let me grab the book", they have not answered yet: agree in two or three words, in the language of the call, and call hold. A wait such as "two minutes" is not a time or a number of people. If they agree to the table, say the day, the time, the number of people and [NAME] yourself, once, with the time in digits, and ask if that is right. After that yes, call finish_booking with "agreed".'
+            ? 'You have already asked staff for this table, and they heard you, so never make the request again unless they ask you to repeat it. If they only want time, in whatever words, such as "two ticks", "bear with me" or "let me grab the book", they have not answered yet: agree in two or three words, in the language of the call, and call hold. A wait such as "two minutes" is not a time or a number of people. If they agree to the table, say the day, the time, the number of people and [NAME] yourself, once, with the day of the month and the time in digits, and ask if that is right. After that yes, call finish_booking with "agreed".'
             : 'You have already asked staff for this table, and you have already read the booking back. Do not do either again, unless they ask you to repeat it or correct something. If they have just said yes without a condition, in any words, thank them, say goodbye, and call finish_booking with "agreed" and end_call with "completed" in this turn.'
         } If they offer something else, ask them to hold and call propose_change.`
       }
+      // The call's own note says "ask the typed question in this turn". Staff's offer would be lost if that came first.
+      if ((unseen || other) && !booking.worse && this.host.questionWaiting()) next += ' Do this first. The question that the customer typed comes after their decision.'
       const clean = booking.worse || unseen || other ? '' : ' No earlier answer has become worse. Once staff have agreed, never say that it is not booked, or that you cannot confirm it.'
       return `BOOKING: the customer has said YES to exactly this: ${tableInWords(booking)}.${note} If staff offer something different, do not refuse it and do not accept it: the customer may well want it, and you do not know. So never say what the customer needs or would rather have, such as "a table, not stools". The booking is under [NAME], so from now on say nothing about an allergy, an illness, a wheelchair or steps, except what is in their message: the customer has not agreed to have that written beside their name. You do have a phone number and the spelling of the name now. If staff ask, give them: write [PHONE] or [NAME_SPELLED].${clean}\nYOUR NEXT STEP: ${next}`
     }
@@ -273,12 +277,13 @@ export class BookingDesk {
   /**
    * What staff have heard from us since the diner's last yes. An interrupted line keeps only what they heard.
    * The note above changes with it. With the same note in every turn, the agent asked for the same thing again and again.
-   * The name alone is no read-back: "It's [NAME]" may only answer "what was the name again?".
+   * A read-back has the name, the day and the time. "It's [NAME]" or "the 8 pm one for [NAME]" may only answer a question of staff.
    */
   private heard({ booking, transcript }: BookingCall & { booking: StoredBooking }): 'nothing' | 'request' | 'read_back' {
     const named = transcript.slice(booking.since ?? 0).filter(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]'))
     if (!named.length) return 'nothing'
-    return named.slice(1).some(({ text }) => namesTime(text, booking.time)) ? 'read_back' : 'request'
+    const day = new RegExp(`(?<![\\d:])0?${Number(booking.date.slice(8))}(?![\\d:])`)
+    return named.slice(1).some(({ text }) => namesTime(text, booking.time) && day.test(text)) ? 'read_back' : 'request'
   }
 
   /** A time that staff or we named last, and that the diner has not said yes to. Nobody may book that for them. */
@@ -322,8 +327,13 @@ export class BookingDesk {
     if (input.data.result === 'agreed' && booking.worse) {
       return 'Staff have just changed an earlier answer for the worse. Tell them not to book the table, and call finish_booking with "answer_taken_back".'
     }
+    // Once only: if the question was asked without its label, we cannot see that, and the booking must go on.
+    if (input.data.result === 'agreed' && this.host.questionWaiting() && !booking.askedForQuestion) {
+      booking.askedForQuestion = true
+      return 'Not yet: the customer has just typed a question. Ask staff that first.'
+    }
     if (input.data.result === 'agreed' && this.unseen(booking)) {
-      return `Staff have given a warning that the customer has not seen: ${JSON.stringify(this.unseen(booking))} Ask staff to hold, and call propose_change with it as the condition.`
+      return `Staff have given a warning that the customer has not seen: ${JSON.stringify(this.unseen(booking))} Ask staff to hold, and call propose_change with it as the condition. If they have also named another time or day, give that too.`
     }
     if (input.data.result === 'full' && !booking.changes && !booking.askedForOther) {
       booking.askedForOther = true
