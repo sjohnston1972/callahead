@@ -1,3 +1,5 @@
+import { createPortal } from 'react-dom'
+import { TopicIcon } from '../../ui'
 import { TOPICS, type BranchCard, type SearchRequest, type Topic } from '@callahead/contract'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -182,8 +184,7 @@ export function ExploreScreen() {
   const handleCloseLocationDialog = useCallback(() => setLocationDialogOpen(false), [])
   const handleCloseTopicsDialog = useCallback(() => setTopicsDialogOpen(false), [])
 
-  const locationLabel =
-    state.location.mode === 'city' ? state.location.city : t('explore.nearMe')
+  const locationLabel = state.location.mode === 'city' ? state.location.city : t('explore.nearMe')
 
   const hasActiveFilters = state.query.trim().length > 0 || state.topics.length > 0
   const showMedicationWarning = hasSevereAllergyTopic(state.topics)
@@ -223,7 +224,10 @@ export function ExploreScreen() {
       ? searchQuery.error
       : null
 
-  function getErrorDetails(error: unknown, isSessionError = false): {
+  function getErrorDetails(
+    error: unknown,
+    isSessionError = false,
+  ): {
     message: string
     requiresSignIn: boolean
   } {
@@ -312,29 +316,34 @@ export function ExploreScreen() {
     ? getErrorDetails(searchQuery.error, false)
     : null
 
+  const locationSlot = document.getElementById('location-slot')
+  const locationButton = (
+    <button
+      type="button"
+      onClick={() => setLocationDialogOpen(true)}
+      aria-label={t('explore.locationButton', { label: locationLabel })}
+      className="ca-chip inline-flex min-h-12 cursor-pointer items-center gap-2 rounded-full border border-selected-text/30 bg-selected px-4 py-2 text-base font-bold text-selected-text hover:opacity-90"
+    >
+      <PinIcon size={18} />
+      <span>{locationLabel}</span>
+      <ChevronDownIcon size={16} />
+    </button>
+  )
   return (
-    <div className="mx-auto max-w-[1200px] px-5 pt-5">
+    <div className="mx-auto max-w-[1200px] px-5 md:pt-5">
       {/* Page title and location picker */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 tabIndex={-1} className="m-0">
+        <h1 tabIndex={-1} className="sr-only">
           {t('explore.heading')}
         </h1>
 
-        <button
-          type="button"
-          onClick={() => setLocationDialogOpen(true)}
-          aria-label={t('explore.locationButton', { label: locationLabel })}
-          className="ca-chip inline-flex min-h-12 cursor-pointer items-center gap-2 rounded-full border border-selected-text/30 bg-selected px-4 py-2 text-base font-bold text-selected-text hover:opacity-90"
-        >
-          <PinIcon size={18} />
-          <span>{locationLabel}</span>
-          <ChevronDownIcon size={16} />
-        </button>
+        {locationSlot && createPortal(locationButton, locationSlot)}
+        {!locationSlot && locationButton}
       </div>
 
       {/* Labelled search box */}
-      <div className="mt-4">
-        <label htmlFor="restaurant-search" className="mb-1.5 block text-sm font-bold text-ink">
+      <div className="mt-2">
+        <label htmlFor="restaurant-search" className="sr-only">
           {t('explore.searchLabel')}
         </label>
         <div className="relative flex items-center">
@@ -364,15 +373,16 @@ export function ExploreScreen() {
       </div>
 
       {/* Topic filter controls and removable chips */}
-      <section aria-label={t('explore.topicsHeading')} className="mt-4">
+      <section aria-label={t('explore.topicsHeading')} className="mt-2">
         <div className="flex flex-wrap items-center gap-2">
           <Button
+            className="ca-chip"
             ref={chooseTopicsButtonRef}
             variant="secondary"
             onClick={() => setTopicsDialogOpen(true)}
           >
             <SlidersIcon size={18} />
-            <span>{t('explore.editTopics')}</span>
+            <span>{t('layout.topics')}</span>
           </Button>
 
           {state.topics.map((topic) => (
@@ -380,6 +390,7 @@ export function ExploreScreen() {
               key={topic}
               className="ca-chip ca-selected inline-flex min-h-12 items-center gap-1 rounded-full border border-selected-text/35 bg-selected pl-4 pr-1 text-sm font-bold text-selected-text"
             >
+              <TopicIcon topic={topic} size={20} />
               <span>{TOPICS[topic].label}</span>
               <button
                 ref={(node) => {
@@ -441,7 +452,7 @@ export function ExploreScreen() {
 
       {/* Results region: strictly distinguishes loading, error with retry, and empty results */}
       <div
-        className="mt-6"
+        className="mt-2"
         aria-busy={isInitialLoading || searchQuery.isFetching || searchQuery.isFetchingNextPage}
       >
         {isInitialLoading ? (
@@ -496,9 +507,7 @@ export function ExploreScreen() {
                 disabled={searchQuery.isFetchingNextPage}
                 onClick={handleShowMore}
               >
-                {searchQuery.isFetchingNextPage
-                  ? t('explore.loadingMore')
-                  : t('explore.showMore')}
+                {searchQuery.isFetchingNextPage ? t('explore.loadingMore') : t('explore.showMore')}
               </Button>
             }
           />
@@ -611,7 +620,7 @@ export function ExploreScreen() {
         ) : (
           <section aria-labelledby="explore-results-heading">
             <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-              <h2 id="explore-results-heading" className="m-0">
+              <h2 id="explore-results-heading" className="sr-only">
                 {state.location.mode === 'city'
                   ? t('explore.allResultsHeading', { location: state.location.city })
                   : t('explore.allResultsNearHeading')}
@@ -634,7 +643,7 @@ export function ExploreScreen() {
             </div>
 
             {nextPageErrorDetails ? (
-              <div className="mt-6">
+              <div className="mt-2">
                 <ErrorNotice
                   title={t('explore.loadMoreError')}
                   message={nextPageErrorDetails.message}

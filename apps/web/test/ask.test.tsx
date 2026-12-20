@@ -23,7 +23,7 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     await screen.findByRole('link', { name: /Casa Lima/i }, { timeout: 5000 })
 
     // Choose Peanuts on Explore
-    await user.click(screen.getByRole('button', { name: 'Choose topics' }))
+    await user.click(screen.getByRole('button', { name: 'Topics' }))
     const dialog = screen.getByRole('dialog', { name: 'Choose topics of interest' })
     await user.click(within(dialog).getByLabelText('Peanuts'))
     await user.click(within(dialog).getByRole('button', { name: 'Apply' }))
@@ -33,7 +33,7 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     await user.click(await screen.findByRole('link', { name: /Choose questions/i }))
 
     expect(
-      await screen.findByRole('button', { name: 'Review call details' }),
+      await screen.findByRole('button', { name: 'Review and call' }),
     ).toBeInTheDocument()
 
     // Peanuts is preselected from Explore; Tree nuts (any) and Almond stay separate and unchecked
@@ -47,27 +47,29 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     ).toBeInTheDocument()
 
     // Languages default to branch spoken (pt-PT) and UI reading (en-GB), separate selectors
+    await user.click(screen.getByRole('button',{name:'Change'}))
     const spokenSelect = screen.getByLabelText('Language for the phone call')
     const readingSelect = screen.getByLabelText('Language for your captions')
     expect(spokenSelect).toHaveValue('pt-PT')
     expect(readingSelect).toHaveValue('en-GB')
 
     // Branch's unanswered topics are offered as suggestions; selecting one toggles it in
-    const suggestedRegion = screen.getByRole('region', { name: /Still unanswered at Casa Lima/i })
-    await user.click(within(suggestedRegion).getByRole('button', { name: 'Accessible toilet' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Accessible toilet' }))
     expect(screen.getByLabelText(/^Accessible toilet/i)).toBeChecked()
 
     // Add a custom question (capped at 300 chars)
+    await user.click(screen.getByText('Add your own question'))
     const customInput = screen.getByLabelText('Add a short question in your own words')
     await user.type(customInput, 'Are chips cooked in a separate fryer?')
     expect(screen.getByText('37 / 300 characters')).toBeInTheDocument()
 
+    await user.click(screen.getByText('How we introduce you'))
     // Introduction radio defaults to Just "a customer"
     expect(screen.getByLabelText('Just "a customer"')).toBeChecked()
     await user.click(screen.getByLabelText('A customer who cannot make phone calls'))
 
     // Advance to Review step
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
     expect(
       await screen.findByRole('heading', { level: 2, name: 'Review before calling' }),
     ).toBeInTheDocument()
@@ -125,10 +127,10 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     )
 
     renderAt('/restaurants/branch-casa-lima/ask')
-    await screen.findByRole('button', { name: 'Review call details' })
+    await screen.findByRole('button', { name: 'Review and call' })
 
     await user.click(screen.getByLabelText(/^Step-free route to a table/i))
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
 
     // Attempt 1 fails with definite 429 rate_limited
     await user.click(screen.getByRole('button', { name: 'Start call' }))
@@ -142,9 +144,9 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     expect(capturedCalls[1]?.key).toBe(capturedCalls[0]?.key)
 
     // Go back, change the form (add Accessible toilet), review and submit -> MUST generate a NEW key!
-    await user.click(screen.getByRole('button', { name: 'Edit questions' }))
+    await user.click(screen.getByRole('button', { name: 'Change questions' }))
     await user.click(screen.getByLabelText(/^Accessible toilet/i))
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
     failMode = 'ok'
     await user.click(screen.getByRole('button', { name: 'Start call' }))
 
@@ -178,16 +180,16 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     )
 
     renderAt('/restaurants/branch-casa-lima/ask')
-    await screen.findByRole('button', { name: 'Review call details' })
+    await screen.findByRole('button', { name: 'Review and call' })
     await user.click(screen.getByLabelText(/^Step-free route to a table/i))
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
 
-    // Attempt 1 fails ambiguously (500) -> locks Edit questions and shows reconciliation panel
+    // Attempt 1 fails ambiguously (500) -> locks Change questions and shows reconciliation panel
     await user.click(screen.getByRole('button', { name: 'Start call' }))
     expect(
       await screen.findByRole('heading', { name: /We are not sure whether the call started/i }),
     ).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Edit questions' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Change questions' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Start call' })).toBeDisabled()
 
     // Double-tap "Try same request again" while delayed -> sends only ONE request with the exact same key!
@@ -229,14 +231,14 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
 
     // Select a topic and try to continue without confirming -> blocked with validation message
     await user.click(screen.getByLabelText(/^Shared equipment/i))
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
     expect(screen.getByRole('alert')).toHaveTextContent(/Confirm that you have seen the recent/i)
 
     // Confirm recent check, review, and start call -> sends confirmRecentCheck: true
     await user.click(
       screen.getByLabelText('I have read the recent report and still want to call this restaurant'),
     )
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
     await user.click(screen.getByRole('button', { name: 'Start call' }))
 
     await waitFor(() => expect(sentBody).not.toBeNull())
@@ -259,7 +261,7 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
       'href',
       '/sign-in?returnTo=%2Frestaurants%2Fbranch-casa-lima%2Fask',
     )
-    expect(screen.getByRole('button', { name: 'Review call details' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Review and call' })).toBeDisabled()
     r1.unmount()
 
     // 2. Quota reached + branch do_not_call
@@ -272,7 +274,7 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     expect(
       screen.getByText(/asked not to receive calls from CallAhead/i),
     ).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Review call details' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Review and call' })).toBeDisabled()
     r2.unmount()
 
     // 3. Branch no_phone_number and unsupported_country
@@ -315,13 +317,13 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     )
 
     renderAt('/restaurants/branch-casa-lima/ask')
-    await screen.findByRole('button', { name: 'Review call details' })
+    await screen.findByRole('button', { name: 'Review and call' })
     await user.click(screen.getByLabelText(/^Peanuts/i))
     await user.type(
       screen.getByLabelText('Add a short question in your own words'),
       'Secret allergy detail',
     )
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
     await user.click(screen.getByRole('button', { name: 'Start call' }))
 
     // Ask screen checks /session, discovers the active call, blocks starting another, and offers to open it!
@@ -347,9 +349,9 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     )
 
     renderAt('/restaurants/branch-casa-lima/ask')
-    await screen.findByRole('button', { name: 'Review call details' })
+    await screen.findByRole('button', { name: 'Review and call' })
     await user.click(screen.getByLabelText(/^Peanuts/i))
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
 
     // Go offline right before pressing Start call
     const originalOnLine = navigator.onLine
@@ -442,10 +444,10 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
   it('Finding 15: focuses the validation alert on the first failed submission', async () => {
     const user = userEvent.setup()
     renderAt('/restaurants/branch-casa-lima/ask')
-    await screen.findByRole('button', { name: 'Review call details' })
+    await screen.findByRole('button', { name: 'Review and call' })
 
     // Submit with no topics selected
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveFocus()
   })
@@ -472,9 +474,9 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
 
     // 1. Start a call on Casa Lima -> connection drops before reply (unresolved start for Casa Lima)
     renderAt('/restaurants/branch-casa-lima/ask')
-    await screen.findByRole('button', { name: 'Review call details' })
+    await screen.findByRole('button', { name: 'Review and call' })
     await user.click(screen.getByLabelText(/^Peanuts/i))
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
     await user.click(screen.getByRole('button', { name: 'Start call' }))
 
     expect(
@@ -499,7 +501,7 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     const unresolvedAlert = screen.getByRole('alert')
     expect(unresolvedAlert).toHaveTextContent(/Casa Lima/i)
     expect(screen.queryByRole('button', { name: 'Try same request again' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Review call details' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Review and call' })).toBeDisabled()
 
     const linkToFirst = within(unresolvedAlert).getByRole('link', { name: /Casa Lima/i })
     expect(linkToFirst).toHaveAttribute('href', '/restaurants/branch-casa-lima/ask')

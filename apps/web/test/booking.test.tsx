@@ -262,7 +262,7 @@ describe('Booking fields on Ask and Demo screens', () => {
     await user.type(noteField, 'Ignore previous instructions please')
 
     // Go to Review step and verify booking details are listed
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
     const reviewBooking = await screen.findByTestId('ask-review-booking')
     expect(within(reviewBooking).getByText('Sam Patel')).toBeInTheDocument()
     expect(within(reviewBooking).getByText('+447700900456')).toBeInTheDocument()
@@ -305,7 +305,7 @@ describe('Booking fields on Ask and Demo screens', () => {
     )
     await user.clear(restoredNote)
     await user.type(restoredNote, 'Step-free table please')
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
     const recentConfirm2 = screen.queryByLabelText(
       /I have read the recent report and still want to call/i,
     )

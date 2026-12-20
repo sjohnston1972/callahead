@@ -453,8 +453,12 @@ describe('Live call screen (/calls/:id/live)', () => {
     renderLiveWithAdapter('call-fu-1', stream.adapter)
     await screen.findByText('Casa Lima')
 
+    await user.click(screen.getByRole('button', {name:'Type a follow-up'}))
+    await user.type(screen.getByLabelText('Ask a follow-up question'), 'Is the fryer shared?')
+    await user.click(screen.getByRole('button',{name:'Close'}))
+    await user.click(screen.getByRole('button',{name:'Type a follow-up'}))
     const input = screen.getByLabelText('Ask a follow-up question')
-    await user.type(input, 'Is the fryer shared?')
+    expect(input).toHaveValue('Is the fryer shared?')
     await user.click(screen.getByRole('button', { name: 'Send' }))
 
     // Ambiguous 500 preserves text and says delivery could not be confirmed (NOT "Not asked")
@@ -914,6 +918,7 @@ describe('Live call screen (/calls/:id/live)', () => {
     expect(screen.getByText('Casa Lima caption')).toBeInTheDocument()
 
     // Type a draft and click the ActiveCallBanner link to /calls/call-b/live
+    await user.click(screen.getByRole('button', {name:'Type a follow-up'}))
     await user.type(screen.getByLabelText('Ask a follow-up question'), 'Draft for Casa Lima')
     await user.click(await screen.findByRole('link', { name: 'Return to live call' }))
 
@@ -962,6 +967,7 @@ describe('Live call screen (/calls/:id/live)', () => {
     await screen.findByText('Casa Lima')
 
     // 1. Early SSE 'spoken' event arrives BEFORE HTTP reply returns messageId!
+    await user.click(screen.getByRole('button', {name:'Type a follow-up'}))
     const input = screen.getByLabelText('Ask a follow-up question')
     await user.type(input, 'Early event question?')
     await user.click(screen.getByRole('button', { name: 'Send' }))
@@ -1206,6 +1212,7 @@ describe('Live call screen (/calls/:id/live)', () => {
     window.dispatchEvent(new Event('offline'))
 
     try {
+      await user.click(screen.getByRole('button', {name:'Type a follow-up'}))
       const input = screen.getByLabelText('Ask a follow-up question')
       await user.type(input, 'Offline question?')
       await user.click(screen.getByRole('button', { name: 'Send' }))
@@ -1297,6 +1304,8 @@ describe('Live call screen (/calls/:id/live)', () => {
     const stream = createManualStreamAdapter()
     renderLiveWithAdapter('call-sr-replace', stream.adapter)
     await screen.findByText('Casa Lima')
+    // The snapshot can paint before the stream subscribes. Earlier events replay asynchronously.
+    await waitFor(() => expect(stream.subscribedAfterSeq).toBe(2))
 
     const captionLog = screen.getByTestId('live-caption-announcements')
 
@@ -1467,6 +1476,7 @@ describe('Live call screen (/calls/:id/live)', () => {
     )
 
     await screen.findByText('Casa Lima')
+    await user.click(screen.getByRole('button', {name:'Type a follow-up'}))
     const input = screen.getByLabelText('Ask a follow-up question')
     await user.type(input, 'Keep my draft text please?')
     await user.click(screen.getByRole('button', { name: 'Send' }))

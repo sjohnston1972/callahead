@@ -276,7 +276,7 @@ describe('Explore screen', () => {
     expect(searchInput).toHaveValue('')
 
     // Select two topics: Peanuts and Sesame.
-    await user.click(screen.getByRole('button', { name: 'Choose topics' }))
+    await user.click(screen.getByRole('button', { name: 'Topics' }))
     const dialog = screen.getByRole('dialog', { name: 'Choose topics of interest' })
     await user.click(within(dialog).getByLabelText('Peanuts'))
     await user.click(within(dialog).getByLabelText('Sesame'))
@@ -293,10 +293,10 @@ describe('Explore screen', () => {
 
     // Removing the last remaining chip returns focus to Choose topics (Finding 12).
     await user.click(screen.getByRole('button', { name: 'Remove Sesame filter' }))
-    expect(screen.getByRole('button', { name: 'Choose topics' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Topics' })).toHaveFocus()
 
     // Verify Peanuts filter separates Matching reports and Not yet checked groups.
-    await user.click(screen.getByRole('button', { name: 'Choose topics' }))
+    await user.click(screen.getByRole('button', { name: 'Topics' }))
     const dialog2 = screen.getByRole('dialog', { name: 'Choose topics of interest' })
     await user.click(within(dialog2).getByLabelText('Peanuts'))
     await user.click(within(dialog2).getByRole('button', { name: 'Apply' }))
@@ -313,7 +313,7 @@ describe('Explore screen', () => {
 
     // Clear filters returns focus to Choose topics.
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
-    expect(screen.getByRole('button', { name: 'Choose topics' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Topics' })).toHaveFocus()
     await waitFor(() => {
       expect(
         screen.queryByRole('region', { name: 'Not yet checked for all selected topics' }),

@@ -119,7 +119,7 @@ test.describe('W1 accessibility and layout across viewports', () => {
       await page.setViewportSize({ width: vp.width, height: vp.height })
       await page.goto('/restaurants/branch-casa-lima')
       await expect(page.getByRole('heading', { level: 1, name: /Casa Lima/i })).toBeVisible()
-      await expect(page.getByText('Guide found')).toBeVisible()
+      await expect(page.getByText('Allergen guide found')).toBeVisible()
 
       await expectNoHorizontalScroll(page)
       await expectHeaderControlsDoNotOverlapOrClip(page)
@@ -162,16 +162,16 @@ test.describe('W1 accessibility and layout across viewports', () => {
     await page.goto('/')
     await expect(page.getByRole('link', { name: /Casa Lima/i })).toBeVisible()
 
-    await page.getByRole('button', { name: 'Choose topics' }).click()
+    await page.getByRole('button', { name: 'Topics' }).click()
     const dialog = page.getByRole('dialog', { name: 'Choose topics of interest' })
     const peanutsLabel = dialog.locator('label[for="filter-topic-peanuts"]')
 
     // Unchecked row must not render a checkmark SVG icon.
-    await expect(peanutsLabel.locator('svg')).toHaveCount(0)
+    await expect(peanutsLabel.locator('.ca-checkbox-box svg')).toHaveCount(0)
 
     await peanutsLabel.click()
     // Checked row renders the checkmark SVG icon.
-    await expect(peanutsLabel.locator('svg')).toHaveCount(1)
+    await expect(peanutsLabel.locator('.ca-checkbox-box svg')).toHaveCount(1)
   })
 })
 
@@ -203,8 +203,8 @@ test.describe('W1 core user journeys', () => {
     await expect(heading).toBeVisible()
     await expect(heading).toBeFocused()
 
-    // Reach "Read the PDF as text" solely via Tab (no programmatic focus; Weak test #2).
-    const pdfButton = page.getByRole('button', { name: /Read the PDF as text/i })
+    // Reach "Read as text" solely via Tab (no programmatic focus; Weak test #2).
+    const pdfButton = page.getByRole('button', { name: /Read as text/i })
     for (let i = 0; i < 30; i++) {
       if (await pdfButton.evaluate((el) => el === document.activeElement)) {
         break
@@ -316,7 +316,7 @@ test.describe('W1 core user journeys', () => {
     await page.goto('/')
     await expect(page.getByRole('link', { name: /Casa Lima/i })).toBeVisible()
 
-    await page.getByRole('button', { name: 'Choose topics' }).click()
+    await page.getByRole('button', { name: 'Topics' }).click()
     const dialog = page.getByRole('dialog', { name: 'Choose topics of interest' })
     await dialog.locator('label[for="filter-topic-peanuts"]').click()
     await dialog.getByRole('button', { name: 'Apply' }).click()

@@ -127,7 +127,7 @@ async function fillAndStartAskBookingCall(
     }
   }
 
-  await page.getByRole('button', { name: 'Review call details' }).click()
+  await page.getByRole('button', { name: 'Review and call' }).click()
   const reviewBooking = page.getByTestId('ask-review-booking')
   await expect(reviewBooking).toBeVisible()
   await expect(reviewBooking).toContainText(`${firstName} ${lastName}`)

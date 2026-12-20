@@ -150,7 +150,7 @@ describe('Codex W3 review regression tests (Findings 1-18)', () => {
     renderAt('/restaurants/branch-casa-lima/ask')
     const accessibleToilet = await screen.findByLabelText(/^Accessible toilet/i)
     await user.click(accessibleToilet)
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
 
     // Now on Step 2 Review showing ONLY Accessible toilet
     expect(await screen.findByRole('heading', { level: 2, name: 'Review before calling' })).toBeInTheDocument()
@@ -622,11 +622,11 @@ describe('Codex W3 review regression tests (Findings 1-18)', () => {
     })
 
     renderAt('/calls/call-old-90d/share')
-    expect(await screen.findByRole('button', { name: 'Preview public report' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Preview report' })).toBeInTheDocument()
     expect(screen.getAllByText('May be out of date').length).toBeGreaterThan(0)
 
     await user.click(screen.getByLabelText(/Step-free route to a table/i))
-    await user.click(screen.getByRole('button', { name: 'Preview public report' }))
+    await user.click(screen.getByRole('button', { name: 'Preview report' }))
 
     const previewCard = await screen.findByTestId('public-report-preview')
     expect(within(previewCard).getByText('May be out of date')).toBeInTheDocument()
@@ -714,7 +714,7 @@ describe('Codex W3 review regression tests (Findings 1-18)', () => {
       await screen.findByText(/signed in with a demo session, which can only place demo calls/i),
     ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open Demo page' })).toHaveAttribute('href', '/demo')
-    expect(screen.getByRole('button', { name: 'Review call details' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Review and call' })).toBeDisabled()
     rendered.unmount()
 
     // 3. Starting a second demo call while one is already active returns 409 conflict
@@ -922,7 +922,7 @@ describe('Second round recheck fixes (Outstanding problems 1-8)', () => {
 
     const askRender = renderAt('/restaurants/branch-casa-lima/ask')
     await user.click(await screen.findByLabelText(/^Peanuts/i))
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
     expect(
       await screen.findByRole('heading', { level: 2, name: 'Review before calling' }),
     ).toBeInTheDocument()
@@ -1015,7 +1015,7 @@ describe('Second round recheck fixes (Outstanding problems 1-8)', () => {
 
     await user.click(recentCheckbox)
     await user.click(screen.getByLabelText(/^Peanuts/i))
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
 
     expect(
       await screen.findByRole('heading', { level: 2, name: 'Review before calling' }),
@@ -1029,7 +1029,7 @@ describe('Second round recheck fixes (Outstanding problems 1-8)', () => {
     expect(lockedCheckbox).toBeChecked()
 
     // Returning to editing re-enables the checkbox; unticking blocks advancing to Review again
-    await user.click(screen.getByRole('button', { name: 'Edit questions' }))
+    await user.click(screen.getByRole('button', { name: 'Change questions' }))
     const editableCheckbox = await screen.findByLabelText(
       /I have read the recent report and still want to call this restaurant/i,
     )
@@ -1037,7 +1037,7 @@ describe('Second round recheck fixes (Outstanding problems 1-8)', () => {
     await user.click(editableCheckbox)
     expect(editableCheckbox).not.toBeChecked()
 
-    await user.click(screen.getByRole('button', { name: 'Review call details' }))
+    await user.click(screen.getByRole('button', { name: 'Review and call' }))
     expect(
       await screen.findByText(/Confirm that you have seen the recent phone report/i),
     ).toBeInTheDocument()

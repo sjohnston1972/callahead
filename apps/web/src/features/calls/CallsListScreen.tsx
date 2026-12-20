@@ -1,3 +1,4 @@
+import emptyCalls from '../../assets/empty-calls.webp'
 import { isTerminalState, type CallListItem } from '@callahead/contract'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -14,14 +15,7 @@ import {
   withdrawReport,
 } from '../../api'
 import { formatLocalDateTime, generateClientId } from '../../lib/format'
-import {
-  Button,
-  Dialog,
-  EmptyState,
-  ErrorNotice,
-  LinkButton,
-  StatusBadge,
-} from '../../ui'
+import { Button, Dialog, EmptyState, ErrorNotice, LinkButton, StatusBadge } from '../../ui'
 
 export function CallsListScreen() {
   const { t } = useTranslation()
@@ -205,10 +199,11 @@ export function CallsListScreen() {
         </h1>
         <div className="mt-5">
           <EmptyState
+            image={emptyCalls}
             title={t('calls.guestTitle')}
             description={t('calls.guestDescription')}
             action={
-              <LinkButton to={buildSignInPath('/calls')} variant="primary">
+              <LinkButton to={buildSignInPath('/calls')} variant="ghost">
                 {t('common.signIn')}
               </LinkButton>
             }
@@ -241,41 +236,45 @@ export function CallsListScreen() {
       <article
         key={call.id}
         data-call-id={call.id}
-        className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-4"
+        className="call-row relative border-b border-border-subtle py-3"
       >
-        <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
             <h3 className="m-0 text-lg font-bold text-ink">{call.branch.name}</h3>
-            <p className="mt-0.5 mb-0 text-sm text-ink-secondary">{call.branch.address}</p>
+            <p className="sr-only">{call.branch.address}</p>{' '}
+            <div className="space-y-1 text-sm">
+              <p className="m-0 font-semibold text-ink">
+                <span>{t(`callState.${call.state}`)}</span>
+                {call.statusDetail ? (
+                  <span className="font-normal text-ink-secondary"> ({call.statusDetail})</span>
+                ) : null}
+              </p>
+              {isScheduled && call.scheduledFor ? (
+                <p className="m-0 font-semibold text-selected-text">
+                  {t('callState.scheduledFor', {
+                    time: formatLocalDateTime(call.scheduledFor, call.branch.timeZone),
+                  })}
+                </p>
+              ) : null}
+              <p className="m-0 text-ink-secondary">{formattedDateTime}</p>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             {kindLabel ? <StatusBadge label={kindLabel} tone="selected" icon="info" /> : null}
             <StatusBadge
               label={visibilityLabel}
               tone={call.sharing.status === 'published' ? 'positive' : 'neutral'}
               icon={call.sharing.status === 'published' ? 'check' : 'none'}
             />
+            {!isActive && (
+              <span aria-hidden="true" className="text-2xl">
+                ›
+              </span>
+            )}
           </div>
         </div>
 
-        <div className="space-y-1 text-sm">
-          <p className="m-0 font-semibold text-ink">
-            <span>{t(`callState.${call.state}`)}</span>
-            {call.statusDetail ? (
-              <span className="font-normal text-ink-secondary"> ({call.statusDetail})</span>
-            ) : null}
-          </p>
-          {isScheduled && call.scheduledFor ? (
-            <p className="m-0 font-semibold text-selected-text">
-              {t('callState.scheduledFor', {
-                time: formatLocalDateTime(call.scheduledFor, call.branch.timeZone),
-              })}
-            </p>
-          ) : null}
-          <p className="m-0 text-ink-secondary">{formattedDateTime}</p>
-        </div>
-
-        <div className="flex flex-wrap gap-2.5 pt-1">
+        <div className="flex flex-wrap gap-2.5">
           {isActive ? (
             <>
               <LinkButton to={`/calls/${call.id}/live`} variant="primary">
@@ -293,8 +292,10 @@ export function CallsListScreen() {
             </>
           ) : (
             <>
-              <LinkButton to={`/calls/${call.id}`} variant="secondary">
-                {t('calls.openSummary')}
+              <LinkButton to={`/calls/${call.id}`} className="open-call" variant="ghost">
+                <span className="sr-only">
+                  {t('calls.openSummary')} {call.branch.name}
+                </span>
               </LinkButton>
               {call.sharing.status === 'published' && call.sharing.reportId ? (
                 <Button
@@ -350,7 +351,7 @@ export function CallsListScreen() {
                 message={isUnauthorized ? t('errors.signInRequired') : t('calls.errorBody')}
                 action={
                   isUnauthorized ? (
-                    <LinkButton to={buildSignInPath('/calls')} variant="primary">
+                    <LinkButton to={buildSignInPath('/calls')} variant="ghost">
                       {t('common.signIn')}
                     </LinkButton>
                   ) : undefined
@@ -365,6 +366,7 @@ export function CallsListScreen() {
       ) : allCalls.length === 0 ? (
         <div className="mt-5">
           <EmptyState
+            image={emptyCalls}
             title={t('calls.emptyTitle')}
             description={t('calls.emptyDescription')}
             action={
@@ -383,7 +385,7 @@ export function CallsListScreen() {
                   {t('calls.activeHeading')}
                 </h2>
               </div>
-              <div className="space-y-3">{activeCalls.map(renderCallCard)}</div>
+              <div>{activeCalls.map(renderCallCard)}</div>
             </section>
           ) : null}
 
@@ -394,7 +396,7 @@ export function CallsListScreen() {
                   {t('calls.pastHeading')}
                 </h2>
               </div>
-              <div className="space-y-3">{pastCalls.map(renderCallCard)}</div>
+              <div>{pastCalls.map(renderCallCard)}</div>
             </section>
           ) : null}
 

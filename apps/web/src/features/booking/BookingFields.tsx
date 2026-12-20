@@ -1,7 +1,7 @@
 import type { RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { buildE164PhoneNumber, DEMO_COUNTRIES } from '../../lib/demoPhone'
-import { CheckboxRow, InfoIcon } from '../../ui'
+import { TopicIcon, CheckboxRow, InfoIcon } from '../../ui'
 import {
   BOOKING_MAX_PARTY_SIZE,
   BOOKING_MIN_PARTY_SIZE,
@@ -81,7 +81,7 @@ export function BookingFields({
       aria-labelledby={`${idPrefix}-booking-heading`}
       className="ca-card flex flex-col gap-4 rounded-2xl border border-border-subtle bg-surface p-4"
     >
-      <div className="ca-band rounded-xl bg-section-band px-3.5 py-2.5">
+      <div className="sr-only">
         <h2 id={`${idPrefix}-booking-heading`} className="m-0 text-lg font-bold text-ink">
           {t('booking.sectionHeading')}
         </h2>
@@ -90,7 +90,7 @@ export function BookingFields({
       <CheckboxRow
         id={toggleId}
         label={t('booking.toggleLabel')}
-        description={t('booking.toggleDescription')}
+        icon={<TopicIcon topic="calendar"/>}
         checked={draft.enabled}
         disabled={disabled}
         onChange={(checked) => onChange({ enabled: checked })}
@@ -98,6 +98,7 @@ export function BookingFields({
 
       {draft.enabled ? (
         <div className="flex flex-col gap-4 pt-1">
+          <p>{t("booking.toggleDescription")}</p>
           {/* Date, time, and people in the restaurant's local time zone */}
           <p className="m-0 text-sm font-semibold text-ink-secondary">
             {t('booking.restaurantLocalTimeHint', { zone: zoneShort })}

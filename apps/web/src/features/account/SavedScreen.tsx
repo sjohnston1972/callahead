@@ -1,3 +1,4 @@
+import emptySaved from '../../assets/empty-saved.webp'
 import { isTerminalState } from '@callahead/contract'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -81,7 +82,7 @@ export function SavedScreen() {
 
       {/* Saved restaurants list */}
       <section aria-labelledby="saved-restaurants-heading" className="mt-6 space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="ca-band rounded-xl bg-section-band flex flex-wrap items-baseline justify-between gap-2">
           <h2 id="saved-restaurants-heading" className="m-0">
             {t('saved.listHeading')}
           </h2>
@@ -97,6 +98,7 @@ export function SavedScreen() {
 
         {savedIds.length === 0 ? (
           <EmptyState
+            image={emptySaved}
             title={t('saved.emptyTitle')}
             description={t('saved.emptyDescription')}
             action={
@@ -210,7 +212,7 @@ export function SavedScreen() {
           <div className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-4">
             <p className="m-0 text-sm text-ink-secondary">{t('saved.pastSummariesGuestBody')}</p>
             <div className="flex flex-wrap gap-2.5">
-              <LinkButton to={buildSignInPath('/saved')} variant="primary">
+              <LinkButton to={buildSignInPath('/saved')} variant="ghost">
                 {t('common.signIn')}
               </LinkButton>
               <LinkButton to="/calls" variant="secondary">
@@ -242,7 +244,7 @@ export function SavedScreen() {
               return (
                 <article
                   key={call.id}
-                  className="ca-card flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-subtle bg-surface p-4"
+                  className="call-row relative flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle py-3 pr-10"
                 >
                   <div className="min-w-0 flex-1">
                     <h3 className="m-0 text-base font-bold text-ink">{call.branch.name}</h3>
@@ -250,8 +252,8 @@ export function SavedScreen() {
                       {formatLocalDateTime(timestamp, call.branch.timeZone)}
                     </p>
                   </div>
-                  <LinkButton to={`/calls/${call.id}`} variant="secondary">
-                    {t('calls.openSummary')}
+                  <LinkButton to={`/calls/${call.id}`} variant="ghost" className="open-call">
+                    <span className="sr-only">{t('calls.openSummary')} {call.branch.name}</span>
                   </LinkButton>
                 </article>
               )

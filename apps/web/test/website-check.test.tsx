@@ -22,7 +22,7 @@ describe('Website check screen and app routes', () => {
     renderAt('/restaurants/branch-casa-lima')
 
     expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
-    expect(screen.getByText('Guide found')).toBeInTheDocument()
+    expect(screen.getByText('Allergen guide found')).toBeInTheDocument()
 
     // Required SPEC section 13 warning word for word.
     expect(
@@ -33,7 +33,7 @@ describe('Website check screen and app routes', () => {
 
     // Evidence headings in required order: Website, Staff reports, Community corrections, Google listing.
     const headings = screen.getAllByRole('heading', { level: 2 }).map((el) => el.textContent)
-    const websiteIdx = headings.indexOf('Website')
+    const websiteIdx = headings.indexOf('What the guide says')
     const staffIdx = headings.indexOf('Staff reports')
     const communityIdx = headings.indexOf('Community corrections')
     const googleIdx = headings.indexOf('Google listing')
@@ -44,10 +44,11 @@ describe('Website check screen and app routes', () => {
     expect(googleIdx).toBeGreaterThan(communityIdx)
 
     // Claim includes PDF page source link and Portuguese lang markup (Finding 19).
-    expect(screen.getByRole('link', { name: /View source \(Page 2\)/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Page 2.*Peanuts.*opens the source/i })).toHaveAttribute(
       'href',
       'https://casalima.example.com/allergens.pdf',
     )
+    await user.click(screen.getAllByText('Original words')[0] as HTMLElement)
     const ptSnippet = screen.getByText(/Tarte de amêndoa e amendoim/)
     expect(ptSnippet).toHaveAttribute('lang', 'pt-PT')
 
@@ -55,13 +56,13 @@ describe('Website check screen and app routes', () => {
     const unansweredSection = screen.getByRole('region', { name: 'Still unanswered' })
     const peanutsItem = within(unansweredSection)
       .getByText('Peanuts')
-      .closest('li')
+      .closest('label')
     expect(peanutsItem).not.toBeNull()
     expect(peanutsItem).toHaveTextContent('Mentioned on the website. Not confirmed by staff.')
 
     const menuItem = within(unansweredSection)
       .getByText('Allergen menu')
-      .closest('li')
+      .closest('label')
     expect(menuItem).not.toBeNull()
     expect(menuItem).toHaveTextContent('Mentioned on the website. Not confirmed by staff.')
 
@@ -70,8 +71,8 @@ describe('Website check screen and app routes', () => {
       screen.getByText('From the Google listing. Not checked by CallAhead.'),
     ).toBeInTheDocument()
 
-    // Read the PDF as text opens accessible dialog with extracted pages and pt-PT lang attribute.
-    await user.click(screen.getByRole('button', { name: /Read the PDF as text/i }))
+    // Read as text opens accessible dialog with extracted pages and pt-PT lang attribute.
+    await user.click(screen.getByRole('button', { name: /Read as text/i }))
     const dialog = screen.getByRole('dialog', { name: 'Allergen PDF text' })
     expect(within(dialog).getByText('Page 2')).toBeInTheDocument()
     const pdfParagraph = within(dialog).getByText(/Tarte de amêndoa e amendoim/i)
@@ -129,8 +130,8 @@ describe('Website check screen and app routes', () => {
     expect(screen.getByText("Couldn't check")).toBeInTheDocument()
     expect(screen.getByText('May be out of date')).toBeInTheDocument()
     expect(
-      screen.getByRole('img', { name: 'Illustration for Marisqueira Tejo' }),
-    ).toBeInTheDocument()
+      screen.queryByRole('img'),
+    ).not.toBeInTheDocument()
 
     const unansweredSection = screen.getByRole('region', { name: 'Still unanswered' })
     expect(within(unansweredSection).getByText('Step-free route to a table')).toBeInTheDocument()
@@ -285,7 +286,7 @@ describe('Website check screen and app routes', () => {
       await vi.advanceTimersByTimeAsync(4100)
     })
     expect(getCalls).toBe(4)
-    expect(screen.getByText('Guide found')).toBeInTheDocument()
+    expect(screen.getByText('Allergen guide found')).toBeInTheDocument()
     // Persistent polite status region announces completion (Finding 13).
     expect(screen.getByTestId('website-check-live-status')).toHaveTextContent(
       'Website check finished: Guide found.',
@@ -348,7 +349,7 @@ describe('Website check screen and app routes', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100)
     })
-    expect(screen.getByText('Guide found')).toBeInTheDocument()
+    expect(screen.getByText('Allergen guide found')).toBeInTheDocument()
     run3.unmount()
   })
 
@@ -359,17 +360,17 @@ describe('Website check screen and app routes', () => {
 
     // Wait for initial session to settle, then expire it on the mock server.
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Check website again' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
     })
     expireMockSession()
 
-    const checkBtn = screen.getByRole('button', { name: 'Check website again' })
+    const checkBtn = screen.getByRole('button', { name: 'Check again' })
     await user.click(checkBtn)
 
     // Must NOT auto-replay; shows refreshed-session notice so the user presses the button again.
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/session expired and has been refreshed/i)
-    expect(screen.getByText('Guide found')).toBeInTheDocument()
+    expect(screen.getByText('Allergen guide found')).toBeInTheDocument()
 
     // Pressing again now succeeds with the refreshed token!
     await user.click(checkBtn)
@@ -389,7 +390,7 @@ describe('Website check screen and app routes', () => {
 
     const first = renderAt('/restaurants/branch-casa-lima')
     expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Check website again' }))
+    await user.click(screen.getByRole('button', { name: 'Check again' }))
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/Sign in to continue/i)
@@ -436,23 +437,23 @@ describe('Website check screen and app routes', () => {
     const user = userEvent.setup()
     renderAt('/')
 
-    // Cantina Príncipe starts as "Not checked yet" on Explore.
+    // Cantina Príncipe starts as "Website not checked yet" on Explore.
     const principeLink = await screen.findByRole('link', { name: /Cantina Príncipe/i })
     const principeCard = principeLink.closest('article')
     if (!principeCard) throw new Error('Missing Cantina Príncipe card')
-    expect(within(principeCard).getByText('Not checked yet')).toBeInTheDocument()
+    expect(within(principeCard).getByText('Website not checked yet')).toBeInTheDocument()
 
     // Open Cantina Príncipe -> auto-check starts and resolves to Guide found.
     await user.click(principeLink)
-    expect(await screen.findByText('Guide found', {}, { timeout: 6000 })).toBeInTheDocument()
+    expect(await screen.findByText('Allergen guide found', {}, { timeout: 6000 })).toBeInTheDocument()
 
     // Navigate back to Explore immediately (within 30s staleTime).
     await user.click(screen.getByRole('link', { name: 'Explore' }))
     const updatedLink = await screen.findByRole('link', { name: /Cantina Príncipe/i })
     const updatedCard = updatedLink.closest('article')
     if (!updatedCard) throw new Error('Missing updated Cantina Príncipe card')
-    expect(within(updatedCard).getByText('Guide found')).toBeInTheDocument()
-    expect(within(updatedCard).queryByText('Not checked yet')).not.toBeInTheDocument()
+    expect(within(updatedCard).getByText('Allergen guide found')).toBeInTheDocument()
+    expect(within(updatedCard).queryByText('Website not checked yet')).not.toBeInTheDocument()
   })
 
   it('moves focus to the final h1 even when branch loading takes longer than 3 seconds (Finding 11)', async () => {
@@ -499,7 +500,7 @@ describe('Website check screen and app routes', () => {
     renderAt('/')
     await screen.findByRole('link', { name: /Casa Lima/i })
 
-    await user.click(screen.getByRole('button', { name: 'Choose topics' }))
+    await user.click(screen.getByRole('button', { name: 'Topics' }))
     const dialog = screen.getByRole('dialog', { name: 'Choose topics of interest' })
     await user.click(within(dialog).getByLabelText('Sesame'))
     await user.click(within(dialog).getByRole('button', { name: 'Apply' }))
@@ -518,7 +519,7 @@ describe('Website check screen and app routes', () => {
     expect(
       await screen.findByRole('heading', { level: 1, name: /Ask the restaurant/i }),
     ).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Review call details' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Review and call' })).toBeInTheDocument()
 
     // Saved route is now implemented.
     await user.click(screen.getByRole('link', { name: 'Saved' }))
@@ -526,6 +527,19 @@ describe('Website check screen and app routes', () => {
       await screen.findByRole('heading', { level: 1, name: 'Saved restaurants' }),
     ).toBeInTheDocument()
     expect(screen.getByText(/Saved restaurants are kept on this device only/i)).toBeInTheDocument()
+  })
+
+  it('carries the website checkboxes into Ask without adding the other suggestions', async () => {
+    const user = userEvent.setup()
+    renderAt('/restaurants/branch-casa-lima')
+    const section = await screen.findByRole('region',{name:'Still unanswered'})
+    await user.click(within(section).getByLabelText(/^Peanuts/))
+    await user.click(within(section).getByLabelText('Accessible toilet'))
+    await user.click(screen.getByRole('link',{name:'Choose questions'}))
+    await screen.findByRole('button',{name:'Review and call'})
+    expect(screen.getByLabelText('Peanuts')).toBeChecked()
+    expect(screen.getByLabelText('Accessible toilet')).toBeChecked()
+    expect(screen.getByLabelText('Shared equipment')).not.toBeChecked()
   })
 
   it('renders not-found screen for unknown paths', () => {

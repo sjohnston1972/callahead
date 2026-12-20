@@ -242,7 +242,7 @@ export function SignInScreen() {
         : t('auth.signedInGeneric')
 
     return (
-      <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+      <div className="mx-auto max-w-[680px] px-5 pb-10">
         <h1 tabIndex={-1} className="m-0">
           {t('signIn.heading')}
         </h1>
@@ -269,7 +269,7 @@ export function SignInScreen() {
   }
 
   return (
-    <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+    <div className="mx-auto max-w-[680px] px-5 pb-10">
       <h1 tabIndex={-1} className="m-0">
         {t('signIn.heading')}
       </h1>

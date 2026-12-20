@@ -1,9 +1,4 @@
-import {
-  TOPICS,
-  type Language,
-  type Preferences,
-  type Topic,
-} from '@callahead/contract'
+import { TOPICS, type Language, type Preferences, type Topic } from '@callahead/contract'
 import { useMutation } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -20,6 +15,8 @@ import { usePreferences } from '../../app/PreferencesContext'
 import { formatLanguageName, hasSevereAllergyTopic, topicsByGroup } from '../../lib/format'
 import { Button, CheckboxRow, Dialog, ErrorNotice, InfoIcon, LinkButton } from '../../ui'
 
+import { AccountLine } from '../../app/AppShell'
+import { TopicIcon, SectionBand } from '../../ui'
 export function PreferencesScreen() {
   const { t } = useTranslation()
   const sessionQuery = useSessionQuery()
@@ -145,7 +142,10 @@ export function PreferencesScreen() {
         setSaveError({ message: t('preferences.offlineError'), requiresSignIn: false })
         return
       }
-      if (error instanceof ApiError && (error.status === 401 || error.code === 'sign_in_required')) {
+      if (
+        error instanceof ApiError &&
+        (error.status === 401 || error.code === 'sign_in_required')
+      ) {
         setSaveError({ message: t('errors.signInRequired'), requiresSignIn: true })
         return
       }
@@ -198,6 +198,10 @@ export function PreferencesScreen() {
       <h1 tabIndex={-1} className="m-0">
         {t('preferences.heading')}
       </h1>
+      <section className="mt-3 md:hidden">
+        <SectionBand>{t('layout.account')}</SectionBand>
+        <AccountLine mobile />
+      </section>
 
       {/* Plain explanation of what is told to restaurant staff */}
       <aside
@@ -238,7 +242,7 @@ export function PreferencesScreen() {
       ) : null}
 
       {/* Display settings: available to BOTH guests and signed-in users, applied immediately everywhere */}
-      <section aria-labelledby="display-settings-heading" className="mt-6 flex flex-col gap-5">
+      <section aria-labelledby="display-settings-heading" className="mt-6 flex flex-col gap-2">
         <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
           <h2 id="display-settings-heading" className="m-0">
             {t('preferences.displayHeading')}
@@ -436,45 +440,42 @@ export function PreferencesScreen() {
                 </aside>
               ) : null}
 
-              <div className="flex flex-col gap-5">
+              <div className="flex flex-col">
                 {groupedTopics.map(({ group, topics }) => (
-                  <fieldset
-                    key={group}
-                    className="ca-card flex flex-col gap-2 rounded-2xl border border-border-subtle bg-surface p-4"
-                  >
-                    <legend className="px-1 text-base font-bold text-ink">
-                      {t(`topicGroups.${group}`)}
-                    </legend>
-                    <div className="flex flex-col gap-2">
-                      {topics.map((topic) => (
-                        <CheckboxRow
-                          key={topic}
-                          id={`pref-need-${topic}`}
-                          label={TOPICS[topic].label}
-                          checked={needs.includes(topic)}
-                          onChange={() => {
-                            setStatusMessage(null)
-                            setNeeds((prev) =>
-                              prev.includes(topic)
-                                ? prev.filter((item) => item !== topic)
-                                : [...prev, topic],
-                            )
-                          }}
-                        />
-                      ))}
-                    </div>
-                  </fieldset>
+                  <details key={group}>
+                    <summary>
+                      {t(`topicGroups.${group}`)} (
+                      {topics.filter((topic) => needs.includes(topic)).length})
+                    </summary>
+                    <fieldset className="ca-card flex flex-col gap-2 rounded-2xl border border-border-subtle bg-surface p-4">
+                      <legend className="sr-only">{t(`topicGroups.${group}`)}</legend>
+                      <div className="flex flex-col gap-2">
+                        {topics.map((topic) => (
+                          <CheckboxRow
+                            key={topic}
+                            icon={<TopicIcon topic={topic} />}
+                            id={`pref-need-${topic}`}
+                            label={TOPICS[topic].label}
+                            checked={needs.includes(topic)}
+                            onChange={() => {
+                              setStatusMessage(null)
+                              setNeeds((prev) =>
+                                prev.includes(topic)
+                                  ? prev.filter((item) => item !== topic)
+                                  : [...prev, topic],
+                              )
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </fieldset>
+                  </details>
                 ))}
               </div>
             </div>
 
             <div className="flex flex-col gap-3 sm:flex-row">
-              <Button
-                type="submit"
-                variant="primary"
-                fullWidth
-                disabled={saveMutation.isPending}
-              >
+              <Button type="submit" variant="primary" fullWidth disabled={saveMutation.isPending}>
                 {saveMutation.isPending
                   ? t('preferences.savingButton')
                   : t('preferences.saveButton')}

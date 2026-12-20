@@ -126,15 +126,19 @@ async function expectNoPrivateDataInBrowserSurfaces(
 }
 
 async function signOutViaHeader(page: Page) {
-  const account = page.getByTestId('header-account')
+  const phone=(page.viewportSize()?.width??0)<768
+  if(phone) await page.getByRole('link',{name:'Preferences'}).click()
+  const account = page.getByTestId(/^(header|mobile)-account$/).filter({visible:true})
   await expect(account).toBeVisible()
   const signOutBtn = account.getByRole('button', { name: 'Sign out' })
   if (await signOutBtn.isVisible()) {
     await signOutBtn.click()
-    await expect(account.getByText('Not signed in')).toBeVisible()
+
     await expect(page).toHaveURL(/\/$/)
     // The address changes just before the page does. Until then, "Sign in" still leads back to the old page.
     await expect(page.getByRole('heading', { level: 1, name: 'Explore' })).toBeVisible()
+    if(phone) await page.getByRole('link',{name:'Preferences'}).click()
+    await expect(account.getByText('Not signed in')).toBeVisible()
     await expect(account.getByRole('link', { name: 'Sign in' })).not.toHaveAttribute('href', /calls/)
   }
 }
@@ -145,7 +149,7 @@ async function signInWithMockMagicLink(page: Page, email: string) {
   await page.getByRole('button', { name: 'Send sign-in link' }).click()
   await expect(page.getByRole('heading', { level: 2, name: 'Check your email' })).toBeVisible()
   await page.getByRole('button', { name: 'Open mock sign-in link' }).click()
-  await expect(page.getByTestId('header-account').getByText(`Signed in as ${email}`)).toBeVisible()
+  await expect(page.getByTestId('header-account').getByText(`Signed in as ${email}`)).toBeAttached()
 }
 
 test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
@@ -185,14 +189,14 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
     // Open Casa Lima and open the allergen PDF text
     await page.getByRole('link', { name: /Casa Lima/i }).click()
     await expect(page.getByRole('heading', { level: 1, name: /Casa Lima/i })).toBeVisible()
-    await page.getByRole('button', { name: /Read the PDF as text/i }).click()
+    await page.getByRole('button', { name: /Read as text/i }).click()
     const pdfDialog = page.getByRole('dialog', { name: 'Allergen PDF text' })
     await expect(pdfDialog.getByText(/Tarte de amêndoa e amendoim/i)).toBeVisible()
     await page.keyboard.press('Escape')
 
     // Go to Ask, select peanuts, shared equipment, allergen menu, step-free entrance, and toilet
     await page.getByRole('link', { name: /Choose questions/i }).click()
-    await expect(page.getByRole('button', { name: 'Review call details' })).toBeEnabled()
+    await expect(page.getByRole('button', { name: 'Review and call' })).toBeEnabled()
 
     await page.locator('label[for="ask-topic-peanuts"]').click()
     await page.locator('label[for="ask-topic-cross_contact"]').click()
@@ -201,10 +205,11 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
     await page.locator('label[for="ask-topic-accessible_toilet"]').click()
 
     // Confirm Portuguese speech with English captions
+    await page.getByRole('button',{name:'Change',exact:true}).click()
     await expect(page.getByLabel('Language for the phone call')).toHaveValue('pt-PT')
     await expect(page.getByLabel('Language for your captions')).toHaveValue('en-GB')
 
-    await page.getByRole('button', { name: 'Review call details' }).click()
+    await page.getByRole('button', { name: 'Review and call' }).click()
     await expect(page.getByText(/Phone call: Portuguese \(Portugal\)/i)).toBeVisible()
     await expect(page.getByText(/Captions: English \(UK\)/i)).toBeVisible()
 
@@ -239,9 +244,9 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
 
     // 2. Uncertainty is preserved in Share report preview
     await page.getByRole('link', { name: /Review before sharing/i }).click()
-    await expect(page.getByRole('button', { name: 'Preview public report' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Preview report' })).toBeVisible()
     await page.getByLabel(/Shared equipment/i).click()
-    await page.getByRole('button', { name: 'Preview public report' }).click()
+    await page.getByRole('button', { name: 'Preview report' }).click()
 
     const preview = page.getByTestId('public-report-preview')
     await expect(preview).toBeVisible()
@@ -256,9 +261,9 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
 
     // 4. Unanswered call (Marisqueira Tejo -> no_answer) produces no negative food/access claims
     await page.goto('/restaurants/branch-tejo/ask')
-    await expect(page.getByRole('button', { name: 'Review call details' })).toBeEnabled()
+    await expect(page.getByRole('button', { name: 'Review and call' })).toBeEnabled()
     await page.locator('label[for="ask-topic-peanuts"]').click()
-    await page.getByRole('button', { name: 'Review call details' }).click()
+    await page.getByRole('button', { name: 'Review and call' }).click()
     await page.getByRole('button', { name: 'Start call' }).click()
 
     await expect(page.getByRole('link', { name: 'View call summary' })).toBeVisible({
@@ -289,17 +294,17 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
 
     // 1. Keep private sends ZERO publish requests
     await page.goto('/calls/call-casa-lima-shareable/share')
-    await expect(page.getByRole('button', { name: 'Preview public report' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Preview report' })).toBeVisible()
     await page.getByRole('button', { name: 'Keep private' }).click()
     await expect(page.getByRole('heading', { level: 1, name: /Call summary/i })).toBeVisible()
     expect(publishRequests).toBe(0)
 
     // 2. Return to Share report and select ACCESS findings only
     await page.getByRole('link', { name: /Review before sharing/i }).click()
-    await expect(page.getByRole('button', { name: 'Preview public report' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Preview report' })).toBeVisible()
     await page.getByLabel(/Step-free route to a table/i).click()
     await page.getByLabel(/Accessible toilet/i).click()
-    await page.getByRole('button', { name: 'Preview public report' }).click()
+    await page.getByRole('button', { name: 'Preview report' }).click()
 
     const preview = page.getByTestId('public-report-preview')
     await expect(preview).toBeVisible()
@@ -317,7 +322,7 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
     // 3. Sign out and sign in as a SECOND user (via SPA navigation so mock server state stays intact),
     // then inspect BOTH the public branch API response and DOM as the second user (Finding 19)
     await signOutViaHeader(page)
-    await page.getByTestId('header-account').getByRole('link', { name: 'Sign in' }).click()
+    await page.getByTestId(/^(header|mobile)-account$/).filter({visible:true}).getByRole('link', { name: 'Sign in' }).click()
     await signInWithMockMagicLink(page, 'second-diner@example.com')
 
     const branchResponsePromise = page.waitForResponse(
@@ -407,7 +412,7 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
 
     // 4. Sign back in as the original owner, withdraw from Calls, and confirm removal on Casa Lima
     await signOutViaHeader(page)
-    await page.getByTestId('header-account').getByRole('link', { name: 'Sign in' }).click()
+    await page.getByTestId(/^(header|mobile)-account$/).filter({visible:true}).getByRole('link', { name: 'Sign in' }).click()
     await signInWithMockMagicLink(page, 'diner@example.com')
 
     await page
@@ -430,7 +435,10 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
       .getByRole('navigation', { name: 'Primary navigation' })
       .getByRole('link', { name: 'Explore' })
       .click()
-    await page.getByRole('link', { name: /Casa Lima/i }).click()
+    await expect(page.getByRole('heading',{level:1,name:'Explore'})).toBeVisible()
+    const restaurant = page.getByRole('link', { name: /Casa Lima/i })
+    await expect(restaurant).toHaveAttribute('href','/restaurants/branch-casa-lima')
+    await restaurant.click()
     await expect(page.getByRole('heading', { level: 1, name: /Casa Lima/i })).toBeVisible()
     await expect(
       page.getByText('No staff reports have been published for this restaurant yet.'),
@@ -634,6 +642,7 @@ test.describe('Out-of-page route tests: Acceptance 2 (dropped stream + duplicate
     await expect(page.locator('[data-utterance-id="u-acc2-2"]')).toHaveCount(1)
 
     // Keyboard-only follow-up entry and submit via real Tab traversal (no .focus() / .click(), Finding 19)
+    await page.getByRole('button',{name:'Type a follow-up'}).click()
     const input = page.getByLabel('Ask a follow-up question')
     await tabUntilFocused(input)
     await page.keyboard.type('Do you use a separate fryer?')
@@ -770,9 +779,9 @@ test.describe('Out-of-page route tests: Acceptance 2 (dropped stream + duplicate
     })
 
     await page.goto('/calls/call-exp-1/share')
-    await expect(page.getByRole('button', { name: 'Preview public report' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Preview report' })).toBeVisible()
     await page.getByLabel(/Step-free route to a table/i).click()
-    await page.getByRole('button', { name: 'Preview public report' }).click()
+    await page.getByRole('button', { name: 'Preview report' }).click()
     await expect(page.getByTestId('public-report-preview')).toBeVisible()
 
     // First publish hits 409 stale_preview -> explains why, generates fresh preview, resets confirmation!
@@ -813,10 +822,12 @@ test.describe('W3 sign-in roundtrip, cold demo, sign-out privacy, high contrast 
     await signInWithMockMagicLink(page, 'diner@example.com')
 
     await expect(page).toHaveURL(/\/restaurants\/branch-casa-lima\/ask$/)
-    await expect(page.getByRole('button', { name: 'Review call details' })).toBeEnabled()
-    // Header clearly shows signed-in user
+    await expect(page.getByRole('button', { name: 'Review and call' })).toBeEnabled()
+    // Verify the account on the phone via Preferences after returning to Ask.
+    await page.getByRole('link',{name:'CallAhead'}).click()
+    await page.getByRole('link',{name:'Preferences'}).click()
     await expect(
-      page.getByTestId('header-account').getByText('Signed in as diner@example.com'),
+      page.getByTestId(/^(header|mobile)-account$/).filter({visible:true}).getByText('Signed in as diner@example.com'),
     ).toBeVisible()
   })
 
@@ -847,9 +858,11 @@ test.describe('W3 sign-in roundtrip, cold demo, sign-out privacy, high contrast 
     await expect(page.getByRole('heading', { level: 1, name: 'Try a live demo call' })).toBeVisible()
     await expect(page.getByText(/Your phone will ring/i)).toBeVisible()
     await expect(page.getByText(/There is a daily limit for each phone number\./i)).toBeVisible()
+    await page.getByText('Ideas for what to answer').click()
     await expect(page.getByText(/say 'one moment' and stay quiet for a while/i)).toBeVisible()
     await expectNoHorizontalScroll(page)
     await expectNoAxeViolations(page)
+    await page.getByText('Ideas for what to answer').click()
     await maybeCaptureScreenshot(page, 'demo-step1-390.png')
 
     // Unlock with demo code
@@ -931,6 +944,8 @@ test.describe('W3 sign-in roundtrip, cold demo, sign-out privacy, high contrast 
 
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto('/preferences')
+    await page.locator('summary').filter({hasText:/^Nuts/}).click()
+    await page.locator('summary').filter({hasText:/^Seafood/}).click()
     await expect(page.getByLabel('Peanuts')).toBeVisible()
     await page.getByLabel('Peanuts').click()
     await page.getByLabel('Shellfish (crustaceans)').click()
@@ -1029,27 +1044,23 @@ test.describe('W3 sign-in roundtrip, cold demo, sign-out privacy, high contrast 
       await page.setViewportSize({ width: vp.width, height: vp.height })
       await page.goto('/restaurants/branch-casa-lima/ask')
       await page.getByRole('button', { name: 'Select all suggested' }).click()
-      await page.getByRole('button', { name: 'Review call details' }).click()
+      await page.getByRole('button', { name: 'Review and call' }).click()
       await page.getByRole('button', { name: 'Start call' }).click()
 
       const heading = page.getByRole('heading', { level: 1, name: /Live call/i })
       await expect(heading).toBeVisible()
       await expect(page.getByText('Connected', { exact: true })).toBeVisible({ timeout: 8000 })
 
-      // Explicitly focus heading to check its 3px outline + 4px offset (7px outer box)
+      // Route headings receive focus without drawing a control ring.
       await heading.focus()
+      await expect(heading).toBeFocused()
+      await expect(heading).toHaveCSS("outline-style","none")
       const gapCheck = await page.evaluate(() => {
         const h1 = document.querySelector('main h1')
         const badges = Array.from(document.querySelectorAll('main section:first-of-type .ca-badge'))
         if (!h1 || badges.length === 0) return { ok: false, reason: 'missing heading or badges' }
         const hr = h1.getBoundingClientRect()
-        // Focus ring extends 7px (4px offset + 3px outline) outside h1 box.
-        const ring = {
-          left: hr.left - 7,
-          right: hr.right + 7,
-          top: hr.top - 7,
-          bottom: hr.bottom + 7,
-        }
+        const ring = hr
         for (const badge of badges) {
           const br = badge.getBoundingClientRect()
           const overlapsX = ring.left < br.right && br.left < ring.right
@@ -1082,7 +1093,7 @@ test.describe('W3 new screens accessibility, viewports (320/390/768/1440), 200% 
 
       // 1. Share report (selection + preview)
       await page.goto('/calls/call-casa-lima-shareable/share')
-      await expect(page.getByRole('button', { name: 'Preview public report' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Preview report' })).toBeVisible()
       await expectNoHorizontalScroll(page)
       await expectHeaderControlsDoNotOverlapOrClip(page)
       await expectNoAxeViolations(page)
@@ -1091,7 +1102,7 @@ test.describe('W3 new screens accessibility, viewports (320/390/768/1440), 200% 
       }
 
       await page.getByLabel(/Step-free route to a table/i).click()
-      await page.getByRole('button', { name: 'Preview public report' }).click()
+      await page.getByRole('button', { name: 'Preview report' }).click()
       await expect(page.getByTestId('public-report-preview')).toBeVisible()
       await expectNoHorizontalScroll(page)
       await expectHeaderControlsDoNotOverlapOrClip(page)
@@ -1130,7 +1141,7 @@ test.describe('W3 new screens accessibility, viewports (320/390/768/1440), 200% 
         )
       })
       await page.goto('/saved')
-      await expect(page.getByRole('link', { name: 'Casa Lima' })).toBeVisible()
+      await expect(page.getByRole('link', { name: 'Casa Lima', exact: true })).toBeVisible()
       await expectNoHorizontalScroll(page)
       await expectHeaderControlsDoNotOverlapOrClip(page)
       await expectNoAxeViolations(page)
@@ -1140,7 +1151,7 @@ test.describe('W3 new screens accessibility, viewports (320/390/768/1440), 200% 
 
       // 5. Sign-in (guest view via SPA Sign out -> Sign in link so MSW stays signed out)
       await signOutViaHeader(page)
-      await page.getByTestId('header-account').getByRole('link', { name: 'Sign in' }).click()
+      await page.getByTestId(/^(header|mobile)-account$/).filter({visible:true}).getByRole('link', { name: 'Sign in' }).click()
       await expect(page.getByLabel('Email address')).toBeVisible()
       await expectNoHorizontalScroll(page)
       await expectHeaderControlsDoNotOverlapOrClip(page)
@@ -1170,7 +1181,7 @@ test.describe('W3 new screens accessibility, viewports (320/390/768/1440), 200% 
       {
         path: '/calls/call-casa-lima-shareable/share',
         readyCheck: async () => {
-          await expect(page.getByRole('button', { name: 'Preview public report' })).toBeVisible()
+          await expect(page.getByRole('button', { name: 'Preview report' })).toBeVisible()
         },
       },
       {

@@ -1,3 +1,5 @@
+import { outcome } from './outcome'
+import { TopicIcon, TopicRow, StickyActions, SectionBand } from '../../ui'
 import {
   isTerminalState,
   TOPICS,
@@ -46,19 +48,6 @@ function getUnresolvedTopics(snapshot: CallSnapshot): Topic[] {
   return unresolved.length > 0 ? unresolved : [...snapshot.questionIds]
 }
 
-function getFindingCardClass(status: Finding['status']): string {
-  switch (status) {
-    case 'answered':
-      return 'border border-border-subtle bg-surface'
-    case 'unsure':
-      return 'border-2 border-unknown-text/45 bg-[#FFF8EB]'
-    case 'no_answer':
-      return 'border-2 border-dashed border-border-control bg-canvas'
-    case 'not_asked':
-      return 'border-2 border-dashed border-border-subtle bg-surface-subtle'
-  }
-}
-
 export function CallSummaryScreen() {
   const { id: callId = '' } = useParams()
   const { t } = useTranslation()
@@ -77,8 +66,7 @@ export function CallSummaryScreen() {
     // Poll while confirmation email is still sending (or booking check still running), for at most 30 seconds.
     refetchInterval: (query) => {
       const booking = query.state.data?.booking
-      const shouldPoll =
-        booking?.emailStatus === 'sending' || booking?.status === 'checking'
+      const shouldPoll = booking?.emailStatus === 'sending' || booking?.status === 'checking'
       if (!shouldPoll) {
         emailPollStartedAtRef.current = null
         return false
@@ -196,19 +184,19 @@ export function CallSummaryScreen() {
 
   const bookingCaptionsDeleted = Boolean(
     isTerminal &&
-      snapshot.booking &&
-      (snapshot.booking.status === 'confirmed' ||
-        snapshot.booking.status === 'unconfirmed' ||
-        (snapshot.booking.status === 'not_booked' &&
-          snapshot.booking.reason !== undefined &&
-          [
-            'full',
-            'deposit',
-            'not_by_phone',
-            'answer_taken_back',
-            'too_many_changes',
-            'call_ended',
-          ].includes(snapshot.booking.reason))),
+    snapshot.booking &&
+    (snapshot.booking.status === 'confirmed' ||
+      snapshot.booking.status === 'unconfirmed' ||
+      (snapshot.booking.status === 'not_booked' &&
+        snapshot.booking.reason !== undefined &&
+        [
+          'full',
+          'deposit',
+          'not_by_phone',
+          'answer_taken_back',
+          'too_many_changes',
+          'call_ended',
+        ].includes(snapshot.booking.reason))),
   )
 
   const findingGroups: Array<{ id: string; title: string; items: Finding[] }> = [
@@ -217,6 +205,21 @@ export function CallSummaryScreen() {
     { id: 'custom', title: t('summary.groupCustom'), items: customFindings },
   ].filter((group) => group.items.length > 0)
 
+  const askAgain = (
+    <LinkButton
+      to={`/restaurants/${snapshot.branch.id}/ask`}
+      onClick={() => {
+        setAskPreselect({
+          branchId: snapshot.branch.id,
+          topics: unresolvedTopics,
+        })
+      }}
+      variant={hasShareableFindings ? 'ghost' : 'primary'}
+      fullWidth
+    >
+      {t('summary.askAgain')}
+    </LinkButton>
+  )
   function renderFindingItem(finding: Finding) {
     // Finding 10: every custom finding uses the neutral label "Your question" and never
     // attaches snapshot.customQuestion (the server embeds the asked question in finding.text).
@@ -227,38 +230,37 @@ export function CallSummaryScreen() {
     const questionText =
       finding.questionId === 'custom' ? undefined : TOPICS[finding.questionId].question
     const isOutOfDate = isOlderThan90Days(finding.observedAt)
-
+    const word = outcome(finding)
     return (
       <article
         key={finding.id}
         data-finding-status={finding.status}
-        className={`ca-card space-y-2 rounded-2xl p-4 ${getFindingCardClass(finding.status)}`}
+        className="finding border-b border-border-subtle"
       >
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <h3 className="m-0 text-lg font-bold text-ink">{topicLabel}</h3>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {isOutOfDate ? (
-              <StatusBadge label={t('warnings.outOfDate')} tone="unknown" icon="info" />
-            ) : null}
-            {finding.status === 'unsure' ? (
-              <StatusBadge label={t('summary.statusUnsure')} tone="unknown" icon="info" />
-            ) : null}
-            {finding.status === 'no_answer' ? (
-              <StatusBadge label={t('summary.statusNoAnswer')} tone="neutral" icon="alert" />
-            ) : null}
-            {finding.status === 'not_asked' ? (
-              <StatusBadge label={t('summary.statusNotAsked')} tone="neutral" icon="none" />
-            ) : null}
-          </div>
-        </div>
-
-        {questionText ? (
-          <p className="m-0 text-sm text-ink-secondary">
-            <span className="font-semibold">{t('summary.questionAskedLabel')}: </span>
-            <span>{questionText}</span>
-          </p>
-        ) : null}
-
+        <TopicRow
+          icon={<TopicIcon topic={finding.questionId} />}
+          slot={
+            <div className="flex flex-wrap items-center gap-1">
+              {word && <span>{t(`result.${word}`)}</span>}
+              {isOutOfDate ? (
+                <StatusBadge label={t('warnings.outOfDate')} tone="unknown" icon="info" />
+              ) : null}
+              {finding.status === 'unsure' ? (
+                <StatusBadge label={t('summary.statusUnsure')} tone="unknown" icon="info" />
+              ) : null}
+              {finding.status === 'no_answer' ? (
+                <StatusBadge label={t('summary.statusNoAnswer')} tone="neutral" icon="alert" />
+              ) : null}
+              {finding.status === 'not_asked' ? (
+                <StatusBadge label={t('summary.statusNotAsked')} tone="neutral" icon="none" />
+              ) : null}
+            </div>
+          }
+        >
+          <strong role="heading" aria-level={3}>
+            {topicLabel}
+          </strong>
+        </TopicRow>
         <p className="m-0 text-base font-medium text-ink">{finding.text}</p>
 
         {finding.status === 'no_answer' ? (
@@ -279,39 +281,44 @@ export function CallSummaryScreen() {
           </ul>
         ) : null}
 
-        <p className="m-0 pt-1 text-xs font-semibold text-ink-secondary">
-          {t('summary.sourceLabel', { source: t(`summary.source_${finding.source}`) })}
-        </p>
+        <details>
+          <summary className="text-sm text-action">{t('result.question')}</summary>
+          {questionText ? (
+            <p className="m-0 text-sm text-ink-secondary">
+              <span className="font-semibold">{t('summary.questionAskedLabel')}: </span>
+              <span>{questionText}</span>
+            </p>
+          ) : null}
+          <p className="m-0 pt-1 text-xs font-semibold text-ink-secondary">
+            {t('summary.sourceLabel', { source: t(`summary.source_${finding.source}`) })}
+          </p>
+        </details>
       </article>
     )
   }
 
   return (
-    <div className="mx-auto max-w-[680px] px-5 pt-5 pb-6 md:pb-12">
+    <div className="mx-auto max-w-[680px] px-5">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h1 tabIndex={-1} className="m-0">
             <span className="block">{t('summary.heading')}</span>
-            <span className="mt-0.5 block text-2xl font-bold text-ink-secondary">
+            <span className="mt-0.5 block text-2xl font-bold text-ink">
               {snapshot.branch.name}
             </span>
           </h1>
-          <p className="mt-1 mb-0 text-sm text-ink-secondary">{snapshot.branch.address}</p>
         </div>
-        {callKindLabel ? (
-          <StatusBadge label={callKindLabel} tone="selected" icon="info" />
-        ) : null}
+        {callKindLabel ? <StatusBadge label={callKindLabel} tone="selected" icon="info" /> : null}
       </div>
 
       {/* Metadata strip: source, absolute local date/time/timezone, sharing visibility notice */}
-      <div className="ca-card mt-4 space-y-2 rounded-2xl border border-border-subtle bg-surface p-4 text-sm">
+      <div className="ca-card mt-1 space-y-1 rounded-2xl border border-border-subtle bg-surface p-4 text-sm">
         <p className="m-0 font-semibold text-ink">
           <span>{t('summary.sourceStaffReport')}</span>
           <span aria-hidden="true"> · </span>
           <span>{localDateTime}</span>
         </p>
-        <p className="m-0 text-ink-secondary">{sharingVisibilityNotice}</p>
 
         {!isTerminal ? (
           <div className="space-y-2.5 rounded-xl bg-selected px-3.5 py-3 text-selected-text">
@@ -338,24 +345,46 @@ export function CallSummaryScreen() {
         ) : null}
       </div>
 
-      {/* Required SPEC section 13 warning, word for word */}
-      <aside
-        aria-label={t('warnings.importantNotice')}
-        className="ca-card mt-4 flex items-start gap-3 rounded-2xl border border-unknown-text/35 bg-unknown px-4 py-3.5 text-unknown-text"
-      >
-        <InfoIcon size={20} className="mt-0.5 shrink-0" />
-        <div className="space-y-1.5 text-sm font-semibold leading-relaxed">
-          <p className="m-0">{t('warnings.branchAndReport')}</p>
-          {severeAllergyAsked ? <p className="m-0">{t('warnings.emergencyMedication')}</p> : null}
-        </div>
-      </aside>
-
       {/* Table booking result at the top of the summary (late warning opens first when set) */}
       {isTerminal && snapshot.booking ? (
         <BookingResult booking={snapshot.booking} timeZone={snapshot.branch.timeZone} />
       ) : null}
 
       {/* Gate summary overview, findings, and sharing strictly on a terminal snapshot (Finding 2). */}
+      {isTerminal ? (
+        <>
+          {/* Findings grouped under Food allergies, Access, and Your questions */}
+          {findingGroups.length > 0 ? (
+            <div className="mt-6 space-y-6">
+              {findingGroups.map((group) => (
+                <section key={group.id} aria-labelledby={`summary-group-${group.id}`}>
+                  <SectionBand id={`summary-group-${group.id}`}>{group.title}</SectionBand>
+                  <div className="mt-2">
+                    {group.items.map((finding) => renderFindingItem(finding))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          ) : (
+            <div className="ca-card mt-6 rounded-2xl border border-border-subtle bg-surface p-4">
+              <p className="m-0 text-base text-ink-secondary">{t('summary.noFindings')}</p>
+            </div>
+          )}
+        </>
+      ) : null}
+      {/* Required SPEC section 13 warning, word for word */}
+      <aside
+        aria-label={t('warnings.importantNotice')}
+        className="ca-card mt-4 flex items-start gap-3 rounded-2xl border border-unknown-text/35 bg-unknown px-4 py-3.5 text-unknown-text"
+      >
+        <InfoIcon size={20} className="mt-0.5 shrink-0" />
+        <div className="text-sm italic">
+          <p className="m-0">{t('warnings.branchAndReport')}</p>
+          <p>{t('confirmWithStaff')}</p>
+          {severeAllergyAsked ? <p className="m-0">{t('warnings.emergencyMedication')}</p> : null}
+        </div>
+      </aside>
+
       {isTerminal ? (
         <>
           {/* Summary overview text */}
@@ -371,28 +400,6 @@ export function CallSummaryScreen() {
               </div>
             </section>
           ) : null}
-
-          {/* Findings grouped under Food allergies, Access, and Your questions */}
-          {findingGroups.length > 0 ? (
-            <div className="mt-6 space-y-6">
-              {findingGroups.map((group) => (
-                <section key={group.id} aria-labelledby={`summary-group-${group.id}`}>
-                  <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
-                    <h2 id={`summary-group-${group.id}`} className="m-0">
-                      {group.title}
-                    </h2>
-                  </div>
-                  <div className="mt-3 space-y-3">
-                    {group.items.map((finding) => renderFindingItem(finding))}
-                  </div>
-                </section>
-              ))}
-            </div>
-          ) : (
-            <div className="ca-card mt-6 rounded-2xl border border-border-subtle bg-surface p-4">
-              <p className="m-0 text-base text-ink-secondary">{t('summary.noFindings')}</p>
-            </div>
-          )}
 
           {/* Typed follow-ups section when present */}
           {snapshot.followUps.length > 0 ? (
@@ -425,143 +432,134 @@ export function CallSummaryScreen() {
           ) : null}
 
           {/* Captions with both languages + 30-day retention status */}
-          <section aria-labelledby="summary-captions-heading" className="mt-6">
-            <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
-              <h2 id="summary-captions-heading" className="m-0">
-                {t('summary.captionsHeading')}
-              </h2>
-            </div>
+          <details>
+            <summary>{t('result.conversation', { count: snapshot.captions.length })}</summary>
+            <section aria-labelledby="summary-captions-heading" className="mt-6">
+              <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+                <h2 id="summary-captions-heading" className="m-0">
+                  {t('summary.captionsHeading')}
+                </h2>
+              </div>
 
-            <div className="ca-card mt-3 space-y-3 rounded-2xl border border-border-subtle bg-surface p-4">
-              {/* Retention status */}
-              {snapshot.captions.length > 0 && snapshot.captionsExpireAt ? (
-                <p className="m-0 rounded-xl bg-surface-subtle px-3.5 py-2 text-sm font-medium text-ink-secondary">
-                  {t('summary.captionsExpireOn', {
-                    date: formatLocalDateTime(snapshot.captionsExpireAt, snapshot.branch.timeZone),
-                  })}
-                </p>
-              ) : captionsExpired ? (
-                <p className="m-0 rounded-xl bg-surface-subtle px-3.5 py-2 text-sm font-semibold text-ink-secondary">
-                  {t('summary.captionsDeleted')}
-                </p>
-              ) : snapshot.captions.length === 0 ? (
-                <p className="m-0 text-sm text-ink-secondary">{t('summary.captionsNoneRecorded')}</p>
-              ) : null}
+              <div className="ca-card mt-2 space-y-2 rounded-2xl border border-border-subtle bg-surface p-4">
+                {/* Retention status */}
+                {snapshot.captions.length > 0 && snapshot.captionsExpireAt ? (
+                  <p className="m-0 rounded-xl bg-surface-subtle px-3.5 py-2 text-sm font-medium text-ink-secondary">
+                    {t('summary.captionsExpireOn', {
+                      date: formatLocalDateTime(
+                        snapshot.captionsExpireAt,
+                        snapshot.branch.timeZone,
+                      ),
+                    })}
+                  </p>
+                ) : captionsExpired ? (
+                  <p className="m-0 rounded-xl bg-surface-subtle px-3.5 py-2 text-sm font-semibold text-ink-secondary">
+                    {t('summary.captionsDeleted')}
+                  </p>
+                ) : snapshot.captions.length === 0 ? (
+                  <p className="m-0 text-sm text-ink-secondary">
+                    {t('summary.captionsNoneRecorded')}
+                  </p>
+                ) : null}
 
-              {snapshot.captions.length > 0 ? (
-                <div className="space-y-3">
-                  {snapshot.captions.map((caption) => {
-                    const isAssistant = caption.speaker === 'assistant'
-                    const showTranslated =
-                      caption.translationStatus !== 'not_needed' &&
-                      caption.translationStatus !== 'failed' &&
-                      Boolean(caption.translated)
+                {snapshot.captions.length > 0 ? (
+                  <div className="space-y-3">
+                    {snapshot.captions.map((caption) => {
+                      const isAssistant = caption.speaker === 'assistant'
+                      const showTranslated =
+                        caption.translationStatus !== 'not_needed' &&
+                        caption.translationStatus !== 'failed' &&
+                        Boolean(caption.translated)
 
-                    return (
-                      <article
-                        key={caption.utteranceId}
-                        className={`rounded-2xl border px-3.5 py-3 ${
-                          isAssistant
-                            ? 'border-action/25 bg-[#EAF5F2]'
-                            : 'border-border-subtle bg-canvas'
-                        }`}
-                      >
-                        <div className="mb-1 flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-bold text-ink">
-                            {isAssistant ? t('live.speakerAssistant') : t('live.speakerStaff')}
-                          </span>
-                          {caption.translationStatus === 'uncertain' ? (
-                            <StatusBadge
-                              label={t('live.translationUncertain')}
-                              tone="unknown"
-                              icon="info"
-                            />
-                          ) : null}
-                          {caption.translationStatus === 'failed' ? (
-                            <StatusBadge
-                              label={t('live.translationFailed')}
-                              tone="warning"
-                              icon="alert"
-                            />
-                          ) : null}
-                        </div>
-
-                        {showTranslated ? (
-                          <p
-                            lang={snapshot.readingLang}
-                            className="m-0 text-base font-medium text-ink"
-                          >
-                            {caption.translated}
-                          </p>
-                        ) : null}
-
-                        <p
-                          lang={caption.original ? caption.originalLang : undefined}
-                          className={
-                            showTranslated
-                              ? 'mt-1.5 mb-0 border-t border-border-subtle/70 pt-1.5 text-sm text-ink-secondary'
-                              : 'm-0 text-base font-medium text-ink'
-                          }
+                      return (
+                        <article
+                          key={caption.utteranceId}
+                          className={`rounded-2xl border px-3.5 py-3 ${
+                            isAssistant
+                              ? 'border-action/25 bg-[#EAF5F2]'
+                              : 'border-border-subtle bg-canvas'
+                          }`}
                         >
-                          {showTranslated ? (
-                            <span className="sr-only">
-                              {t('live.originalLabel', {
-                                lang: formatLanguageName(caption.originalLang),
-                              })}
-                              :{' '}
+                          <div className="mb-1 flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-ink">
+                              {isAssistant ? t('live.speakerAssistant') : t('live.speakerStaff')}
                             </span>
+                            {caption.translationStatus === 'uncertain' ? (
+                              <StatusBadge
+                                label={t('live.translationUncertain')}
+                                tone="unknown"
+                                icon="info"
+                              />
+                            ) : null}
+                            {caption.translationStatus === 'failed' ? (
+                              <StatusBadge
+                                label={t('live.translationFailed')}
+                                tone="warning"
+                                icon="alert"
+                              />
+                            ) : null}
+                          </div>
+
+                          {showTranslated ? (
+                            <p
+                              lang={snapshot.readingLang}
+                              className="m-0 text-base font-medium text-ink"
+                            >
+                              {caption.translated}
+                            </p>
                           ) : null}
-                          {caption.original || t('live.captionNotHeard')}
-                        </p>
-                      </article>
-                    )
-                  })}
-                </div>
-              ) : null}
 
-              {bookingCaptionsDeleted ? (
-                <p
-                  data-testid="booking-captions-deleted"
-                  className="m-0 rounded-xl border border-dashed border-border-control bg-surface-subtle px-3.5 py-2.5 text-sm font-semibold text-ink-secondary"
-                >
-                  {t('booking.result.captionsDeletedNotice')}
-                </p>
-              ) : null}
-            </div>
-          </section>
+                          <p
+                            lang={caption.original ? caption.originalLang : undefined}
+                            className={
+                              showTranslated
+                                ? 'mt-1.5 mb-0 border-t border-border-subtle/70 pt-1.5 text-sm text-ink-secondary'
+                                : 'm-0 text-base font-medium text-ink'
+                            }
+                          >
+                            {showTranslated ? (
+                              <span className="sr-only">
+                                {t('live.originalLabel', {
+                                  lang: formatLanguageName(caption.originalLang),
+                                })}
+                                :{' '}
+                              </span>
+                            ) : null}
+                            {caption.original || t('live.captionNotHeard')}
+                          </p>
+                        </article>
+                      )
+                    })}
+                  </div>
+                ) : null}
 
-          {/* Primary actions: Review before sharing (only if eligibleForSharing) + Ask again (in-memory handoff) */}
-          <div className="mt-6 space-y-3">
+                {bookingCaptionsDeleted ? (
+                  <p
+                    data-testid="booking-captions-deleted"
+                    className="m-0 rounded-xl border border-dashed border-border-control bg-surface-subtle px-3.5 py-2.5 text-sm font-semibold text-ink-secondary"
+                  >
+                    {t('booking.result.captionsDeletedNotice')}
+                  </p>
+                ) : null}
+              </div>
+            </section>
+          </details>
+          <div className="mt-2 text-sm">{sharingVisibilityNotice}</div>
+          <p className="text-sm">{snapshot.branch.address}</p>
+          <LinkButton to={`/restaurants/${snapshot.branch.id}`} variant="ghost">
+            {t('summary.backToRestaurant')}
+          </LinkButton>
+          {hasShareableFindings ? askAgain : <p className="text-sm">{sharingUnavailableMessage}</p>}
+          <StickyActions>
             {hasShareableFindings ? (
               <LinkButton to={`/calls/${snapshot.id}/share`} variant="primary" fullWidth>
                 <DocumentIcon size={20} />
                 <span>{t('summary.reviewBeforeSharing')}</span>
               </LinkButton>
             ) : (
-              <p className="ca-card m-0 rounded-2xl border border-border-subtle bg-surface px-4 py-3 text-sm text-ink-secondary">
-                {sharingUnavailableMessage}
-              </p>
+              askAgain
             )}
-
-            <div className="flex flex-col gap-3 sm:flex-row">
-              <LinkButton
-                to={`/restaurants/${snapshot.branch.id}/ask`}
-                onClick={() => {
-                  setAskPreselect({
-                    branchId: snapshot.branch.id,
-                    topics: unresolvedTopics,
-                  })
-                }}
-                variant="secondary"
-                fullWidth
-              >
-                {t('summary.askAgain')}
-              </LinkButton>
-              <LinkButton to={`/restaurants/${snapshot.branch.id}`} variant="secondary" fullWidth>
-                {t('summary.backToRestaurant')}
-              </LinkButton>
-            </div>
-          </div>
+          </StickyActions>
         </>
       ) : (
         <div className="mt-6">

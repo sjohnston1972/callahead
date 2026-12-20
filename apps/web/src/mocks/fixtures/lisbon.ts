@@ -65,7 +65,7 @@ export function createDemoBranch(): MockBranchRecord {
       cuisine: 'Portuguese',
       photo: {
         ref: 'lisbon-casa-lima',
-        attributions: [{ name: 'CallAhead Studio', url: 'https://example.com/credits/casa-lima' }],
+        attributions: [{ name: 'AI-generated' }],
       },
       websiteUrl: 'https://casalima.example.com',
       timeZone: 'Europe/Lisbon',
@@ -351,7 +351,7 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
         cuisine: 'Portuguese',
         photo: {
           ref: 'lisbon-casa-lima',
-          attributions: [{ name: 'CallAhead Studio', url: 'https://example.com/credits/casa-lima' }],
+          attributions: [{ name: 'AI-generated' }],
         },
         websiteUrl: 'https://casalima.example.com',
         timeZone: 'Europe/Lisbon',
@@ -424,7 +424,7 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
         cuisine: 'Portuguese',
         photo: {
           ref: 'lisbon-oliveira',
-          attributions: [{ name: 'CallAhead Studio', url: 'https://example.com/credits/oliveira' }],
+          attributions: [{ name: 'AI-generated' }],
         },
         websiteUrl: 'https://oliveira.example.com',
         timeZone: 'Europe/Lisbon',
@@ -575,7 +575,7 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
         cuisine: 'Modern European',
         photo: {
           ref: 'lisbon-chiado',
-          attributions: [{ name: 'CallAhead Studio' }],
+          attributions: [{ name: 'AI-generated' }],
         },
         websiteUrl: null,
         timeZone: 'Europe/Lisbon',
@@ -659,7 +659,7 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
         cuisine: 'Mediterranean',
         photo: {
           ref: 'lisbon-principe',
-          attributions: [{ name: 'CallAhead Studio', url: 'https://example.com/credits/principe' }],
+          attributions: [{ name: 'AI-generated' }],
         },
         websiteUrl: 'https://cantinaprincipe.example.com',
         timeZone: 'Europe/Lisbon',
@@ -710,7 +710,7 @@ export function createInitialLisbonBranches(): MockBranchRecord[] {
         cuisine: 'Petiscos',
         photo: {
           ref: 'lisbon-mouraria',
-          attributions: [{ name: 'CallAhead Studio' }],
+          attributions: [{ name: 'AI-generated' }],
         },
         websiteUrl: 'https://tascamouraria.example.com',
         timeZone: 'Europe/Lisbon',

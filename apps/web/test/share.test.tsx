@@ -39,7 +39,7 @@ describe('Share report screen (/calls/:id/share)', () => {
     renderAt(`/calls/${SEEDED_SHAREABLE_CALL_ID}/share`)
 
     expect(
-      await screen.findByRole('button', { name: 'Preview public report' }),
+      await screen.findByRole('button', { name: 'Preview report' }),
     ).toBeInTheDocument()
     expect(
       screen.getByRole('heading', { level: 1, name: /Share report/i }),
@@ -99,11 +99,11 @@ describe('Share report screen (/calls/:id/share)', () => {
 
     renderAt(`/calls/${SEEDED_SHAREABLE_CALL_ID}/share`)
     expect(
-      await screen.findByRole('button', { name: 'Preview public report' }),
+      await screen.findByRole('button', { name: 'Preview report' }),
     ).toBeInTheDocument()
 
     // Trying to preview with nothing ticked shows validation error
-    await user.click(screen.getByRole('button', { name: 'Preview public report' }))
+    await user.click(screen.getByRole('button', { name: 'Preview report' }))
     expect(
       await screen.findByText(/Tick at least one answer before previewing/i),
     ).toBeInTheDocument()
@@ -111,7 +111,7 @@ describe('Share report screen (/calls/:id/share)', () => {
     // Tick access findings only
     await user.click(screen.getByLabelText(/Step-free route to a table/i))
     await user.click(screen.getByLabelText(/Accessible toilet/i))
-    await user.click(screen.getByRole('button', { name: 'Preview public report' }))
+    await user.click(screen.getByRole('button', { name: 'Preview report' }))
 
     // Preview shows exact public report: branch, date, Staff report, selected findings, caveats, section 13 warning
     const previewCard = await screen.findByTestId('public-report-preview')
@@ -162,11 +162,11 @@ describe('Share report screen (/calls/:id/share)', () => {
 
     renderAt(`/calls/${SEEDED_SHAREABLE_CALL_ID}/share`)
     expect(
-      await screen.findByRole('button', { name: 'Preview public report' }),
+      await screen.findByRole('button', { name: 'Preview report' }),
     ).toBeInTheDocument()
 
     await user.click(screen.getByLabelText(/Step-free route to a table/i))
-    await user.click(screen.getByRole('button', { name: 'Preview public report' }))
+    await user.click(screen.getByRole('button', { name: 'Preview report' }))
     await screen.findByTestId('public-report-preview')
 
     // Simulate server preview expiry + revision bump before user publishes!
@@ -232,7 +232,7 @@ describe('Share report screen (/calls/:id/share)', () => {
     expect(
       await screen.findByText(/Demo calls are for trying CallAhead and can never be shared/i),
     ).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Preview public report' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Preview report' })).not.toBeInTheDocument()
     rDemo.unmount()
 
     // 2. Simulated call
@@ -241,7 +241,7 @@ describe('Share report screen (/calls/:id/share)', () => {
     expect(
       await screen.findByText(/Simulated calls can never be shared as public reports/i),
     ).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Preview public report' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Preview report' })).not.toBeInTheDocument()
     rSim.unmount()
 
     // 3. Ownership check: somebody else's call returns 404
@@ -257,10 +257,10 @@ describe('Share report screen (/calls/:id/share)', () => {
     const client = createAppQueryClient()
 
     renderAt(`/calls/${SEEDED_SHAREABLE_CALL_ID}/share`, client)
-    await screen.findByRole('button', { name: 'Preview public report' })
+    await screen.findByRole('button', { name: 'Preview report' })
 
     await user.click(screen.getByLabelText(/Step-free route to a table/i))
-    await user.click(screen.getByRole('button', { name: 'Preview public report' }))
+    await user.click(screen.getByRole('button', { name: 'Preview report' }))
     await screen.findByTestId('public-report-preview')
     await user.click(screen.getByLabelText(/I have read this preview and want to publish/i))
     await user.click(screen.getByRole('button', { name: 'Publish report' }))

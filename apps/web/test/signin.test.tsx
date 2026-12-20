@@ -124,8 +124,8 @@ describe('Sign-in, returnTo validation, and header account state', () => {
 
     // Now clicking "I have signed in" reads GET /session and returns to Ask WITHOUT starting a call
     await user.click(screen.getByRole('button', { name: 'I have signed in' }))
-    // Lands on the loaded Ask form (Review call details), NOT Live call
-    expect(await screen.findByRole('button', { name: 'Review call details' })).toBeEnabled()
+    // Lands on the loaded Ask form (Review and call), NOT Live call
+    expect(await screen.findByRole('button', { name: 'Review and call' })).toBeEnabled()
     expect(
       screen.getByRole('heading', { level: 1, name: /Ask the restaurant/i }),
     ).toBeInTheDocument()
@@ -142,7 +142,7 @@ describe('Sign-in, returnTo validation, and header account state', () => {
     renderAt('/')
     await screen.findByRole('link', { name: /Casa Lima/i })
 
-    await user.click(screen.getByRole('button', { name: 'Choose topics' }))
+    await user.click(screen.getByRole('button', { name: 'Topics' }))
     const dialog = screen.getByRole('dialog', { name: 'Choose topics of interest' })
     await user.click(within(dialog).getByLabelText('Peanuts'))
     await user.click(within(dialog).getByRole('button', { name: 'Apply' }))

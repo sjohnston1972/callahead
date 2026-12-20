@@ -1,9 +1,5 @@
-import {
-  isTerminalState,
-  TOPICS,
-  type Finding,
-  type PreviewResponse,
-} from '@callahead/contract'
+import { StickyActions, TopicIcon, SectionBand } from '../../ui'
+import { isTerminalState, TOPICS, type Finding, type PreviewResponse } from '@callahead/contract'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
 import { useEffect, useRef, useState } from 'react'
@@ -212,7 +208,10 @@ export function ShareReportScreen() {
       setStaleNotice(t('share.stalePreviewUpdated'))
     } catch (error) {
       if (getAuthEpoch() !== startedEpoch) return
-      if (error instanceof ApiError && (error.status === 401 || error.code === 'sign_in_required')) {
+      if (
+        error instanceof ApiError &&
+        (error.status === 401 || error.code === 'sign_in_required')
+      ) {
         setActionError({ message: t('errors.signInRequired'), requiresSignIn: true })
       } else {
         setActionError({ message: t('share.stalePreviewRetryFailed'), requiresSignIn: false })
@@ -343,7 +342,7 @@ export function ShareReportScreen() {
   // Success state (shown ONLY after the server acknowledged POST /reports)
   if (publishedReportId) {
     return (
-      <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+      <div className="mx-auto max-w-[680px] px-5">
         <h1 tabIndex={-1} ref={successHeadingRef} className="m-0">
           {t('share.successHeading')}
         </h1>
@@ -378,11 +377,11 @@ export function ShareReportScreen() {
   // Block demo and simulated calls explicitly
   if (snapshot.kind === 'demo' || snapshot.kind === 'simulated') {
     return (
-      <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+      <div className="mx-auto max-w-[680px] px-5">
         <h1 tabIndex={-1} className="m-0">
           {t('share.heading')}
         </h1>
-        <p className="mt-1 mb-0 text-base font-bold text-ink-secondary">{snapshot.branch.name}</p>
+        <p className="mt-1 mb-0 text-base font-bold text-ink">{snapshot.branch.name}</p>
 
         <section className="ca-card mt-5 space-y-4 rounded-2xl border-2 border-unknown-text/45 bg-unknown p-5 text-unknown-text">
           <div className="flex items-start gap-3">
@@ -411,7 +410,7 @@ export function ShareReportScreen() {
   // Block active calls
   if (!isTerminalState(snapshot.state)) {
     return (
-      <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+      <div className="mx-auto max-w-[680px] px-5">
         <h1 tabIndex={-1} className="m-0">
           {t('share.heading')}
         </h1>
@@ -429,11 +428,11 @@ export function ShareReportScreen() {
   // Already published (one published report per call)
   if (snapshot.sharing.status === 'published') {
     return (
-      <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+      <div className="mx-auto max-w-[680px] px-5">
         <h1 tabIndex={-1} className="m-0">
           {t('share.heading')}
         </h1>
-        <p className="mt-1 mb-0 text-base font-bold text-ink-secondary">{snapshot.branch.name}</p>
+        <p className="mt-1 mb-0 text-base font-bold text-ink">{snapshot.branch.name}</p>
 
         <section className="ca-card mt-5 space-y-4 rounded-2xl border border-border-subtle bg-surface p-5">
           <h2 className="m-0 text-lg font-bold text-ink">{t('share.alreadyPublishedTitle')}</h2>
@@ -522,22 +521,10 @@ export function ShareReportScreen() {
   }
 
   return (
-    <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+    <div className="mx-auto max-w-[680px] px-5">
       <h1 tabIndex={-1} className="m-0">
         <span className="block">{t('share.heading')}</span>
-        <span className="mt-0.5 block text-2xl font-bold text-ink-secondary">
-          {snapshot.branch.name}
-        </span>
       </h1>
-      <p className="mt-1 mb-0 text-sm text-ink-secondary">{snapshot.branch.address}</p>
-
-      <div className="ca-card mt-4 flex items-start gap-2.5 rounded-2xl border border-border-subtle bg-surface p-4 text-sm text-ink-secondary">
-        <InfoIcon size={18} className="mt-0.5 shrink-0 text-ink" />
-        <div className="space-y-1">
-          <p className="m-0 font-bold text-ink">{t('share.privateByDefaultHeading')}</p>
-          <p className="m-0">{t('share.privacyExclusions')}</p>
-        </div>
-      </div>
 
       {staleNotice ? (
         <div
@@ -567,7 +554,7 @@ export function ShareReportScreen() {
 
       {!preview ? (
         /* Step 1: Select individual eligible findings */
-        <form onSubmit={handleCreatePreview} noValidate className="mt-6 flex flex-col gap-6">
+        <form onSubmit={handleCreatePreview} noValidate className="mt-3 flex flex-col gap-3">
           {eligibleFindings.length === 0 ? (
             <section className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-5">
               <p className="m-0 text-base text-ink">{t('share.noEligibleFindings')}</p>
@@ -576,46 +563,53 @@ export function ShareReportScreen() {
               </Button>
             </section>
           ) : (
-            <fieldset className="flex flex-col gap-4 border-0 p-0">
-              <legend className="ca-band mb-2 w-full rounded-xl bg-section-band px-4 py-2.5 text-lg font-bold text-ink">
-                {t('share.eligibleHeading')}
-              </legend>
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="m-0 text-sm text-ink-secondary">{t('share.eligibleHint')}</p>
-                {callIsOlderThan90Days ? (
-                  <StatusBadge label={t('warnings.outOfDate')} tone="unknown" icon="info" />
-                ) : null}
-              </div>
+            <div className="preview">
+              <SectionBand>
+                <TopicIcon topic="eye" />
+                {t('share.previewHeading')}
+              </SectionBand>
+              <header className="space-y-1 border-b border-border-subtle pb-3">
+                <p className="m-0 text-2xl font-bold text-ink">{snapshot.branch.name}</p>
+                <p className="m-0 text-sm text-ink-secondary">{snapshot.branch.address}</p>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <p className="m-0 text-sm font-bold text-ink">
+                    <span>{t('summary.sourceStaffReport')}</span>
+                    <span aria-hidden="true"> · </span>
+                    <span>{formatLocalDate(callObservedAt, snapshot.branch.timeZone)}</span>
+                  </p>
+                  {isOlderThan90Days(callObservedAt) ? (
+                    <StatusBadge label={t('warnings.outOfDate')} tone="unknown" icon="info" />
+                  ) : null}
+                </div>
+              </header>
+              <fieldset className="flex flex-col gap-4 border-0 p-0">
+                <legend className="sr-only">{t('share.eligibleHeading')}</legend>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="m-0 text-sm text-ink-secondary">{t('share.eligibleHint')}</p>
+                  {callIsOlderThan90Days ? (
+                    <StatusBadge label={t('warnings.outOfDate')} tone="unknown" icon="info" />
+                  ) : null}
+                </div>
 
-              <div className="flex flex-col gap-3">
-                {eligibleFindings.map((finding) => {
-                  const checked = selectedIds.includes(finding.id)
-                  const topicLabel =
-                    finding.questionId === 'custom'
-                      ? t('summary.customQuestionTopic')
-                      : TOPICS[finding.questionId].label
-                  const inputId = `share-finding-${finding.id}`
+                <div className="flex flex-col gap-3">
+                  {eligibleFindings.map((finding) => {
+                    const checked = selectedIds.includes(finding.id)
+                    const topicLabel =
+                      finding.questionId === 'custom'
+                        ? t('summary.customQuestionTopic')
+                        : TOPICS[finding.questionId].label
+                    const inputId = `share-finding-${finding.id}`
 
-                  return (
-                    <div
-                      key={finding.id}
-                      className={`ca-card rounded-2xl border p-4 transition-colors ${
-                        checked
-                          ? 'ca-selected border-selected-text/45 bg-selected text-selected-text'
-                          : 'border-border-subtle bg-surface text-ink'
-                      }`}
-                    >
-                      <label htmlFor={inputId} className="flex cursor-pointer items-start gap-3">
-                        <input
-                          id={inputId}
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleFinding(finding.id)}
-                          className="mt-1 h-5 w-5 shrink-0 accent-action"
-                        />
-                        <span className="min-w-0 flex-1 space-y-1.5">
-                          <span className="flex flex-wrap items-center gap-2">
-                            <span className="text-base font-bold">{topicLabel}</span>
+                    return (
+                      <CheckboxRow
+                        key={finding.id}
+                        id={inputId}
+                        icon={<TopicIcon topic={finding.questionId} />}
+                        label={topicLabel}
+                        checked={checked}
+                        onChange={() => toggleFinding(finding.id)}
+                        description={
+                          <>
                             {finding.status === 'unsure' ? (
                               <StatusBadge
                                 label={t('summary.statusUnsure')}
@@ -630,29 +624,34 @@ export function ShareReportScreen() {
                                 icon="info"
                               />
                             ) : null}
-                          </span>
-                          <span className="block text-base font-medium">{finding.text}</span>
-                          {finding.caveats.length > 0 ? (
-                            <span className="block pt-1">
-                              <span className="block text-xs font-bold">
-                                {t('share.lockedCaveatsLabel')}
+                            <span className="block text-base text-ink">{finding.text}</span>
+                            {finding.caveats.length > 0 ? (
+                              <span className="block pt-1">
+                                <span className="block text-xs font-bold">
+                                  {t('share.lockedCaveatsLabel')}
+                                </span>
+                                <span className="block text-sm">
+                                  {finding.caveats.map((caveat, index) => (
+                                    <span className="block" key={`${index}-${caveat}`}>
+                                      {caveat}
+                                    </span>
+                                  ))}
+                                </span>
                               </span>
-                              <ul className="mt-1 mb-0 list-disc space-y-0.5 pl-5 text-sm">
-                                {finding.caveats.map((caveat, index) => (
-                                  <li key={`${index}-${caveat}`}>{caveat}</li>
-                                ))}
-                              </ul>
-                            </span>
-                          ) : null}
-                        </span>
-                      </label>
-                    </div>
-                  )
-                })}
-              </div>
-            </fieldset>
+                            ) : null}
+                          </>
+                        }
+                      />
+                    )
+                  })}
+                </div>
+              </fieldset>
+            </div>
           )}
-
+          <aside className="flex items-center gap-3 rounded-xl bg-section-band p-3 italic">
+            <TopicIcon topic="lock" />
+            {t('share.lock')}
+          </aside>
           {ineligibleFindings.length > 0 ? (
             <section
               aria-labelledby="ineligible-findings-heading"
@@ -698,7 +697,7 @@ export function ShareReportScreen() {
           ) : null}
 
           {eligibleFindings.length > 0 ? (
-            <div className="flex flex-col gap-3 pt-1 sm:flex-row">
+            <StickyActions>
               <Button
                 type="submit"
                 variant="primary"
@@ -711,45 +710,37 @@ export function ShareReportScreen() {
               </Button>
               <Button
                 type="button"
-                variant="secondary"
+                variant="ghost"
                 fullWidth
                 disabled={previewMutation.isPending}
                 onClick={handleKeepPrivate}
               >
                 {t('share.keepPrivateButton')}
               </Button>
-            </div>
+            </StickyActions>
           ) : null}
         </form>
       ) : (
         /* Step 2: Public preview & explicit publish confirmation */
-        <section aria-labelledby="share-preview-heading" className="mt-6 flex flex-col gap-5">
-          <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
-            <h2
-              id="share-preview-heading"
-              ref={previewHeadingRef}
-              tabIndex={-1}
-              className="m-0"
-            >
-              {t('share.previewHeading')}
-            </h2>
-          </div>
+        <section aria-labelledby="share-preview-heading" className="mt-3 flex flex-col gap-3">
+          <article className="preview" data-testid="public-report-preview">
+            <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+              <h2 id="share-preview-heading" ref={previewHeadingRef} tabIndex={-1} className="m-0">
+                <TopicIcon topic="eye" />
+                {t('share.previewHeading')}
+              </h2>
+            </div>
 
-          <p className="m-0 text-sm text-ink-secondary">{t('share.previewIntro')}</p>
-
-          {/* Exact public report preview card */}
-          <article
-            data-testid="public-report-preview"
-            className="ca-card space-y-4 rounded-2xl border-2 border-action/40 bg-surface p-5"
-          >
             <header className="space-y-1 border-b border-border-subtle pb-3">
-              <p className="m-0 text-xl font-bold text-ink">{snapshot.branch.name}</p>
+              <p className="m-0 text-2xl font-bold text-ink">{snapshot.branch.name}</p>
               <p className="m-0 text-sm text-ink-secondary">{snapshot.branch.address}</p>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <p className="m-0 text-sm font-bold text-ink">
                   <span>{t('summary.sourceStaffReport')}</span>
                   <span aria-hidden="true"> · </span>
-                  <span>{formatLocalDate(preview.report.observedAt, snapshot.branch.timeZone)}</span>
+                  <span>
+                    {formatLocalDate(preview.report.observedAt, snapshot.branch.timeZone)}
+                  </span>
                 </p>
                 {isOlderThan90Days(preview.report.observedAt) ? (
                   <StatusBadge label={t('warnings.outOfDate')} tone="unknown" icon="info" />
@@ -761,18 +752,15 @@ export function ShareReportScreen() {
               {preview.report.findings.map((finding, index) => (
                 <div
                   key={`${finding.topic}-${index}`}
-                  className="rounded-xl border border-border-subtle bg-canvas p-3.5"
+                  className="border-b border-border-subtle py-2"
                 >
                   <div className="flex flex-wrap items-center gap-2">
+                    <TopicIcon topic={finding.topic} />
                     <h3 className="m-0 text-base font-bold text-ink">
                       {TOPICS[finding.topic].label}
                     </h3>
                     {finding.status === 'unsure' ? (
-                      <StatusBadge
-                        label={t('summary.statusUnsure')}
-                        tone="unknown"
-                        icon="info"
-                      />
+                      <StatusBadge label={t('summary.statusUnsure')} tone="unknown" icon="info" />
                     ) : null}
                   </div>
                   <p className="mt-1.5 mb-0 text-base text-ink">{finding.text}</p>
@@ -799,7 +787,10 @@ export function ShareReportScreen() {
               <p className="m-0">{t('warnings.branchAndReport')}</p>
             </aside>
           </article>
-
+          <aside className="flex items-center gap-3 rounded-xl bg-section-band p-3 italic">
+            <TopicIcon topic="lock" />
+            {t('share.lock')}
+          </aside>
           <p className="my-1 text-sm text-ink-secondary">
             {t('share.previewExpiresAt', {
               time: formatLocalDateTime(preview.expiresAt, snapshot.branch.timeZone),
@@ -828,30 +819,29 @@ export function ShareReportScreen() {
             </div>
           ) : null}
 
-          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+          <Button
+            variant="secondary"
+            fullWidth
+            disabled={publishMutation.isPending}
+            onClick={() => {
+              setPreview(null)
+              setConfirmedPublish(false)
+              setValidationError(null)
+              setActionError(null)
+              publishKeyRef.current = null
+            }}
+          >
+            {t('share.changeSelectionButton')}
+          </Button>
+          <StickyActions>
             <Button
               variant="primary"
               fullWidth
               disabled={publishMutation.isPending}
               onClick={handlePublish}
             >
-              {publishMutation.isPending
-                ? t('share.publishingButton')
-                : t('share.publishButton')}
-            </Button>
-            <Button
-              variant="secondary"
-              fullWidth
-              disabled={publishMutation.isPending}
-              onClick={() => {
-                setPreview(null)
-                setConfirmedPublish(false)
-                setValidationError(null)
-                setActionError(null)
-                publishKeyRef.current = null
-              }}
-            >
-              {t('share.changeSelectionButton')}
+              <TopicIcon topic="share" />
+              {publishMutation.isPending ? t('share.publishingButton') : t('share.publishButton')}
             </Button>
             <Button
               variant="ghost"
@@ -861,7 +851,7 @@ export function ShareReportScreen() {
             >
               {t('share.keepPrivateButton')}
             </Button>
-          </div>
+          </StickyActions>
         </section>
       )}
     </div>

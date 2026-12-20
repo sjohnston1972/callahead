@@ -5,11 +5,11 @@ export type ButtonVariant = 'primary' | 'secondary' | 'destructive' | 'ghost'
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    'min-h-[52px] bg-action text-action-text hover:bg-action-hover border border-transparent shadow-xs',
+    'min-h-14 bg-action text-action-text hover:bg-action-hover border border-transparent shadow-xs',
   secondary:
     'min-h-12 bg-surface text-ink border border-border-control hover:bg-surface-subtle',
   destructive:
-    'min-h-[52px] bg-destructive text-destructive-text hover:bg-destructive-hover border border-transparent shadow-xs',
+    'min-h-14 bg-destructive text-destructive-text hover:bg-destructive-hover border border-transparent shadow-xs',
   ghost:
     'min-h-12 bg-transparent text-ink hover:bg-surface-subtle border border-transparent',
 }

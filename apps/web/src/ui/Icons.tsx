@@ -25,7 +25,7 @@ export function HandsetMark({ size = 24, ...props }: IconProps) {
     <svg
       width={size}
       height={size}
-      viewBox="0 0 24 24"
+      viewBox="1.5 0.5 19 19"
       fill="currentColor"
       aria-hidden="true"
       focusable="false"
@@ -177,43 +177,6 @@ export function WheelchairIcon({ size = 18, ...props }: IconProps) {
       <path d="M10 8v5h5l2 5" />
       <path d="M10 10h4" />
       <path d="M13 17a4.5 4.5 0 1 1-4.5-4.5" />
-    </svg>
-  )
-}
-
-export function NeutralCuisineIllustration() {
-  return (
-    <svg
-      viewBox="0 0 640 360"
-      className="h-full w-full object-cover"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <rect width="640" height="360" fill="#F5EADB" />
-      <rect x="0" y="250" width="640" height="110" fill="#EADAC3" />
-      {/* Warm neutral dining table illustration */}
-      <circle cx="320" cy="175" r="76" fill="#FFFFFF" stroke="#B7A48C" strokeWidth="4" />
-      <circle cx="320" cy="175" r="52" fill="#FFF9F1" stroke="#D2C2AC" strokeWidth="3" />
-      {/* Fork left */}
-      <path
-        d="M196 115v120M184 115v42c0 8 5 14 12 14s12-6 12-14v-42M196 115v42"
-        stroke="#435953"
-        strokeWidth="5"
-        strokeLinecap="round"
-        fill="none"
-      />
-      {/* Knife right */}
-      <path
-        d="M444 115v120M444 115c14 10 18 32 14 58h-14"
-        stroke="#435953"
-        strokeWidth="5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        fill="none"
-      />
-      {/* Small cup top right */}
-      <circle cx="486" cy="116" r="22" fill="#FFE1C2" stroke="#703700" strokeWidth="3" />
-      <path d="M508 116h8" stroke="#703700" strokeWidth="4" strokeLinecap="round" />
     </svg>
   )
 }

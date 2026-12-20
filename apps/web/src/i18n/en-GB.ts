@@ -1,4 +1,9 @@
 export const enGB = {
+  layout: {back:'Back',account:'Account',topics:'Topics'},
+  compact: {suggested:'Suggested questions',moreEmpty:'More questions',more:'More questions ({{count}} chosen)', custom:'Add your own question',introduce:'How we introduce you',change:'Change',call:'Call in {{lang}}',read:'Read replies in {{lang}}'},
+  result: {question:'Question and source',conversation:'Read the conversation ({{count}} messages)', yes:'Yes',no:'No',step:'Step-free',steps:'Not step-free',separate:'Kept separate',shared:'Shared',available:'Available',unavailable:'Not available',avoid:'Some dishes without',cannot:'No dishes without',partial:'With conditions',clear:'Neither',obstruction:'Present'},
+  guide: {title:'Allergen guide found',pdf:'View PDF',today:'Checked today',heading:'What the guide says'},
+  confirmWithStaff: 'Confirm with staff before ordering.',
   brand: {
     name: 'CallAhead',
     demoData: 'Demo data',
@@ -40,6 +45,17 @@ export const enGB = {
     callRetention:
       'We keep the text of your call for 30 days. The person who runs CallAhead can read it to fix faults.',
     importantNotice: 'Important safety information',
+  },
+  evidence: {
+    guide_found: 'Allergen guide found',
+    no_guide_found: 'No allergen guide found',
+    could_not_check: "Couldn't check website",
+    no_website: 'No website listed',
+    checking: 'Checking website',
+    not_checked: 'Website not checked yet',
+    original: 'Original words',
+    source: '{{topic}}, opens the source',
+    page: 'Page {{page}}',
   },
   websiteStatus: {
     guide_found: 'Guide found',
@@ -133,7 +149,7 @@ export const enGB = {
     refreshFailedBody:
       'Showing previously retrieved details. Try again to check for updates.',
     previouslyRetrievedBadge: 'Previously retrieved',
-    readPdfAsText: 'Read the PDF as text',
+    readPdfAsText: 'Read as text',
     pdfDialogTitle: 'Allergen PDF text',
     pdfPageHeading: 'Page {{page}}',
     pdfSourceLabel: 'Original PDF',
@@ -285,7 +301,7 @@ export const enGB = {
     introduceCannotPhone: 'A customer who cannot make phone calls',
     introduceLanguageBarrier: 'A customer who does not speak the language',
     validationNoQuestion: 'Choose at least one topic or write a question before continuing.',
-    reviewButton: 'Review call details',
+    reviewButton: 'Review and call',
     reviewHeading: 'Review before calling',
     reviewRestaurantLabel: 'Restaurant',
     reviewQuestionsLabel: 'Questions the agent will ask',
@@ -304,7 +320,7 @@ export const enGB = {
       'Nothing from this call is published unless you choose to share specific answers afterwards.',
     startCallButton: 'Start call',
     startingCallButton: 'Starting call...',
-    editQuestionsButton: 'Edit questions',
+    editQuestionsButton: 'Change questions',
     startFailedTitle: 'Could not start the call',
     startFailedGeneric:
       'Something went wrong while starting the call. Check your connection and try again.',
@@ -530,10 +546,11 @@ export const enGB = {
     ineligiblePersonalOrUnverified:
       'This answer may contain personal details or could not be verified for public sharing.',
     selectAtLeastOneError: 'Tick at least one answer before previewing your public report.',
-    previewButton: 'Preview public report',
+    previewButton: 'Preview report',
     creatingPreviewButton: 'Creating preview...',
     keepPrivateButton: 'Keep private',
-    previewHeading: 'Preview public report',
+    lock:'Your name, preferences and transcript stay private.',
+    previewHeading: 'Public preview',
     previewIntro: 'This is exactly what other diners will see on the restaurant page.',
     previewExpiresAt: 'This preview expires at {{time}}.',
     confirmPublishCheckbox:
@@ -709,12 +726,12 @@ export const enGB = {
     heading: 'Saved restaurants',
     deviceOnlyHeading: 'Saved on this device only',
     deviceOnlyNotice:
-      'Saved restaurants are kept on this device only, and anyone who uses this browser can see them. Removing a restaurant here does not change or delete any call summaries or published reports.',
+      'Saved restaurants are kept on this device only, and anyone who uses this browser can see them.',
     listHeading: 'Saved on this device',
     showingCount: 'Showing {{shown}} of {{total}}',
     emptyTitle: 'No saved restaurants yet',
     emptyDescription:
-      'Tap Save on any restaurant on Explore or its website check page to keep it handy here.',
+      'Tap Save on a restaurant to keep it here.',
     loadingBranch: 'Loading restaurant details...',
     branchNotFound: 'This saved restaurant could not be found.',
     branchLoadError: 'Could not load this restaurant right now.',

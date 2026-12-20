@@ -2,7 +2,7 @@ import { TOPICS, type Topic } from '@callahead/contract'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { hasSevereAllergyTopic, topicsByGroup } from '../../lib/format'
-import { Button, CheckboxRow, Dialog, InfoIcon } from '../../ui'
+import { Button, CheckboxRow, Dialog, InfoIcon,TopicIcon } from '../../ui'
 
 interface TopicFilterDialogProps {
   open: boolean
@@ -80,7 +80,7 @@ export function TopicFilterDialog({
             </legend>
             <div className="space-y-2">
               {topics.map((topic) => (
-                <CheckboxRow
+                <CheckboxRow icon={<TopicIcon topic={topic}/>}
                   key={topic}
                   id={`filter-topic-${topic}`}
                   label={TOPICS[topic].label}

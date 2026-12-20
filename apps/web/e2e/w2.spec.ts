@@ -160,7 +160,7 @@ test.describe('W2 core user journeys', () => {
     await page.goto('/')
     await expect(page.getByRole('link', { name: /Casa Lima/i })).toBeVisible()
 
-    await page.getByRole('button', { name: 'Choose topics' }).click()
+    await page.getByRole('button', { name: 'Topics' }).click()
     const filterDialog = page.getByRole('dialog', { name: 'Choose topics of interest' })
     await filterDialog.locator('label[for="filter-topic-peanuts"]').click()
     await filterDialog.getByRole('button', { name: 'Apply' }).click()
@@ -183,11 +183,12 @@ test.describe('W2 core user journeys', () => {
     await expect(page.locator('#ask-topic-accessible_toilet')).toBeChecked()
 
     // Languages default to Portuguese (Portugal) and English (UK)
+    await page.getByRole('button',{name:'Change',exact:true}).click()
     await expect(page.getByLabel('Language for the phone call')).toHaveValue('pt-PT')
     await expect(page.getByLabel('Language for your captions')).toHaveValue('en-GB')
 
     // Review step checks
-    await page.getByRole('button', { name: 'Review call details' }).click()
+    await page.getByRole('button', { name: 'Review and call' }).click()
     await expect(
       page.getByRole('heading', { level: 2, name: 'Review before calling' }),
     ).toBeVisible()
@@ -207,11 +208,13 @@ test.describe('W2 core user journeys', () => {
     await expect(page.getByText('Simulated call')).toBeVisible()
 
     // Wait until Connected and send a typed follow-up question
+    await page.getByRole('button',{name:'Type a follow-up'}).click()
     const followUpInput = page.getByLabel('Ask a follow-up question')
     await expect(followUpInput).toBeEnabled({ timeout: 5000 })
     await followUpInput.fill('Do you use a separate fryer?')
     await page.getByRole('button', { name: 'Send' }).click()
 
+    await page.locator('summary').filter({hasText:'Answers so far'}).click()
     // Finding 1: Live screen shows caveats next to answers and notes answers are not checked until call ends
     await expect(
       page.getByText('Confirm daily specials with kitchen staff before ordering.'),
@@ -243,6 +246,7 @@ test.describe('W2 core user journeys', () => {
     await expect(
       page.getByText(/You asked: "Do you use a separate fryer\?"/i),
     ).toBeVisible()
+    await page.locator("summary").filter({hasText:"Read the conversation"}).click()
     await expect(page.getByText(/Captions will be deleted on/i)).toBeVisible()
     await expect(
       page.getByText(
@@ -310,8 +314,8 @@ test.describe('W2 core user journeys', () => {
     await page.keyboard.press('Enter')
     await expect(page.locator('#ask-topic-peanuts')).toBeChecked()
 
-    // Tab to "Review call details" and press Enter
-    const reviewBtn = page.getByRole('button', { name: 'Review call details' })
+    // Tab to "Review and call" and press Enter
+    const reviewBtn = page.getByRole('button', { name: 'Review and call' })
     await tabToLocator(page, reviewBtn, 100)
     await page.keyboard.press('Enter')
     await expect(
@@ -324,7 +328,9 @@ test.describe('W2 core user journeys', () => {
     await page.keyboard.press('Enter')
     await expect(page.getByRole('heading', { level: 1, name: /Live call/i })).toBeFocused()
 
-    // Wait for Connected, Tab to follow-up input, type question, Tab to Send and press Enter
+    // Reach the composer with the keyboard, then type and tab to Send.
+    await tabToLocator(page, page.getByRole('button',{name:'Type a follow-up'}))
+    await page.keyboard.press('Enter')
     const followUpInput = page.getByLabel('Ask a follow-up question')
     await expect(followUpInput).toBeEnabled({ timeout: 5000 })
     await tabToLocator(page, followUpInput, 30)
@@ -378,7 +384,7 @@ test.describe('W2 core user journeys', () => {
     ).toBeVisible()
 
     await page.getByRole('button', { name: 'Select all suggested' }).click()
-    await page.getByRole('button', { name: 'Review call details' }).click()
+    await page.getByRole('button', { name: 'Review and call' }).click()
     await page.getByRole('button', { name: 'Start call' }).click()
 
     await expect(page.getByRole('heading', { level: 1, name: /Live call/i })).toBeVisible()
@@ -544,7 +550,7 @@ test.describe('W2 safety regressions with out-of-page server fixtures (surviving
       page.getByRole('heading', { level: 1, name: /Ask the restaurant/i }),
     ).toBeVisible()
     await page.getByRole('button', { name: 'Select all suggested' }).click()
-    await page.getByRole('button', { name: 'Review call details' }).click()
+    await page.getByRole('button', { name: 'Review and call' }).click()
 
     const startBtn = page.getByRole('button', { name: 'Start call' })
     await startBtn.dblclick()
@@ -823,7 +829,7 @@ test.describe('W2 safety regressions with out-of-page server fixtures (surviving
       'href',
       '/calls/call-reload-live-1/live',
     )
-    await expect(page.getByRole('button', { name: 'Review call details' })).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Review and call' })).toBeDisabled()
 
     // Confirm ZERO private call data in localStorage, sessionStorage, or history.state
     await expectNoPrivateDataInBrowserSurfaces(page, [], [], ['boa tarde', 'peanuts'])
@@ -854,7 +860,7 @@ test.describe('W2 accessibility, layout, screenshots, and 200% text across viewp
       }
 
       // 2. Advance through Review to Live call
-      await page.getByRole('button', { name: 'Review call details' }).click()
+      await page.getByRole('button', { name: 'Review and call' }).click()
       await expect(
         page.getByRole('heading', { level: 2, name: 'Review before calling' }),
       ).toBeVisible()
@@ -923,7 +929,7 @@ test.describe('W2 accessibility, layout, screenshots, and 200% text across viewp
 
     // Select suggested topics, review, and start call
     await page.getByRole('button', { name: 'Select all suggested' }).click()
-    await page.getByRole('button', { name: 'Review call details' }).click()
+    await page.getByRole('button', { name: 'Review and call' }).click()
     await expect(
       page.getByRole('heading', { level: 2, name: 'Review before calling' }),
     ).toBeVisible()
@@ -1015,10 +1021,11 @@ test.describe('Issues #1 and #5: Live call sticky bottom bar, laptop side-by-sid
         page.getByRole('heading', { level: 1, name: /Ask the restaurant/i }),
       ).toBeVisible()
       await page.getByRole('button', { name: 'Select all suggested' }).click()
-      await page.getByRole('button', { name: 'Review call details' }).click()
+      await page.getByRole('button', { name: 'Review and call' }).click()
       await page.getByRole('button', { name: 'Start call' }).click()
 
       await expect(page.getByRole('heading', { level: 1, name: /Live call/i })).toBeVisible()
+      await page.getByRole('button',{name:'Type a follow-up'}).click()
       await expect(page.getByLabel('Ask a follow-up question')).toBeVisible()
 
       const captionsRegion = page.getByTestId('captions-scroll-region')
@@ -1169,9 +1176,10 @@ test.describe('Issues #1 and #5: Live call sticky bottom bar, laptop side-by-sid
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/restaurants/branch-casa-lima/ask')
     await page.getByRole('button', { name: 'Select all suggested' }).click()
-    await page.getByRole('button', { name: 'Review call details' }).click()
+    await page.getByRole('button', { name: 'Review and call' }).click()
     await page.getByRole('button', { name: 'Start call' }).click()
 
+    await page.getByRole('button',{name:'Type a follow-up'}).click()
     const input = page.getByLabel('Ask a follow-up question')
     await expect(input).toBeEnabled({ timeout: 20_000 })
     await input.click()
@@ -1186,7 +1194,7 @@ test.describe('Issues #1 and #5: Live call sticky bottom bar, laptop side-by-sid
     await expectElementInViewportAndUncovered(page, page.getByRole('button', { name: 'End call' }), 'keyboard open: End call')
   })
 
-  test('at 320px wide and 200% text, stops sticking full composer when > 40% height and keeps End call and Type a question in view', async ({
+  test('at 320px wide and 200% text, stops sticking full composer when > 40% height and keeps End call and Type a follow-up in view', async ({
     page,
   }) => {
     await enableFastMockCalls(page)
@@ -1197,7 +1205,7 @@ test.describe('Issues #1 and #5: Live call sticky bottom bar, laptop side-by-sid
       page.getByRole('heading', { level: 1, name: /Ask the restaurant/i }),
     ).toBeVisible()
     await page.getByRole('button', { name: 'Select all suggested' }).click()
-    await page.getByRole('button', { name: 'Review call details' }).click()
+    await page.getByRole('button', { name: 'Review and call' }).click()
     await page.getByRole('button', { name: 'Start call' }).click()
 
     await expect(page.getByRole('heading', { level: 1, name: /Live call/i })).toBeVisible()
@@ -1208,13 +1216,13 @@ test.describe('Issues #1 and #5: Live call sticky bottom bar, laptop side-by-sid
       page.getByTestId('captions-scroll-region').getByText('Casa Lima, good afternoon.'),
     ).toBeVisible({ timeout: 8000 })
 
-    // Sticky bar height must stay <= 40% of 640px (256px) and keep End call + "Type a question" in view
-    const typeQuestionBtn = page.getByRole('button', { name: 'Type a question' })
+    // Sticky bar height must stay <= 40% of 640px (256px) and keep End call + "Type a follow-up" in view
+    const typeQuestionBtn = page.getByRole('button', { name: 'Type a follow-up' })
     const endBtn = page.getByRole('button', { name: 'End call' })
     await expect(typeQuestionBtn).toBeVisible()
     await expect(endBtn).toBeVisible()
 
-    await expectElementInViewportAndUncovered(page, typeQuestionBtn, '320px/200% Type a question')
+    await expectElementInViewportAndUncovered(page, typeQuestionBtn, '320px/200% Type a follow-up')
     await expectElementInViewportAndUncovered(page, endBtn, '320px/200% End call')
 
     const stickyBarBox = await page.getByTestId('live-bottom-bar').boundingBox()
@@ -1226,7 +1234,7 @@ test.describe('Issues #1 and #5: Live call sticky bottom bar, laptop side-by-sid
 
     await expectNoHorizontalScroll(page)
 
-    // Clicking "Type a question" brings the follow-up input into view and focuses it
+    // Clicking "Type a follow-up" brings the follow-up input into view and focuses it
     await typeQuestionBtn.click()
     const input = page.getByLabel('Ask a follow-up question')
     await expect(input).toBeFocused()

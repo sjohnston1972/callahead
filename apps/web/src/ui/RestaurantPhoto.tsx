@@ -2,7 +2,7 @@ import type { Photo } from '@callahead/contract'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { photoUrl } from '../api/restaurants'
-import { NeutralCuisineIllustration } from './Icons'
+import noPhoto from '../assets/no-photo.webp'
 
 export interface RestaurantPhotoProps {
   name: string
@@ -30,9 +30,7 @@ export function RestaurantPhoto({
 
   return (
     <figure
-      className={`m-0 overflow-hidden ${
-        roundedTop ? 'rounded-t-2xl' : 'rounded-2xl border border-border-subtle'
-      }`}
+      className={'photo relative overflow-hidden rounded-2xl ' + (roundedTop ? '' : 'banner')}
     >
       <div className="relative aspect-video w-full overflow-hidden bg-surface-subtle">
         {showPhoto ? (
@@ -45,14 +43,18 @@ export function RestaurantPhoto({
             className="h-full w-full object-cover"
           />
         ) : (
-          <div className="h-full w-full" role="img" aria-label={t('common.noPhotoAlt', { name })}>
-            <NeutralCuisineIllustration />
-          </div>
+          <img
+            src={noPhoto}
+            alt={t('common.noPhotoAlt', { name })}
+            loading={eager ? 'eager' : 'lazy'}
+            decoding="async"
+            className="h-full w-full object-cover"
+          />
         )}
       </div>
 
       {showPhoto && attributionNames ? (
-        <figcaption className="bg-surface-subtle/90 px-3.5 py-1.5 text-xs text-ink-secondary">
+        <figcaption className="absolute bottom-1 left-1 rounded-full bg-black/65 px-[8px] py-[2px] text-xs text-white">
           {t('common.photoCredit', { names: attributionNames })}
         </figcaption>
       ) : null}

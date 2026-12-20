@@ -27,7 +27,7 @@ import {
   isValidDemoPhoneNumber,
 } from '../../lib/demoPhone'
 import { formatLanguageName, generateClientId } from '../../lib/format'
-import { Button, CheckboxRow, ErrorNotice, InfoIcon, LinkButton, PhoneIcon } from '../../ui'
+import { Button, CheckboxRow, ErrorNotice, InfoIcon, LinkButton, PhoneIcon, StickyActions } from '../../ui'
 import { QuestionSelector } from '../ask/QuestionSelector'
 import { BookingFields, type BookingFieldRefs } from '../booking/BookingFields'
 import {
@@ -80,7 +80,7 @@ export function DemoScreen() {
 
   if (sessionQuery.isPending) {
     return (
-      <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+      <div className="mx-auto max-w-[680px] px-5 pb-10">
         <h1 tabIndex={-1} data-route-loading="true" className="m-0">
           {t('demo.heading')}
         </h1>
@@ -476,7 +476,7 @@ function DemoScreenContent({
   const showResetPresetBox = !isExactDemoPreset(selectedTopics)
 
   return (
-    <div className="mx-auto max-w-[680px] px-5 pt-5 pb-10">
+    <div className="mx-auto max-w-[680px] px-5 pb-10">
       <h1 tabIndex={-1} className="m-0">
         {t('demo.heading')}
       </h1>
@@ -485,21 +485,21 @@ function DemoScreenContent({
       {/* Plain-English explanation for a judge arriving cold */}
       <section
         aria-labelledby="demo-how-it-works-heading"
-        className="ca-card mt-6 flex flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-5"
+        className="ca-card mt-3 flex flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-5"
       >
         <h2 id="demo-how-it-works-heading" className="m-0 text-lg font-bold text-ink">
           {t('demo.howItWorksHeading')}
         </h2>
         <p className="m-0 text-base text-ink">{t('demo.howItWorksBody')}</p>
 
-        <div className="mt-1 space-y-2">
-          <p className="m-0 text-sm font-bold text-ink">{t('demo.ideasHeading')}</p>
+        <details>
+          <summary>{t('demo.ideasHeading')}</summary>
           <ul className="m-0 list-disc space-y-2 pl-5 text-sm text-ink-secondary">
             <li>{t('demo.idea1')}</li>
             <li>{t('demo.idea2')}</li>
             <li>{t('demo.idea3')}</li>
           </ul>
-        </div>
+        </details>
 
         <p className="m-0 border-t border-border-subtle pt-3 text-xs leading-relaxed text-ink-secondary">
           {t('demo.privacyAndLimitsNote')}
@@ -510,7 +510,7 @@ function DemoScreenContent({
         /* Step 1: Demo access code */
         <section
           aria-labelledby="demo-code-heading"
-          className="ca-card mt-6 flex flex-col gap-4 rounded-2xl border border-border-subtle bg-surface p-5"
+          className="ca-card mt-3 flex flex-col gap-4 rounded-2xl border border-border-subtle bg-surface p-5"
         >
           <h2 id="demo-code-heading" className="m-0 text-lg font-bold text-ink">
             {t('demo.step1Heading')}
@@ -702,7 +702,7 @@ function DemoScreenContent({
             </div>
           ) : null}
 
-          <QuestionSelector
+          <QuestionSelector featured={[...DEMO_SUGGESTED_TOPICS]}
             idPrefix="demo"
             selectedTopics={selectedTopics}
             customQuestion={customQuestion}
@@ -751,7 +751,7 @@ function DemoScreenContent({
           <div className="ca-card flex flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-4">
             <div className="flex items-start gap-2.5 rounded-xl border border-unknown-text/35 bg-unknown px-3.5 py-3 text-sm font-semibold text-unknown-text">
               <InfoIcon size={18} className="mt-0.5 shrink-0" />
-              <p className="m-0">{t('warnings.callRetention')}</p>
+              <div><p>{t('ask.reviewAutomatedDisclosure')}</p><p>{t('warnings.callRetention')}</p></div>
             </div>
 
             {normalizedPhone ? (
@@ -786,7 +786,7 @@ function DemoScreenContent({
             </div>
           ) : null}
 
-          <div className="pt-1 pb-[env(safe-area-inset-bottom)]">
+          <StickyActions>
             <Button
               type="submit"
               variant="primary"
@@ -800,7 +800,7 @@ function DemoScreenContent({
                   : t('demo.startCallButton')}
               </span>
             </Button>
-          </div>
+          </StickyActions>
         </form>
       )}
     </div>

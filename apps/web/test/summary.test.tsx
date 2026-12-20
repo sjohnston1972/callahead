@@ -194,7 +194,7 @@ describe('Call summary screen (/calls/:id)', () => {
     // Ask again preselects unresolved topics (cross_contact, allergen_menu, step_free_route, accessible_toilet)
     await user.click(screen.getByRole('link', { name: 'Ask again' }))
     expect(
-      await screen.findByRole('button', { name: 'Review call details' }),
+      await screen.findByRole('button', { name: 'Review and call' }),
     ).toBeInTheDocument()
     expect(screen.getByLabelText(/^Shared equipment/i)).toBeChecked()
     expect(screen.getByLabelText(/^Accessible toilet/i)).toBeChecked()
@@ -399,7 +399,7 @@ describe('Call summary screen (/calls/:id)', () => {
     await user.click(screen.getByRole('link', { name: 'Ask again' }))
 
     expect(
-      await screen.findByRole('button', { name: 'Review call details' }),
+      await screen.findByRole('button', { name: 'Review and call' }),
     ).toBeInTheDocument()
     expect(screen.getByLabelText(/^Shared equipment/i)).toBeChecked()
 

@@ -73,6 +73,14 @@ const DEMO_CODE_MAX_ATTEMPTS = 5
  * strips invisible format characters, removes legitimate dates before checking
  * for 7+ digit phone numbers, and screens each text field individually.
  */
+const MOCK_PHOTO_FILES: Record<string, URL> = {
+  'lisbon-casa-lima': new URL('./photos/casa-lima.webp', import.meta.url),
+  'lisbon-oliveira': new URL('./photos/oliveira.webp', import.meta.url),
+  'lisbon-chiado': new URL('./photos/chiado.webp', import.meta.url),
+  'lisbon-principe': new URL('./photos/principe.webp', import.meta.url),
+  'lisbon-mouraria': new URL('./photos/mouraria.webp', import.meta.url),
+}
+
 function containsContactInfo(text: string): boolean {
   const normalized = text.normalize('NFKC').replace(/\p{Cf}/gu, '')
   const withoutDates = normalized.replace(
@@ -1973,6 +1981,9 @@ export const handlers = [
 
   http.get(`${API_BASE}/photos/:ref`, ({ params }) => {
     const ref = String(params.ref ?? '')
+    // AI-generated pictures of invented restaurants. Unit tests have no web server, so they get the SVG.
+    const url = MOCK_PHOTO_FILES[ref]
+    if (url && url.protocol !== 'file:') return fetch(url)
     const svg = renderMockPhotoSvg(ref)
     if (!svg) {
       return new HttpResponse(null, { status: 404 })

@@ -10,6 +10,7 @@ import {
   PhoneIcon,
   SearchIcon,
   SlidersIcon,
+  StickyActions,
 } from '../ui'
 import { ActiveCallBanner } from './ActiveCallBanner'
 import { isMocksEnabled } from './env'
@@ -26,31 +27,20 @@ export function AppShell() {
   const isLiveCallRoute = /^\/calls\/[^/]+\/live$/.test(pathname)
   const showMobileBottomNav = isTopLevel
 
-  const sessionQuery = useSessionQuery()
-  const signOutMutation = useSignOut()
-  const user = sessionQuery.data?.user ?? null
-  const signInHref = buildSignInPath(pathname)
-
-  const accountStatusText = user
-    ? user.isDemo
-      ? t('auth.demoSessionLabel')
-      : user.email
-        ? t('auth.signedInAs', { email: user.email })
-        : t('auth.signedInGeneric')
-    : t('auth.guestStatus')
-
+  const back =
+    pathname.endsWith('/ask') || pathname.endsWith('/share')
+      ? pathname.slice(0, pathname.lastIndexOf('/'))
+      : pathname.startsWith('/calls/')
+        ? '/calls'
+        : '/'
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `inline-flex min-h-12 items-center gap-2 rounded-full px-4 py-2 text-base font-semibold no-underline transition-colors ${
-      isActive
-        ? 'ca-selected bg-selected text-selected-text'
-        : 'text-ink hover:bg-surface-subtle'
+      isActive ? 'ca-selected bg-selected text-selected-text' : 'text-ink hover:bg-surface-subtle'
     }`
 
   const mobileTabClass = ({ isActive }: { isActive: boolean }) =>
     `flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1.5 text-center text-xs font-bold leading-tight no-underline transition-colors ${
-      isActive
-        ? 'ca-selected bg-selected text-selected-text'
-        : 'text-ink hover:bg-surface-subtle'
+      isActive ? 'ca-selected bg-selected text-selected-text' : 'text-ink hover:bg-surface-subtle'
     }`
 
   return (
@@ -64,8 +54,8 @@ export function AppShell() {
       <header
         className={
           isLiveCallRoute
-            ? 'z-30 border-b border-border-subtle bg-canvas'
-            : 'z-30 border-b border-border-subtle bg-canvas/95 backdrop-blur-xs md:sticky md:top-0'
+            ? 'z-30 md:border-b border-border-subtle bg-canvas'
+            : 'z-30 md:border-b border-border-subtle bg-canvas/95 backdrop-blur-xs md:sticky md:top-0'
         }
       >
         {isMocksEnabled ? (
@@ -75,23 +65,23 @@ export function AppShell() {
                 <InfoIcon size={14} />
                 <span>{t('brand.demoData')}</span>
               </span>
-              {isLiveCallRoute && sessionQuery.isSuccess ? (
-                <span className="md:hidden">· {accountStatusText}</span>
-              ) : null}
             </span>
           </div>
         ) : null}
 
         <div
-          className={`mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-x-2 gap-y-1 px-4 sm:px-5 ${
-            isLiveCallRoute ? 'min-h-14 py-1' : 'min-h-16 py-2'
-          }`}
+          data-testid="header-row"
+          className="mx-auto flex min-h-16 max-w-[1200px] items-center gap-1 px-3 md:flex-wrap md:justify-between md:px-5"
         >
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
+          <div
+            className={
+              isTopLevel ? 'flex min-w-0 items-center' : 'task-brand flex min-w-0 items-center'
+            }
+          >
             {!isTopLevel ? (
               <Link
-                to="/"
-                aria-label={t('nav.backToExplore')}
+                to={back}
+                aria-label={back === '/' ? t('nav.backToExplore') : t('layout.back')}
                 className="inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-full text-ink hover:bg-surface-subtle md:hidden"
               >
                 <ArrowLeftIcon size={22} />
@@ -100,9 +90,9 @@ export function AppShell() {
 
             <Link
               to="/"
-              className="inline-flex min-h-12 min-w-0 max-w-full items-center gap-2 rounded-xl px-1 text-xl font-bold leading-tight tracking-tight text-ink no-underline"
+              className="inline-flex min-h-12 min-w-0 max-w-full items-center gap-2 rounded-xl px-1 text-2xl font-bold leading-tight tracking-tight text-ink no-underline"
             >
-              <HandsetMark size={24} className="shrink-0 text-action" />
+              <HandsetMark size={32} className="shrink-0 text-action" />
               <span className="min-w-0">{t('brand.name')}</span>
             </Link>
           </div>
@@ -131,70 +121,22 @@ export function AppShell() {
           </nav>
 
           {/* Mobile preferences link in header (omitted on Live call to keep mobile header compact) */}
-          {!isLiveCallRoute ? (
-            <Link
-              to="/preferences"
-              aria-label={t('nav.preferences')}
-              className="ml-auto inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-full text-ink hover:bg-surface-subtle md:hidden"
-            >
-              <SlidersIcon size={21} />
-            </Link>
-          ) : null}
-
-          {/* Single responsive account status bar: compact inline on Live mobile, full-width second row on other mobile routes, inline on desktop */}
-          {sessionQuery.isSuccess ? (
-            <div
-              data-testid="header-account"
-              className={
-                isLiveCallRoute
-                  ? 'ml-auto flex min-w-0 flex-wrap items-center gap-2 md:ml-0'
-                  : 'flex w-full min-w-0 flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-1.5 md:w-auto md:border-t-0 md:pt-0'
-              }
-            >
-              <span
-                className={`ca-badge min-w-0 rounded-full border border-border-subtle bg-surface px-3 py-1 text-xs font-semibold text-ink md:text-sm ${
-                  isLiveCallRoute && isMocksEnabled ? 'hidden md:inline-flex' : ''
-                }`}
+          <div className="ml-auto flex min-w-0 items-center gap-1 md:contents">
+            <div id="location-slot" className="ml-auto min-w-0 empty:hidden md:ml-0" />
+            {isTopLevel ? (
+              <Link
+                to="/preferences"
+                aria-label={t('nav.preferences')}
+                className="ml-auto inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-full text-ink hover:bg-surface-subtle md:hidden"
               >
-                {accountStatusText}
-              </span>
-              {user ? (
-                <button
-                  type="button"
-                  disabled={signOutMutation.isPending}
-                  onClick={() => signOutMutation.mutate()}
-                  className="inline-flex min-h-12 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border-control bg-surface px-4 py-2 text-xs font-bold text-ink hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-55 md:text-sm"
-                >
-                  {signOutMutation.isPending ? t('auth.signingOut') : t('auth.signOut')}
-                </button>
-              ) : (
-                <Link
-                  to={signInHref}
-                  className="inline-flex min-h-12 shrink-0 items-center justify-center rounded-full border border-border-control bg-surface px-4 py-2 text-xs font-bold text-ink no-underline hover:bg-surface-subtle md:text-sm"
-                >
-                  {t('common.signIn')}
-                </Link>
-              )}
-            </div>
-          ) : null}
-        </div>
-
-        {signOutMutation.isError ? (
-          <div
-            role="alert"
-            className="flex flex-wrap items-center justify-center gap-3 border-t border-destructive/30 bg-canvas px-4 py-2 text-sm font-semibold text-destructive"
-          >
-            <span>{t('auth.signOutError')}</span>
-            <button
-              type="button"
-              disabled={signOutMutation.isPending}
-              onClick={() => signOutMutation.mutate()}
-              className="inline-flex min-h-12 cursor-pointer items-center justify-center rounded-full border border-destructive bg-surface px-4 py-1.5 text-sm font-bold text-destructive hover:bg-surface-subtle"
-            >
-              {t('common.retry')}
-            </button>
+                <SlidersIcon size={21} />
+              </Link>
+            ) : null}
           </div>
-        ) : null}
+          <div className="hidden md:block">
+            <AccountLine />
+          </div>
+        </div>
       </header>
 
       <ActiveCallBanner />
@@ -222,26 +164,91 @@ export function AppShell() {
       </main>
 
       {showMobileBottomNav ? (
-        <nav
-          aria-label={t('nav.mobileLabel')}
-          className="sticky bottom-0 z-30 border-t border-border-subtle bg-canvas px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-[0_-4px_12px_rgba(16,42,37,0.08)] md:hidden"
-        >
-          <div className="mx-auto flex max-w-md items-center gap-2">
-            <NavLink to="/" end className={mobileTabClass}>
-              <SearchIcon size={20} />
-              <span>{t('nav.explore')}</span>
-            </NavLink>
-            <NavLink to="/saved" className={mobileTabClass}>
-              <BookmarkIcon size={20} />
-              <span>{t('nav.saved')}</span>
-            </NavLink>
-            <NavLink to="/calls" className={mobileTabClass}>
-              <PhoneIcon size={20} />
-              <span>{t('nav.calls')}</span>
-            </NavLink>
-          </div>
-        </nav>
+        <StickyActions nav>
+          <nav
+            aria-label={t('nav.mobileLabel')}
+            className="border-t border-border-subtle pt-2 px-3 md:hidden"
+          >
+            <div className="mx-auto flex max-w-md items-center gap-2">
+              <NavLink to="/" end className={mobileTabClass}>
+                <SearchIcon size={20} />
+                <span>{t('nav.explore')}</span>
+              </NavLink>
+              <NavLink to="/saved" className={mobileTabClass}>
+                <BookmarkIcon size={20} />
+                <span>{t('nav.saved')}</span>
+              </NavLink>
+              <NavLink to="/calls" className={mobileTabClass}>
+                <PhoneIcon size={20} />
+                <span>{t('nav.calls')}</span>
+              </NavLink>
+            </div>
+          </nav>
+        </StickyActions>
       ) : null}
     </div>
+  )
+}
+
+export function AccountLine({ mobile = false }: { mobile?: boolean }) {
+  const { t } = useTranslation()
+  const { pathname } = useLocation()
+  const sessionQuery = useSessionQuery()
+  const signOutMutation = useSignOut()
+  const user = sessionQuery.data?.user ?? null
+  const signInHref = buildSignInPath(pathname)
+
+  const accountStatusText = user
+    ? user.isDemo
+      ? t('auth.demoSessionLabel')
+      : user.email
+        ? t('auth.signedInAs', { email: user.email })
+        : t('auth.signedInGeneric')
+    : t('auth.guestStatus')
+
+  return (
+    <>
+      {sessionQuery.isSuccess ? (
+        <div
+          data-testid={mobile ? 'mobile-account' : 'header-account'}
+          className="flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="text-sm font-semibold">{accountStatusText}</span>
+          {user ? (
+            <button
+              type="button"
+              disabled={signOutMutation.isPending}
+              onClick={() => signOutMutation.mutate()}
+              className="inline-flex min-h-12 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border-control bg-surface px-4 py-2 text-xs font-bold text-ink hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-55 md:text-sm"
+            >
+              {signOutMutation.isPending ? t('auth.signingOut') : t('auth.signOut')}
+            </button>
+          ) : (
+            <Link
+              to={signInHref}
+              className="inline-flex min-h-12 shrink-0 items-center justify-center rounded-full border border-border-control bg-surface px-4 py-2 text-xs font-bold text-ink no-underline hover:bg-surface-subtle md:text-sm"
+            >
+              {t('common.signIn')}
+            </Link>
+          )}
+        </div>
+      ) : null}{' '}
+      {signOutMutation.isError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-center gap-3 border-t border-destructive/30 bg-canvas px-4 py-2 text-sm font-semibold text-destructive"
+        >
+          <span>{t('auth.signOutError')}</span>
+          <button
+            type="button"
+            disabled={signOutMutation.isPending}
+            onClick={() => signOutMutation.mutate()}
+            className="inline-flex min-h-12 cursor-pointer items-center justify-center rounded-full border border-destructive bg-surface px-4 py-1.5 text-sm font-bold text-destructive hover:bg-surface-subtle"
+          >
+            {t('common.retry')}
+          </button>
+        </div>
+      ) : null}
+    </>
   )
 }

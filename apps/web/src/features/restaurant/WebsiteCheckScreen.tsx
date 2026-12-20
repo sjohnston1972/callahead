@@ -1,5 +1,8 @@
+import { useCallSessionMemory } from '../../app/CallSessionMemoryContext'
+import { usePreferences } from '../../app/PreferencesContext'
 import {
   TOPICS,
+  type Topic,
   type BranchDetail,
   type SearchResponse,
   type WebsiteStatus,
@@ -24,7 +27,12 @@ import {
 } from '../../api'
 import { useExploreState } from '../../app/ExploreStateContext'
 import { useSavedBranches } from '../../app/SavedBranchesContext'
-import { formatLocalDate, formatLocalDateTime, isOlderThan90Days } from '../../lib/format'
+import {
+  hasSevereAllergyTopic,
+  formatLocalDate,
+  formatLocalDateTime,
+  isOlderThan90Days,
+} from '../../lib/format'
 import {
   AlertIcon,
   BookmarkIcon,
@@ -38,7 +46,9 @@ import {
   RestaurantPhoto,
   SourceLink,
   StatusBadge,
-  WebsiteStatusBadge,
+  StickyActions,
+  TopicIcon,
+  CheckboxRow,
 } from '../../ui'
 import {
   getStillUnansweredTopics,
@@ -86,6 +96,9 @@ export function WebsiteCheckScreen() {
   const { isSaved, toggleSaved } = useSavedBranches()
   const { state: exploreState } = useExploreState()
 
+  const { savedNeeds } = usePreferences()
+  const { setAskPreselect } = useCallSessionMemory()
+  const [selection, setSelection] = useState<{ id: string; topics: Topic[] } | null>(null)
   const [pdfDialogOpen, setPdfDialogOpen] = useState(false)
   const [reportErrorNoticeOpen, setReportErrorNoticeOpen] = useState(false)
   const [checkStartError, setCheckStartError] = useState<ActionErrorState | null>(null)
@@ -383,7 +396,16 @@ export function WebsiteCheckScreen() {
 
   const saved = isSaved(branch.id)
   const { conflicts, regularReports } = groupStaffEvidence(branch.reports)
-  const unansweredTopics = getStillUnansweredTopics(branch, exploreState.topics)
+  const needs = exploreState.topicsCustomised
+    ? exploreState.topics
+    : savedNeeds.length
+      ? savedNeeds
+      : exploreState.topics
+  const unansweredTopics = getStillUnansweredTopics(branch, needs)
+  const chosen =
+    selection?.id === id
+      ? selection.topics
+      : needs.filter((topic) => unansweredTopics.some((item) => item.topic === topic))
   const hasPdfText = branch.website.pdfTexts.length > 0
   const hasBackgroundRefreshError = branchQuery.isError
   const backgroundErrorDetails = hasBackgroundRefreshError
@@ -422,17 +444,18 @@ export function WebsiteCheckScreen() {
     }
     if (pollTimedOut) return t('restaurant.checkAgainShort')
     if (branch?.website.status === 'not_checked') return t('restaurant.checkWebsite')
-    return t('restaurant.checkAgain')
+    return t('restaurant.checkAgainShort')
   }
 
   return (
-    <div className="mx-auto max-w-[680px] px-5 pt-5 pb-6 md:pb-12">
+    <div className="website mx-auto max-w-[680px] px-5">
       {persistentLiveRegion}
 
-      {/* Hero image with reserved 16:9 space */}
-      <div className="mb-5">
-        <RestaurantPhoto name={branch.name} photo={branch.photo} eager roundedTop={false} />
-      </div>
+      {branch.photo && (
+        <div className="mb-3">
+          <RestaurantPhoto name={branch.name} photo={branch.photo} eager roundedTop={false} />
+        </div>
+      )}
 
       {/* Heading and Save button */}
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -456,19 +479,23 @@ export function WebsiteCheckScreen() {
               : 'border-border-control bg-surface text-ink hover:bg-surface-subtle'
           }`}
         >
-          <BookmarkIcon size={18} filled={saved} />
-          <span className="ml-1.5">{saved ? t('common.saved') : t('common.save')}</span>
+          <BookmarkIcon size={22} filled={saved} />
         </button>
       </div>
 
       {/* Branch address, official website, and check status */}
       <section
         aria-label={branch.name}
-        className="ca-card mt-4 space-y-3 rounded-2xl border border-border-subtle bg-surface p-4"
+        className="guide-panel mt-4 rounded-2xl bg-section-band px-3 pt-2"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <WebsiteStatusBadge status={branch.website.status} />
+            <DocumentIcon size={28} />
+            <strong>
+              {branch.website.status === 'guide_found'
+                ? t('guide.title')
+                : t(`websiteStatus.${branch.website.status}`)}
+            </strong>
             {hasBackgroundRefreshError ? (
               <StatusBadge
                 label={t('restaurant.previouslyRetrievedBadge')}
@@ -478,31 +505,16 @@ export function WebsiteCheckScreen() {
             ) : null}
           </div>
           {branch.website.checkedAt ? (
-            <span className="text-sm text-ink-secondary">
-              {t('restaurant.lastChecked', {
-                date: formatLocalDateTime(branch.website.checkedAt, branch.timeZone),
-              })}
+            <span className="rounded-xl bg-canvas px-2 py-1 text-xs">
+              {formatLocalDate(branch.website.checkedAt, branch.timeZone) ===
+              formatLocalDate(new Date().toISOString(), branch.timeZone)
+                ? t('guide.today')
+                : t('restaurant.lastChecked', {
+                    date: formatLocalDate(branch.website.checkedAt, branch.timeZone),
+                  })}
             </span>
           ) : null}
         </div>
-
-        <dl className="m-0 space-y-2 text-sm">
-          <div>
-            <dt className="font-bold text-ink-secondary">{t('restaurant.addressLabel')}</dt>
-            <dd className="m-0 text-base text-ink">{branch.address}</dd>
-          </div>
-          <div>
-            <dt className="font-bold text-ink-secondary">{t('restaurant.websiteLabel')}</dt>
-            <dd className="m-0 text-base text-ink">
-              {branch.websiteUrl ? (
-                <SourceLink href={branch.websiteUrl} label={t('restaurant.visitWebsite')} />
-              ) : (
-                <span className="text-ink-secondary">{t('restaurant.noWebsiteListed')}</span>
-              )}
-            </dd>
-          </div>
-        </dl>
-
         {branch.website.status === 'checking' && !pollTimedOut && !hasBackgroundRefreshError ? (
           <p className="m-0 rounded-xl bg-selected px-3.5 py-2.5 text-sm font-semibold text-selected-text">
             {t('restaurant.checkingHint')}
@@ -537,7 +549,10 @@ export function WebsiteCheckScreen() {
         ) : null}
 
         {checkStartError ? (
-          <div role="alert" className="space-y-2 rounded-xl border border-destructive/40 bg-canvas p-3">
+          <div
+            role="alert"
+            className="space-y-2 rounded-xl border border-destructive/40 bg-canvas p-3"
+          >
             <p className="m-0 text-sm font-semibold text-destructive">{checkStartError.message}</p>
             {checkStartError.requiresSignIn ? (
               <div>
@@ -550,17 +565,9 @@ export function WebsiteCheckScreen() {
         ) : null}
 
         <div className="flex flex-wrap items-center gap-3 pt-1">
-          {/* Keep the check button mounted during checking so keyboard focus stays on a stable control */}
-          {branch.websiteUrl ? (
-            <Button
-              variant="secondary"
-              aria-disabled={isCheckingActive || undefined}
-              onClick={handleCheckButtonClick}
-            >
-              {getCheckButtonLabel()}
-            </Button>
-          ) : null}
-
+          {branch.website.pdfTexts[0] && (
+            <SourceLink href={branch.website.pdfTexts[0].sourceUrl} label={t('guide.pdf')} />
+          )}
           {hasPdfText ? (
             <Button variant="secondary" onClick={() => setPdfDialogOpen(true)}>
               <DocumentIcon size={18} />
@@ -569,23 +576,13 @@ export function WebsiteCheckScreen() {
           ) : null}
         </div>
       </section>
-
-      {/* Required warning from SPEC section 13, word for word */}
-      <aside
-        aria-label={t('warnings.importantNotice')}
-        className="ca-card mt-4 flex items-start gap-3 rounded-2xl border border-unknown-text/35 bg-unknown px-4 py-3.5 text-unknown-text"
-      >
-        <InfoIcon size={20} className="mt-0.5 shrink-0" />
-        <p className="m-0 text-sm font-semibold leading-relaxed">
-          {t('warnings.branchAndReport')}
-        </p>
-      </aside>
-
       {/* Evidence group 1: Website */}
       <section aria-labelledby="evidence-website-heading" className="mt-6">
         <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
           <h2 id="evidence-website-heading" className="m-0">
-            {t('restaurant.evidenceWebsiteHeading')}
+            {branch.website.status === 'guide_found'
+              ? t('guide.heading')
+              : t('restaurant.evidenceWebsiteHeading')}
           </h2>
         </div>
 
@@ -595,6 +592,7 @@ export function WebsiteCheckScreen() {
               {branch.website.claims.map((claim) => (
                 <EvidenceRow
                   key={claim.id}
+                  topic={claim.topic}
                   topicLabel={TOPICS[claim.topic].label}
                   text={claim.text}
                   snippet={claim.snippet}
@@ -602,9 +600,10 @@ export function WebsiteCheckScreen() {
                   source={
                     <SourceLink
                       href={claim.sourceUrl}
+                      context={t('evidence.source', { topic: TOPICS[claim.topic].label })}
                       label={
                         claim.pdfPage
-                          ? t('restaurant.viewSourcePage', { page: claim.pdfPage })
+                          ? t('evidence.page', { page: claim.pdfPage })
                           : t('restaurant.viewSource')
                       }
                     />
@@ -615,13 +614,89 @@ export function WebsiteCheckScreen() {
           ) : (
             <p className="m-0 py-1 text-base text-ink-secondary">{renderWebsiteEmptyMessage()}</p>
           )}
-
-          <p className="mt-3 mb-0 border-t border-border-subtle pt-3 text-sm text-ink-secondary">
-            {t('restaurant.evidenceWebsiteMissingNote')}
-          </p>
         </div>
       </section>
 
+      {/* Still unanswered summary */}
+      {unansweredTopics.length > 0 ? (
+        <section aria-labelledby="still-unanswered-heading" className="mt-6">
+          <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+            <h2 id="still-unanswered-heading" className="m-0">
+              {t('restaurant.stillUnansweredHeading')}
+            </h2>
+          </div>
+          {unansweredTopics.map(({ topic, mentionedOnWebsite }) => (
+            <CheckboxRow
+              description={
+                mentionedOnWebsite ? t('restaurant.mentionedOnWebsiteNotConfirmed') : undefined
+              }
+              key={topic}
+              id={'website-' + topic}
+              label={TOPICS[topic].label}
+              icon={<TopicIcon topic={topic} />}
+              checked={chosen.includes(topic)}
+              onChange={(checked) =>
+                setSelection({
+                  id,
+                  topics: checked ? [...chosen, topic] : chosen.filter((item) => item !== topic),
+                })
+              }
+            />
+          ))}
+        </section>
+      ) : null}
+
+      {/* Required warning from SPEC section 13, word for word */}
+      <aside
+        aria-label={t('warnings.importantNotice')}
+        className="ca-card mt-4 flex items-start gap-3 rounded-2xl border border-unknown-text/35 bg-unknown px-4 py-3.5 text-unknown-text"
+      >
+        <InfoIcon size={20} className="mt-0.5 shrink-0" />
+        <p className="m-0 text-sm font-semibold leading-relaxed">
+          {t('warnings.branchAndReport')}{' '}
+          {hasSevereAllergyTopic(chosen) && t('warnings.emergencyMedication')}
+        </p>
+      </aside>
+
+      <dl className="m-0 space-y-2 text-sm">
+        <div>
+          <dt className="font-bold text-ink-secondary">{t('restaurant.addressLabel')}</dt>
+          <dd className="m-0 text-base text-ink">{branch.address}</dd>
+        </div>
+        <div>
+          <dt className="font-bold text-ink-secondary">{t('restaurant.websiteLabel')}</dt>
+          <dd className="m-0 text-base text-ink">
+            {branch.websiteUrl ? (
+              <SourceLink href={branch.websiteUrl} label={t('restaurant.visitWebsite')} />
+            ) : (
+              <span className="text-ink-secondary">{t('restaurant.noWebsiteListed')}</span>
+            )}
+          </dd>
+        </div>
+      </dl>
+
+      <div className="guide-time flex flex-wrap items-center gap-2 text-sm">
+        {branch.website.checkedAt && (
+          <p className="text-sm">
+            {t('restaurant.lastChecked', {
+              date: formatLocalDateTime(branch.website.checkedAt, branch.timeZone),
+            })}
+          </p>
+        )}
+        {/* Keep the check button mounted during checking so keyboard focus stays on a stable control */}
+        {branch.websiteUrl ? (
+          <Button
+            variant="secondary"
+            aria-disabled={isCheckingActive || undefined}
+            onClick={handleCheckButtonClick}
+          >
+            {getCheckButtonLabel()}
+          </Button>
+        ) : null}
+      </div>
+      <p className="mt-3 mb-0 border-t border-border-subtle pt-3 text-sm text-ink-secondary">
+        {t('restaurant.evidenceWebsiteMissingNote')}
+      </p>
       {/* Evidence group 2: Staff reports with dates */}
       <section aria-labelledby="evidence-staff-heading" className="mt-6">
         <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
@@ -723,6 +798,7 @@ export function WebsiteCheckScreen() {
                   {findings.map((finding) => (
                     <EvidenceRow
                       key={`${report.id}-${finding.topic}`}
+                      topic={finding.topic}
                       topicLabel={TOPICS[finding.topic].label}
                       text={finding.text}
                       caveats={finding.caveats}
@@ -766,6 +842,7 @@ export function WebsiteCheckScreen() {
               {branch.corrections.map((correction) => (
                 <EvidenceRow
                   key={correction.id}
+                  topic={correction.topic ?? undefined}
                   topicLabel={
                     correction.topic
                       ? TOPICS[correction.topic].label
@@ -841,49 +918,26 @@ export function WebsiteCheckScreen() {
               </div>
             </dl>
           ) : (
-            <p className="m-0 text-base text-ink-secondary">{t('restaurant.evidenceGoogleEmpty')}</p>
+            <p className="m-0 text-base text-ink-secondary">
+              {t('restaurant.evidenceGoogleEmpty')}
+            </p>
           )}
         </div>
       </section>
 
-      {/* Still unanswered summary */}
-      {unansweredTopics.length > 0 ? (
-        <section aria-labelledby="still-unanswered-heading" className="mt-6">
-          <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
-            <h2 id="still-unanswered-heading" className="m-0">
-              {t('restaurant.stillUnansweredHeading')}
-            </h2>
-          </div>
-
-          <div className="ca-card mt-3 rounded-2xl border border-border-subtle bg-surface p-4">
-            <p className="mt-0 mb-3 text-sm text-ink-secondary">
-              {t('restaurant.stillUnansweredDescription')}
-            </p>
-            <ul className="m-0 list-disc space-y-2 pl-5 text-base font-medium text-ink">
-              {unansweredTopics.map((item) => (
-                <li key={item.topic}>
-                  <span>{TOPICS[item.topic].label}</span>
-                  {item.mentionedOnWebsite ? (
-                    <span className="ml-2 block text-sm font-normal text-ink-secondary sm:inline">
-                      {t('restaurant.mentionedOnWebsiteNotConfirmed')}
-                    </span>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-      ) : null}
-
-      {/* Always-available Choose questions CTA (sticky above safe-area on mobile) */}
-      <div className="sticky bottom-0 z-20 -mx-5 mt-8 border-t border-border-subtle bg-canvas px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-4px_12px_rgba(16,42,37,0.08)] md:static md:mx-0 md:border-0 md:bg-transparent md:p-0 md:shadow-none">
+      <StickyActions>
         <div className="mx-auto max-w-[680px]">
-          <LinkButton to={`/restaurants/${branch.id}/ask`} variant="primary" fullWidth>
+          <LinkButton
+            onClick={() => setAskPreselect({ branchId: branch.id, topics: chosen })}
+            to={`/restaurants/${branch.id}/ask`}
+            variant="primary"
+            fullWidth
+          >
             <DocumentIcon size={20} />
             <span>{t('restaurant.chooseQuestions')}</span>
           </LinkButton>
         </div>
-      </div>
+      </StickyActions>
 
       <PdfTextDialog
         open={pdfDialogOpen}

@@ -109,9 +109,9 @@ describe('Calls list screen (/calls)', () => {
 
     // First publish the seeded Casa Lima call via Share report
     renderAt(`/calls/${SEEDED_SHAREABLE_CALL_ID}/share`, client)
-    await screen.findByRole('button', { name: 'Preview public report' })
+    await screen.findByRole('button', { name: 'Preview report' })
     await user.click(screen.getByLabelText(/Step-free route to a table/i))
-    await user.click(screen.getByRole('button', { name: 'Preview public report' }))
+    await user.click(screen.getByRole('button', { name: 'Preview report' }))
     await screen.findByTestId('public-report-preview')
     await user.click(screen.getByLabelText(/I have read this preview and want to publish/i))
     await user.click(screen.getByRole('button', { name: 'Publish report' }))
