@@ -1201,8 +1201,11 @@ export function createMockDemoCall(
 
   const callId = generateClientId('call-demo')
   const createdAt = nowIsoUtc()
+  const globalScenario = (
+    globalThis as { __CALLAHEAD_MOCK_SCENARIO__?: MockCallScenario }
+  ).__CALLAHEAD_MOCK_SCENARIO__
   const script = buildCallScript({
-    scenario: forcedScenarioOverride ?? 'casa_lima',
+    scenario: forcedScenarioOverride ?? globalScenario ?? 'casa_lima',
     questionIds: request.questionIds,
     customQuestion: request.customQuestion,
     spokenLang: request.answerLang,

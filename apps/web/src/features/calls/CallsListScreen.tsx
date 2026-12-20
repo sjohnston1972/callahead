@@ -241,7 +241,7 @@ export function CallsListScreen() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
             <h3 className="m-0 text-lg font-bold text-ink">{call.branch.name}</h3>
-            <p className="sr-only">{call.branch.address}</p>{' '}
+            {call.branch.address ? <p className="sr-only">{call.branch.address}</p> : null}
             <div className="space-y-1 text-sm">
               <p className="m-0 font-semibold text-ink">
                 <span>{t(`callState.${call.state}`)}</span>
@@ -368,11 +368,19 @@ export function CallsListScreen() {
           <EmptyState
             image={emptyCalls}
             title={t('calls.emptyTitle')}
-            description={t('calls.emptyDescription')}
+            description={
+              user.isDemo ? t('calls.emptyDemoDescription') : t('calls.emptyDescription')
+            }
             action={
-              <LinkButton to="/" variant="primary">
-                {t('placeholders.backToExplore')}
-              </LinkButton>
+              user.isDemo ? (
+                <LinkButton to="/demo" variant="primary">
+                  {t('calls.tryDemoCall')}
+                </LinkButton>
+              ) : (
+                <LinkButton to="/" variant="primary">
+                  {t('placeholders.backToExplore')}
+                </LinkButton>
+              )
             }
           />
         </div>

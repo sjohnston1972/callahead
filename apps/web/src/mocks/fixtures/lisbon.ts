@@ -7,6 +7,9 @@ export const DEFAULT_MOCK_USER_EMAIL = 'diner@example.com'
 export const OTHER_MOCK_USER_ID = 'user-mock-other'
 export const DEMO_MOCK_USER_ID = 'user-mock-demo'
 export const MOCK_DEMO_ACCESS_CODE = 'CALLAHEAD-DEMO'
+export const MOCK_DEMO_DO_NOT_CALL_NUMBER = '+447700900999'
+export const DETAILS_MISSING_BRANCH_ID = 'branch-details-missing'
+export const TEST_RESTAURANT_BRANCH_ID = 'casa-lima-test'
 export const SEEDED_SHAREABLE_CALL_ID = 'call-casa-lima-shareable'
 export const SEEDED_WITHDRAWN_CALL_ID = 'call-tejo-withdrawn'
 export const SEEDED_OTHER_USER_CALL_ID = 'call-other-user-private'
@@ -84,6 +87,131 @@ export function createDemoBranch(): MockBranchRecord {
       googleListing: null,
       reports: [],
       corrections: [],
+    },
+  }
+}
+
+export function createTestRestaurantBranch(): MockBranchRecord {
+  const today = isoDaysAgo(0)
+  return {
+    coordinates: { latitude: 38.7117, longitude: -9.1303 },
+    detail: {
+      id: TEST_RESTAURANT_BRANCH_ID,
+      name: 'Casa Lima (test)',
+      address: 'Rua de São Miguel 18, 1100-544 Lisboa',
+      neighbourhood: 'Alfama',
+      cuisine: 'Portuguese',
+      photo: {
+        ref: 'lisbon-casa-lima',
+        attributions: [{ name: 'AI-generated' }],
+      },
+      websiteUrl: 'https://casalima.example.com',
+      timeZone: 'Europe/Lisbon',
+      defaultSpokenLang: 'pt-PT',
+      isDemo: false,
+      calling: {
+        available: true,
+        lastPhoneCheckAt: null,
+      },
+      website: {
+        status: 'guide_found',
+        checkedAt: today,
+        claims: [
+          {
+            id: 'claim-casa-lima-test-peanuts',
+            topic: 'peanuts',
+            text: 'Peanuts are listed in desserts, including the house almond and peanut tart.',
+            sourceUrl: 'https://casalima.example.com/allergens.pdf',
+            pdfPage: 2,
+            snippet: 'Tarte de amêndoa e amendoim (contém amendoim).',
+            snippetLang: 'pt-PT',
+          },
+        ],
+        pdfTexts: [],
+      },
+      googleListing: {
+        wheelchairEntrance: true,
+        wheelchairToilet: null,
+        wheelchairSeating: true,
+      },
+      reports: [],
+      corrections: [],
+    },
+  }
+}
+
+export function createDetailsMissingBranch(): MockBranchRecord {
+  const twoDaysAgo = isoDaysAgo(2)
+  return {
+    coordinates: { latitude: 38.712, longitude: -9.139 },
+    detail: {
+      id: DETAILS_MISSING_BRANCH_ID,
+      name: 'Restaurant (name not available)',
+      address: '',
+      neighbourhood: null,
+      cuisine: null,
+      photo: null,
+      websiteUrl: null,
+      timeZone: 'Europe/Lisbon',
+      defaultSpokenLang: 'pt-PT',
+      isDemo: false,
+      detailsMissing: true,
+      calling: {
+        available: false,
+        reason: 'details_unavailable',
+        lastPhoneCheckAt: twoDaysAgo,
+      },
+      website: {
+        status: 'guide_found',
+        checkedAt: twoDaysAgo,
+        claims: [
+          {
+            id: 'claim-missing-details-peanuts',
+            topic: 'peanuts',
+            text: 'Peanuts are used in the house tart.',
+            sourceUrl: 'https://saved-venue.example.com/allergens.pdf',
+            pdfPage: 1,
+            snippet: 'Tarte contém amendoim.',
+            snippetLang: 'pt-PT',
+          },
+        ],
+        pdfTexts: [
+          {
+            sourceUrl: 'https://saved-venue.example.com/allergens.pdf',
+            lang: 'pt-PT',
+            pages: [{ page: 1, text: 'Tarte contém amendoim.' }],
+          },
+        ],
+      },
+      googleListing: null,
+      reports: [
+        {
+          id: 'rep-missing-details-1',
+          branchId: DETAILS_MISSING_BRANCH_ID,
+          source: 'staff',
+          observedAt: twoDaysAgo,
+          publishedAt: twoDaysAgo,
+          findings: [
+            {
+              topic: 'step_free_route',
+              status: 'answered',
+              value: 'yes',
+              text: 'Step-free route from the street to the dining room.',
+              caveats: [],
+            },
+          ],
+        },
+      ],
+      corrections: [
+        {
+          id: 'corr-missing-details-1',
+          targetType: 'report',
+          targetId: 'rep-missing-details-1',
+          topic: 'step_free_route',
+          text: 'Side door is also level.',
+          createdAt: twoDaysAgo,
+        },
+      ],
     },
   }
 }

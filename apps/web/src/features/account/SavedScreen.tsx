@@ -167,10 +167,19 @@ export function SavedScreen() {
                     {metaParts.length > 0 ? (
                       <p className="m-0 text-sm text-ink-secondary">{metaParts.join(' · ')}</p>
                     ) : null}
-                    <p className="m-0 text-sm text-ink-secondary">{branch.address}</p>
-                    <div className="pt-1">
-                      <WebsiteStatusBadge status={branch.website.status} />
-                    </div>
+                    {branch.address ? (
+                      <p className="m-0 text-sm text-ink-secondary">{branch.address}</p>
+                    ) : null}
+                    {branch.detailsMissing ? (
+                      <p className="m-0 text-sm text-ink-secondary">
+                        {t('saved.detailsMissingCard')}
+                      </p>
+                    ) : null}
+                    {!(branch.detailsMissing && branch.website.status === 'no_website') ? (
+                      <div className="pt-1">
+                        <WebsiteStatusBadge status={branch.website.status} />
+                      </div>
+                    ) : null}
                   </div>
 
                   <button
@@ -233,9 +242,16 @@ export function SavedScreen() {
         ) : pastSummaries.length === 0 ? (
           <div className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-4">
             <p className="m-0 text-sm text-ink-secondary">{t('saved.pastSummariesEmpty')}</p>
-            <LinkButton to="/calls" variant="secondary">
-              {t('saved.viewCallsLink')}
-            </LinkButton>
+            <div className="flex flex-wrap gap-2.5">
+              {user.isDemo ? (
+                <LinkButton to="/demo" variant="primary">
+                  {t('calls.tryDemoCall')}
+                </LinkButton>
+              ) : null}
+              <LinkButton to="/calls" variant="secondary">
+                {t('saved.viewCallsLink')}
+              </LinkButton>
+            </div>
           </div>
         ) : (
           <div className="space-y-3">

@@ -23,6 +23,8 @@ const TOP_LEVEL_PATHS = new Set(['/', '/saved', '/calls'])
 export function AppShell() {
   const { t } = useTranslation()
   const { pathname } = useLocation()
+  const sessionQuery = useSessionQuery()
+  const isDemoUser = Boolean(sessionQuery.data?.user?.isDemo)
   const isTopLevel = TOP_LEVEL_PATHS.has(pathname)
   const isLiveCallRoute = /^\/calls\/[^/]+\/live$/.test(pathname)
   const showMobileBottomNav = isTopLevel
@@ -114,6 +116,12 @@ export function AppShell() {
               <PhoneIcon size={18} />
               <span>{t('nav.calls')}</span>
             </NavLink>
+            {isDemoUser ? (
+              <NavLink to="/demo" className={navLinkClass}>
+                <PhoneIcon size={18} />
+                <span>{t('nav.demo')}</span>
+              </NavLink>
+            ) : null}
             <NavLink to="/preferences" className={navLinkClass}>
               <SlidersIcon size={18} />
               <span>{t('nav.preferences')}</span>
@@ -182,6 +190,12 @@ export function AppShell() {
                 <PhoneIcon size={20} />
                 <span>{t('nav.calls')}</span>
               </NavLink>
+              {isDemoUser ? (
+                <NavLink to="/demo" className={mobileTabClass}>
+                  <PhoneIcon size={20} />
+                  <span>{t('nav.demo')}</span>
+                </NavLink>
+              ) : null}
             </div>
           </nav>
         </StickyActions>
@@ -215,14 +229,24 @@ export function AccountLine({ mobile = false }: { mobile?: boolean }) {
         >
           <span className="text-sm font-semibold">{accountStatusText}</span>
           {user ? (
-            <button
-              type="button"
-              disabled={signOutMutation.isPending}
-              onClick={() => signOutMutation.mutate()}
-              className="inline-flex min-h-12 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border-control bg-surface px-4 py-2 text-xs font-bold text-ink hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-55 md:text-sm"
-            >
-              {signOutMutation.isPending ? t('auth.signingOut') : t('auth.signOut')}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {mobile && user.isDemo ? (
+                <Link
+                  to="/demo"
+                  className="inline-flex min-h-12 shrink-0 items-center justify-center rounded-full border border-border-control bg-surface px-4 py-2 text-xs font-bold text-ink no-underline hover:bg-surface-subtle md:text-sm"
+                >
+                  {t('nav.demo')}
+                </Link>
+              ) : null}
+              <button
+                type="button"
+                disabled={signOutMutation.isPending}
+                onClick={() => signOutMutation.mutate()}
+                className="inline-flex min-h-12 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border-control bg-surface px-4 py-2 text-xs font-bold text-ink hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-55 md:text-sm"
+              >
+                {signOutMutation.isPending ? t('auth.signingOut') : t('auth.signOut')}
+              </button>
+            </div>
           ) : (
             <Link
               to={signInHref}

@@ -253,9 +253,15 @@ export function SignInScreen() {
           <p className="m-0 text-sm text-ink-secondary">{t('signIn.alreadySignedInBody')}</p>
 
           <div className="flex flex-wrap gap-3 pt-1">
-            <LinkButton to={returnTo} variant="primary">
-              {returnTo === '/' ? t('placeholders.backToExplore') : t('signIn.continueToPage')}
-            </LinkButton>
+            {user.isDemo && returnTo === '/' ? (
+              <LinkButton to="/demo" variant="primary">
+                {t('ask.goToDemoLink')}
+              </LinkButton>
+            ) : (
+              <LinkButton to={returnTo} variant="primary">
+                {returnTo === '/' ? t('placeholders.backToExplore') : t('signIn.continueToPage')}
+              </LinkButton>
+            )}
             <Button
               variant="secondary"
               disabled={signOutMutation.isPending}

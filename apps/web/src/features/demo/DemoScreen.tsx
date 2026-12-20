@@ -11,6 +11,7 @@ import { useNavigate } from 'react-router'
 import {
   ApiError,
   DEMO_BRANCH_ID,
+  bumpAuthEpoch,
   getAuthEpoch,
   getCsrfToken,
   getSessionScope,
@@ -65,6 +66,16 @@ function isExactDemoPreset(topics: readonly Topic[]): boolean {
 export function DemoScreen() {
   const { t } = useTranslation()
   const sessionQuery = useSessionQuery()
+  const { refetch: refetchSession } = sessionQuery
+
+  // Re-check /session on opening /demo only when the cached session has an active call that may be over.
+  const hadCachedActiveCallRef = useRef(Boolean(sessionQuery.data?.activeCallId))
+  useEffect(() => {
+    if (hadCachedActiveCallRef.current) {
+      void refetchSession()
+    }
+  }, [refetchSession])
+
   const sessionScope = getSessionScope(sessionQuery.data)
   const previousScopeRef = useRef<string | null>(null)
   const focusStep2OnMount =
@@ -95,18 +106,26 @@ export function DemoScreen() {
       key={sessionScope}
       session={sessionQuery.data}
       isSessionSuccess={sessionQuery.isSuccess}
+      isSessionError={sessionQuery.isError}
+      onRetrySession={refetchSession}
       focusStep2OnMount={focusStep2OnMount}
     />
   )
 }
 
+type DemoFocusTarget = 'phone' | 'customQuestion' | 'validation' | BookingFieldKey
+
 function DemoScreenContent({
   session,
   isSessionSuccess,
+  isSessionError,
+  onRetrySession,
   focusStep2OnMount,
 }: {
   session: SessionResponse | undefined
   isSessionSuccess: boolean
+  isSessionError: boolean
+  onRetrySession: () => Promise<unknown>
   focusStep2OnMount: boolean
 }) {
   const { t } = useTranslation()
@@ -120,6 +139,9 @@ function DemoScreenContent({
   // Step 2: demo call form (phoneNumber stays strictly in React state, never storage/URL/console)
   const [countryDialCode, setCountryDialCode] = useState<string>('+44')
   const [localPhone, setLocalPhone] = useState('')
+  const [phoneError, setPhoneError] = useState<string | null>(null)
+  const [phoneErrorLive, setPhoneErrorLive] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const [answerLang, setAnswerLang] = useState<'en-GB' | 'pt-PT'>('en-GB')
   const [readingLang, setReadingLang] = useState<Language>('en-GB')
   // Pre-tick the five Lisbon demo questions from the start so a judge can begin at once.
@@ -130,16 +152,15 @@ function DemoScreenContent({
     createInitialBookingDraft(DEMO_TIME_ZONE, DEMO_SUGGESTED_TOPICS),
   )
   const [bookingErrors, setBookingErrors] = useState<BookingFieldErrors>({})
-  const [bookingFocusField, setBookingFocusField] = useState<BookingFieldKey | null>(null)
-  const [bookingFocusCount, setBookingFocusCount] = useState(0)
   const [consent, setConsent] = useState(false)
   const [formValidationError, setFormValidationError] = useState<string | null>(null)
-  const [formValidationFocusCount, setFormValidationFocusCount] = useState(0)
+  const [pendingFocus, setPendingFocus] = useState<DemoFocusTarget | null>(null)
   const [callError, setCallError] = useState<string | null>(null)
 
   const formHeadingRef = useRef<HTMLHeadingElement>(null)
   const validationRef = useRef<HTMLDivElement>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
+  const phoneInputRef = useRef<HTMLInputElement>(null)
   const customQuestionInputRef = useRef<HTMLTextAreaElement>(null)
   const bookingDateRef = useRef<HTMLInputElement>(null)
   const bookingTimeRef = useRef<HTMLInputElement>(null)
@@ -182,12 +203,6 @@ function DemoScreenContent({
     })
   }, [selectedTopics])
 
-  useEffect(() => {
-    if (formValidationError && formValidationFocusCount > 0) {
-      validationRef.current?.focus()
-    }
-  }, [formValidationError, formValidationFocusCount])
-
   const codeMutation = useMutation({
     networkMode: 'always',
     retry: false,
@@ -197,6 +212,8 @@ function DemoScreenContent({
       }
       await submitDemoCode({ code: vars.code })
       if (getAuthEpoch() !== vars.startedEpoch) return null
+      // Like signing out: an older answer about the guest is thrown away and asked again.
+      vars.startedEpoch = bumpAuthEpoch()
       const freshSession = await refreshSession()
       return freshSession
     },
@@ -255,7 +272,10 @@ function DemoScreenContent({
     },
     onMutate: () => {
       setCallError(null)
+      setPhoneError(null)
+      setPhoneErrorLive(false)
       setCustomQuestionError(null)
+      setPendingFocus(null)
     },
     onSuccess: (response, vars) => {
       // Never mutate session, cache, or navigate if the user signed out or switched accounts in flight.
@@ -294,27 +314,40 @@ function DemoScreenContent({
         if (error.code === 'invalid_request') {
           if (vars.payload.booking && /note/i.test(error.message)) {
             setBookingErrors({ note: error.message })
-            setBookingFocusField('note')
-            setBookingFocusCount((c) => c + 1)
+            setPendingFocus('note')
             return
           }
           if (vars.payload.booking && /date|time|past|90/i.test(error.message)) {
             const targetField: BookingFieldKey = /date|90/i.test(error.message) ? 'date' : 'time'
             setBookingErrors({ [targetField]: error.message })
-            setBookingFocusField(targetField)
-            setBookingFocusCount((c) => c + 1)
+            setPendingFocus(targetField)
+            return
+          }
+          const isExplicitPhoneError =
+            /\b(phone|number|country|e\.?164|dial)\b/i.test(error.message) &&
+            !/question/i.test(error.message)
+          if (isExplicitPhoneError) {
+            setPhoneErrorLive(false)
+            setPhoneError(t('demo.invalidPhoneError'))
+            setPendingFocus('phone')
             return
           }
           const isQuestionRejection =
-            Boolean(vars.payload.customQuestion) &&
-            (/question|contact|name/i.test(error.message) ||
-              (isValidDemoPhoneNumber(vars.payload.phoneNumber) &&
-                error.message !== 'Invalid request'))
+            Boolean(vars.payload.customQuestion) && /question|contact|name/i.test(error.message)
           if (isQuestionRejection) {
             setCustomQuestionError(error.message)
+            setPendingFocus('customQuestion')
             return
           }
-          setCallError(t('demo.invalidPhoneError'))
+          setPhoneErrorLive(false)
+          setPhoneError(t('demo.invalidPhoneError'))
+          setPendingFocus('phone')
+          return
+        }
+        if (error.code === 'do_not_call') {
+          setPhoneErrorLive(false)
+          setPhoneError(t('demo.doNotCallError'))
+          setPendingFocus('phone')
           return
         }
         if (error.code === 'rate_limited') {
@@ -344,27 +377,31 @@ function DemoScreenContent({
     },
   })
 
-  // Focus the custom question textarea once the mutation settles and the textarea is re-enabled.
+  // Consume any queued focus request once the mutation settles, so focus moves once
+  // and a previously corrected field can never steal focus back.
   useEffect(() => {
-    if (customQuestionError && !demoCallMutation.isPending) {
-      customQuestionInputRef.current?.focus()
+    if (!pendingFocus || demoCallMutation.isPending) return
+    const target =
+      pendingFocus === 'phone'
+        ? phoneInputRef.current
+        : pendingFocus === 'customQuestion'
+          ? customQuestionInputRef.current
+          : pendingFocus === 'validation'
+            ? validationRef.current
+            : pendingFocus === 'date'
+              ? bookingDateRef.current
+              : pendingFocus === 'time'
+                ? bookingTimeRef.current
+                : pendingFocus === 'partySize'
+                  ? bookingPartySizeRef.current
+                  : bookingNoteRef.current
+    setPendingFocus(null)
+    if (pendingFocus === 'phone' && target && document.activeElement === target) {
+      setPhoneErrorLive(true)
+      return
     }
-  }, [customQuestionError, demoCallMutation.isPending])
-
-  // Focus any refused or invalid booking field once the mutation settles.
-  useEffect(() => {
-    if (bookingFocusField && bookingFocusCount > 0 && !demoCallMutation.isPending) {
-      const target =
-        bookingFocusField === 'date'
-          ? bookingDateRef.current
-          : bookingFocusField === 'time'
-            ? bookingTimeRef.current
-            : bookingFocusField === 'partySize'
-              ? bookingPartySizeRef.current
-              : bookingNoteRef.current
-      target?.focus()
-    }
-  }, [bookingFocusField, bookingFocusCount, demoCallMutation.isPending])
+    target?.focus()
+  }, [pendingFocus, demoCallMutation.isPending])
 
   async function handleSubmitCode(event: React.FormEvent) {
     event.preventDefault()
@@ -392,21 +429,30 @@ function DemoScreenContent({
   function handleStartDemoCall(event: React.FormEvent) {
     event.preventDefault()
     if (isStartingRef.current || demoCallMutation.isPending) return
+    setAttempt((n) => n + 1)
     setFormValidationError(null)
+    setPhoneError(null)
+    setPhoneErrorLive(false)
     setCustomQuestionError(null)
     setBookingErrors({})
+    setPendingFocus(null)
     setCallError(null)
 
     if (!isPhoneValid) {
-      setFormValidationError(t('demo.invalidPhoneError'))
-      setFormValidationFocusCount((c) => c + 1)
+      setPhoneError(t('demo.invalidPhoneError'))
+      if (document.activeElement === phoneInputRef.current) {
+        setPhoneErrorLive(true)
+      } else {
+        setPhoneErrorLive(false)
+        setPendingFocus('phone')
+      }
       return
     }
 
     const trimmedCustom = customQuestion.trim()
     if (selectedTopics.length === 0 && trimmedCustom.length === 0) {
       setFormValidationError(t('ask.validationNoQuestion'))
-      setFormValidationFocusCount((c) => c + 1)
+      setPendingFocus('validation')
       return
     }
 
@@ -427,8 +473,7 @@ function DemoScreenContent({
       if (!check.ok) {
         setBookingErrors(check.errors)
         const firstField = (Object.keys(check.errors)[0] ?? 'date') as BookingFieldKey
-        setBookingFocusField(firstField)
-        setBookingFocusCount((c) => c + 1)
+        setPendingFocus(firstField)
         return
       }
       validatedBooking = check.booking
@@ -436,7 +481,7 @@ function DemoScreenContent({
 
     if (!consent) {
       setFormValidationError(t('demo.consentRequiredError'))
-      setFormValidationFocusCount((c) => c + 1)
+      setPendingFocus('validation')
       return
     }
 
@@ -579,6 +624,18 @@ function DemoScreenContent({
             </section>
           ) : null}
 
+          {isSessionError ? (
+            <ErrorNotice
+              title={t('demo.callErrorTitle')}
+              message={
+                session?.activeCallId ? t('demo.sessionRefreshError') : t('errors.sessionInitFailed')
+              }
+              onRetry={() => {
+                void onRetrySession()
+              }}
+            />
+          ) : null}
+
           {callError ? <ErrorNotice title={t('demo.callErrorTitle')} message={callError} /> : null}
 
           {/* Phone number with country picker */}
@@ -596,12 +653,15 @@ function DemoScreenContent({
                 <select
                   id="demo-country-code"
                   value={countryDialCode}
+                  disabled={demoCallMutation.isPending}
                   onChange={(event) => {
                     setCountryDialCode(event.target.value)
                     setConsent(false)
+                    if (phoneError) setPhoneError(null)
+                    if (phoneErrorLive) setPhoneErrorLive(false)
                     if (formValidationError) setFormValidationError(null)
                   }}
-                  className="min-h-12 w-full rounded-xl border border-border-control bg-canvas px-3 py-2 text-base font-semibold text-ink"
+                  className="min-h-12 w-full rounded-xl border border-border-control bg-canvas px-3 py-2 text-base font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {DEMO_COUNTRIES.map((country) => (
                     <option key={country.key} value={country.dialCode}>
@@ -616,19 +676,37 @@ function DemoScreenContent({
                   {t('demo.phoneNumberLabel')}
                 </label>
                 <input
+                  ref={phoneInputRef}
                   id="demo-phone-number"
                   type="tel"
                   inputMode="tel"
                   autoComplete="off"
                   value={localPhone}
+                  disabled={demoCallMutation.isPending}
+                  aria-invalid={phoneError ? 'true' : undefined}
+                  aria-describedby={phoneError ? 'demo-phone-error' : undefined}
                   onChange={(event) => {
                     setLocalPhone(event.target.value)
                     setConsent(false)
+                    if (phoneError) setPhoneError(null)
+                    if (phoneErrorLive) setPhoneErrorLive(false)
                     if (formValidationError) setFormValidationError(null)
                   }}
                   placeholder={t('demo.phonePlaceholder')}
-                  className="min-h-12 w-full rounded-xl border border-border-control bg-canvas px-3.5 py-2 text-base text-ink placeholder:text-ink-secondary"
+                  className={`min-h-12 w-full rounded-xl border bg-canvas px-3.5 py-2 text-base text-ink placeholder:text-ink-secondary disabled:cursor-not-allowed disabled:opacity-60 ${
+                    phoneError ? 'border-2 border-destructive' : 'border-border-control'
+                  }`}
                 />
+                {phoneError ? (
+                  <p
+                    key={attempt} // a new message for each attempt, so it is read out again
+                    id="demo-phone-error"
+                    role={phoneErrorLive ? 'alert' : undefined}
+                    className="mt-1.5 mb-0 text-sm font-bold text-destructive"
+                  >
+                    {phoneError}
+                  </p>
+                ) : null}
               </div>
             </div>
           </fieldset>

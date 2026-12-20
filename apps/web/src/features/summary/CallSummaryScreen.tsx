@@ -5,10 +5,11 @@ import {
   TOPICS,
   type CallSnapshot,
   type Finding,
+  type SessionResponse,
   type Topic,
 } from '@callahead/contract'
-import { useQuery } from '@tanstack/react-query'
-import { useRef } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import {
@@ -51,6 +52,7 @@ function getUnresolvedTopics(snapshot: CallSnapshot): Topic[] {
 export function CallSummaryScreen() {
   const { id: callId = '' } = useParams()
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const { setAskPreselect } = useCallSessionMemory()
 
   // Keep session warm so navigation/banner and session-scoped query keys stay consistent.
@@ -82,6 +84,22 @@ export function CallSummaryScreen() {
     },
   })
 
+  // Clear the finished call from the cached session straight away (for both demo and real calls)
+  // while leaving any different active call untouched.
+  const snapshotState = snapshotQuery.data?.state
+  const snapshotId = snapshotQuery.data?.id
+  const activeSessionCallId = sessionQuery.data?.activeCallId
+  useEffect(() => {
+    if (!snapshotState || !snapshotId || !isTerminalState(snapshotState)) return
+    if (activeSessionCallId !== snapshotId) return
+    queryClient.setQueryData<SessionResponse>(queryKeys.session(), (current) => {
+      if (!current || current.activeCallId !== snapshotId) return current
+      if (getSessionScope(current) !== sessionScope) return current
+      return { ...current, activeCallId: null }
+    })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
+  }, [activeSessionCallId, queryClient, sessionScope, snapshotId, snapshotState])
+
   if (sessionQuery.isPending || snapshotQuery.isPending) {
     return (
       <div className="mx-auto max-w-[680px] px-5 pt-5">
@@ -110,9 +128,15 @@ export function CallSummaryScreen() {
               title={t('summary.notFoundTitle')}
               description={t('summary.notFoundDescription')}
               action={
-                <LinkButton to="/" variant="primary">
-                  {t('placeholders.backToExplore')}
-                </LinkButton>
+                sessionQuery.data?.user?.isDemo ? (
+                  <LinkButton to="/demo" variant="primary">
+                    {t('calls.tryDemoCall')}
+                  </LinkButton>
+                ) : (
+                  <LinkButton to="/" variant="primary">
+                    {t('placeholders.backToExplore')}
+                  </LinkButton>
+                )
               }
             />
           ) : (
@@ -138,6 +162,7 @@ export function CallSummaryScreen() {
 
   const snapshot = snapshotQuery.data
   const isTerminal = isTerminalState(snapshot.state)
+  const isDemoCall = snapshot.kind === 'demo'
   const timestampIso = snapshot.endedAt ?? snapshot.startedAt ?? snapshot.createdAt
   const localDateTime = formatLocalDateTime(timestampIso, snapshot.branch.timeZone)
 
@@ -543,30 +568,46 @@ export function CallSummaryScreen() {
               </div>
             </section>
           </details>
-          <div className="mt-2 text-sm">{sharingVisibilityNotice}</div>
-          <p className="text-sm">{snapshot.branch.address}</p>
-          <LinkButton to={`/restaurants/${snapshot.branch.id}`} variant="ghost">
-            {t('summary.backToRestaurant')}
-          </LinkButton>
-          {hasShareableFindings ? askAgain : <p className="text-sm">{sharingUnavailableMessage}</p>}
-          <StickyActions>
-            {hasShareableFindings ? (
-              <LinkButton to={`/calls/${snapshot.id}/share`} variant="primary" fullWidth>
-                <DocumentIcon size={20} />
-                <span>{t('summary.reviewBeforeSharing')}</span>
+          {isDemoCall ? (
+            <StickyActions>
+              <LinkButton to="/demo" variant="primary" fullWidth>
+                {t('summary.tryAnotherDemoCall')}
               </LinkButton>
-            ) : (
-              askAgain
-            )}
-          </StickyActions>
+            </StickyActions>
+          ) : (
+            <>
+              <div className="mt-2 text-sm">{sharingVisibilityNotice}</div>
+              {snapshot.branch.address ? (
+                <p className="text-sm">{snapshot.branch.address}</p>
+              ) : null}
+              <LinkButton to={`/restaurants/${snapshot.branch.id}`} variant="ghost">
+                {t('summary.backToRestaurant')}
+              </LinkButton>
+              {hasShareableFindings ? (
+                askAgain
+              ) : (
+                <p className="text-sm">{sharingUnavailableMessage}</p>
+              )}
+              <StickyActions>
+                {hasShareableFindings ? (
+                  <LinkButton to={`/calls/${snapshot.id}/share`} variant="primary" fullWidth>
+                    <DocumentIcon size={20} />
+                    <span>{t('summary.reviewBeforeSharing')}</span>
+                  </LinkButton>
+                ) : (
+                  askAgain
+                )}
+              </StickyActions>
+            </>
+          )}
         </>
-      ) : (
+      ) : !isDemoCall ? (
         <div className="mt-6">
           <LinkButton to={`/restaurants/${snapshot.branch.id}`} variant="secondary" fullWidth>
             {t('summary.backToRestaurant')}
           </LinkButton>
         </div>
-      )}
+      ) : null}
     </div>
   )
 }

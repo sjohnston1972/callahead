@@ -48,13 +48,18 @@ import {
 } from './callEngine'
 import {
   createDemoBranch,
+  createDetailsMissingBranch,
   createInitialLisbonBranches,
   createInitialSession,
+  createTestRestaurantBranch,
   DEFAULT_MOCK_USER_EMAIL,
   DEFAULT_MOCK_USER_ID,
   DEMO_BRANCH_ID,
   DEMO_MOCK_USER_ID,
+  DETAILS_MISSING_BRANCH_ID,
   MOCK_DEMO_ACCESS_CODE,
+  MOCK_DEMO_DO_NOT_CALL_NUMBER,
+  TEST_RESTAURANT_BRANCH_ID,
   type MockBranchRecord,
 } from './fixtures/lisbon'
 import { renderMockPhotoSvg } from './photos'
@@ -125,6 +130,8 @@ interface MockPublishedReportMeta {
 
 let branches: MockBranchRecord[] = createInitialLisbonBranches()
 let demoBranch: MockBranchRecord = createDemoBranch()
+let testRestaurantBranch: MockBranchRecord = createTestRestaurantBranch()
+let detailsMissingBranch: MockBranchRecord = createDetailsMissingBranch()
 const pollCounts = new Map<string, number>()
 let failedOnceTriggered = false
 let activeCsrfToken: string | null = null
@@ -134,6 +141,7 @@ let previewTtlMs = DEFAULT_PREVIEW_TTL_MS
 let expectedDemoCode = MOCK_DEMO_ACCESS_CODE
 let demoTotalCallsToday = 0
 const demoCallsPerNumber = new Map<string, number>()
+let demoDoNotCallNumbers = new Set<string>([MOCK_DEMO_DO_NOT_CALL_NUMBER])
 const rateLimitWindows = new Map<string, number>()
 const magicLinks = new Map<string, MockMagicLinkRecord>()
 
@@ -180,13 +188,15 @@ interface MockSessionOverrides {
 function defaultSessionOverrides(): MockSessionOverrides {
   const g = globalThis as {
     __CALLAHEAD_MOCK_GUEST__?: boolean
+    __CALLAHEAD_MOCK_DEMO_SESSION__?: boolean
     __CALLAHEAD_MOCK_BOOKINGS_ENABLED__?: boolean
   }
+  const isDemoSession = g.__CALLAHEAD_MOCK_DEMO_SESSION__ === true
   return {
-    signedIn: g.__CALLAHEAD_MOCK_GUEST__ !== true,
-    userId: DEFAULT_MOCK_USER_ID,
-    email: DEFAULT_MOCK_USER_EMAIL,
-    isDemo: false,
+    signedIn: isDemoSession || g.__CALLAHEAD_MOCK_GUEST__ !== true,
+    userId: isDemoSession ? DEMO_MOCK_USER_ID : DEFAULT_MOCK_USER_ID,
+    email: isDemoSession ? null : DEFAULT_MOCK_USER_EMAIL,
+    isDemo: isDemoSession,
     usedToday: 0,
     dailyLimit: 3,
     usedThisMonth: 0,
@@ -230,6 +240,8 @@ function currentOwner(): MockCallOwner | null {
 export function resetMockState(): void {
   branches = createInitialLisbonBranches()
   demoBranch = createDemoBranch()
+  testRestaurantBranch = createTestRestaurantBranch()
+  detailsMissingBranch = createDetailsMissingBranch()
   pollCounts.clear()
   failedOnceTriggered = false
   activeCsrfToken = null
@@ -239,6 +251,7 @@ export function resetMockState(): void {
   expectedDemoCode = MOCK_DEMO_ACCESS_CODE
   demoTotalCallsToday = 0
   demoCallsPerNumber.clear()
+  demoDoNotCallNumbers = new Set<string>([MOCK_DEMO_DO_NOT_CALL_NUMBER])
   rateLimitWindows.clear()
   magicLinks.clear()
   latestMagicLinkToken = null
@@ -266,9 +279,13 @@ export function configureMockDemo(options: {
   totalCallsToday?: number
   perNumberCounts?: Record<string, number>
   failedCodeAttempts?: number
+  doNotCallNumbers?: string[]
 }): void {
   if (options.code !== undefined) expectedDemoCode = options.code
   if (options.totalCallsToday !== undefined) demoTotalCallsToday = options.totalCallsToday
+  if (options.doNotCallNumbers !== undefined) {
+    demoDoNotCallNumbers = new Set(options.doNotCallNumbers)
+  }
   if (options.failedCodeAttempts !== undefined) {
     const nowSec = Math.floor(Date.now() / 1000)
     const windowStart = nowSec - (nowSec % AUTH_RATE_WINDOW_SECONDS)
@@ -316,8 +333,20 @@ export function configureMockBranchCalling(
   }
 }
 
+/** Overrides fields on a branch detail in the mock store (for testing detailsMissing states). */
+export function configureMockBranch(branchId: string, patch: Partial<BranchDetail>): void {
+  const record = findBranchRecord(branchId)
+  if (!record) return
+  record.detail = {
+    ...record.detail,
+    ...patch,
+  }
+}
+
 function findBranchRecord(id: string): MockBranchRecord | undefined {
   if (id === DEMO_BRANCH_ID) return demoBranch
+  if (id === TEST_RESTAURANT_BRANCH_ID) return testRestaurantBranch
+  if (id === DETAILS_MISSING_BRANCH_ID) return detailsMissingBranch
   return branches.find((b) => b.detail.id === id)
 }
 
@@ -505,7 +534,12 @@ function toCard(
 }
 
 export const handlers = [
-  http.get(`${API_BASE}/session`, () => {
+  http.get(`${API_BASE}/session`, async () => {
+    const delayMs = (globalThis as { __CALLAHEAD_MOCK_SESSION_DELAY_MS__?: number })
+      .__CALLAHEAD_MOCK_SESSION_DELAY_MS__
+    if (delayMs && delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs))
+    }
     if (!activeCsrfToken) {
       rotateCsrfToken()
     }
@@ -1223,6 +1257,12 @@ export const handlers = [
     }
 
     if (!record.detail.calling.available) {
+      if (record.detail.calling.reason === 'do_not_call') {
+        return HttpResponse.json(
+          { error: { code: 'do_not_call', message: 'This restaurant asked us never to ring again.' } },
+          { status: 403 },
+        )
+      }
       return HttpResponse.json(
         { error: { code: 'not_allowed', message: 'Calling is not available for this restaurant.' } },
         { status: 403 },
@@ -1405,6 +1445,18 @@ export const handlers = [
       return HttpResponse.json(
         { error: { code: 'calls_disabled', message: 'Demo calls are currently switched off.' } },
         { status: 503 },
+      )
+    }
+
+    if (demoDoNotCallNumbers.has(parsed.data.phoneNumber)) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'do_not_call',
+            message: "This number asked us never to ring it again, so we can't call it.",
+          },
+        },
+        { status: 403 },
       )
     }
 

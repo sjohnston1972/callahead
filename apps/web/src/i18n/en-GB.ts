@@ -30,6 +30,7 @@ export const enGB = {
     explore: 'Explore',
     saved: 'Saved',
     calls: 'Calls',
+    demo: 'Demo',
     preferences: 'Preferences',
     back: 'Back',
     backToExplore: 'Back to Explore',
@@ -183,6 +184,7 @@ export const enGB = {
     errorTitle: 'Could not load this restaurant',
     notFoundTitle: 'Restaurant not found',
     notFoundDescription: 'We could not find a restaurant with that address.',
+    detailsMissingNotice: "Some details can't be loaded right now. What we have saved is below.",
     addressLabel: 'Address',
     websiteLabel: 'Official website',
     noWebsiteListed: 'No website listed',
@@ -196,6 +198,10 @@ export const enGB = {
     checkingHint: 'Looking for an allergen guide on the restaurant website. This updates automatically.',
     checkTimedOut:
       'The website check is taking longer than expected. You can check again now, or tap Call Ahead to ask staff.',
+    checkTimedOutDemo:
+      'The website check is taking longer than expected. You can check again now.',
+    demoTopicsNote:
+      'The demo calls your own phone instead, as if you were staff at Casa Lima.',
     checkCompletedAnnouncement: 'Website check finished: {{status}}.',
     checkFailedStart: 'Could not start a website check right now. Please try again.',
     checkRateLimited: 'The limit for website checks is reached. Please try again in {{wait}}.',
@@ -313,6 +319,7 @@ export const enGB = {
     reasonCallsDisabled: 'Phone calls are currently disabled.',
     reasonNoPhone: 'This restaurant does not have a phone number listed.',
     reasonDoNotCall: 'This restaurant has asked not to receive calls from CallAhead.',
+    reasonDetailsUnavailable: "We can't call this restaurant right now. Try again later.",
     reasonUnsupportedCountry: 'Calls to restaurants in this country are not supported yet.',
     reasonDemoAccount:
       'You are signed in with a demo session, which can only place demo calls to your own phone. Sign out or open the Demo page to try a demo call.',
@@ -328,10 +335,12 @@ export const enGB = {
     recentCheckTitle: 'This restaurant was checked by phone recently',
     recentCheckBody:
       'Staff were last called on {{date}}. Review the existing report below before deciding whether to call again.',
+    recentCheckBodyNoReport: 'Staff were last called on {{date}}.',
     recentCheckConfirm: 'I have read the recent report and still want to call this restaurant',
     recentCheckRequiredError:
       'Confirm that you have seen the recent phone report before starting another call.',
     viewBranchReportLink: 'View full website check and reports',
+    viewSavedDetailsLink: 'See saved details on the restaurant page',
     suggestedHeading: 'Still unanswered at {{name}}',
     suggestedDescription:
       'Choose any suggested topic below to include it in this call.',
@@ -400,6 +409,7 @@ export const enGB = {
     startRateLimited: 'Too many call requests. Please try again in {{wait}}.',
     startQuotaReached: 'You have reached your call limit and cannot start another call right now.',
     startCallsDisabled: 'Calling is currently disabled.',
+    startDoNotCall: 'This restaurant asked us never to ring again.',
     startConflictRecent:
       'This restaurant was checked by phone recently. Confirm below if you still want to call.',
   },
@@ -523,6 +533,7 @@ export const enGB = {
     sharingUnavailableDemo: 'Demo calls can never be shared as public reports.',
     sharingUnavailableSimulated: 'Simulated calls can never be shared as public reports.',
     askAgain: 'Ask again',
+    tryAnotherDemoCall: 'Try another demo call',
     backToRestaurant: 'Back to restaurant',
   },
   auth: {
@@ -650,6 +661,8 @@ export const enGB = {
     emptyTitle: 'No calls yet',
     emptyDescription:
       'Find a restaurant on Explore to check its website, or tap Call Ahead to ask staff.',
+    emptyDemoDescription: 'Demo calls you make in this session will appear here.',
+    tryDemoCall: 'Try a demo call',
     activeHeading: 'Active calls',
     pastHeading: 'Past calls',
     visibilityPrivate: 'Private',
@@ -682,7 +695,7 @@ export const enGB = {
     subheading: 'Enter your own phone number and play the restaurant staff while CallAhead calls you.',
     howItWorksHeading: 'How this demo works',
     howItWorksBody:
-      'Your phone will ring in a few seconds. Answer as staff at Casa Lima (demo). Follow live translated captions on screen and type a follow-up question during the call.',
+      'When a demo call starts, your phone will ring in a few seconds. Answer as staff at Casa Lima (demo). Follow live translated captions on screen and type a follow-up question during the call.',
     ideasHeading: 'Ideas for what to answer',
     idea1:
       'Say peanuts are used in one dessert, grilled dishes can be made without them, and you are not sure about the fryer.',
@@ -711,6 +724,8 @@ export const enGB = {
     phoneNumberLabel: 'Phone number',
     phonePlaceholder: 'For example, 7700 900123',
     invalidPhoneError: 'Enter a valid phone number with its country code.',
+    doNotCallError:
+      "This number asked us never to ring it again, so we can't call it. Use another number.",
     answerLangLabel: 'Language you will answer in',
     answerLangHint: 'Choose whether you will play staff in English or Portuguese.',
     suggestedHint: 'Changed your questions? Restore the five Lisbon demo questions in one tap.',
@@ -727,6 +742,7 @@ export const enGB = {
     rateLimitedSeconds: 'Too many attempts. Please try again in {{wait}}.',
     rateLimitedGeneric: 'Too many attempts right now. Please wait a moment and try again.',
     sessionExpiredError: 'Your demo session has expired. Enter the access code again.',
+    sessionRefreshError: 'Could not check whether your previous call has ended. Try again.',
     notAllowedError: 'Demo calls are not allowed with this session. Enter the demo access code.',
     startCallError: 'Could not start the demo call right now. Please try again.',
     offlineError: 'You appear to be offline. Connect to the internet and try again.',
@@ -792,6 +808,7 @@ export const enGB = {
     loadingBranch: 'Loading restaurant details...',
     branchNotFound: 'This saved restaurant could not be found.',
     branchLoadError: 'Could not load this restaurant right now.',
+    detailsMissingCard: "Some details can't be loaded right now.",
     removeButton: 'Remove',
     loadMoreButton: 'Load more',
     pastSummariesHeading: 'Past call summaries',

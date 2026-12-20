@@ -569,7 +569,9 @@ export function ShareReportScreen() {
               </SectionBand>
               <header className="space-y-1 border-b border-border-subtle pb-3">
                 <p className="m-0 text-2xl font-bold text-ink">{snapshot.branch.name}</p>
-                <p className="m-0 text-sm text-ink-secondary">{snapshot.branch.address}</p>
+                {snapshot.branch.address ? (
+                  <p className="m-0 text-sm text-ink-secondary">{snapshot.branch.address}</p>
+                ) : null}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <p className="m-0 text-sm font-bold text-ink">
                     <span>{t('summary.sourceStaffReport')}</span>
@@ -729,7 +731,9 @@ export function ShareReportScreen() {
 
             <header className="space-y-1 border-b border-border-subtle pb-3">
               <p className="m-0 text-2xl font-bold text-ink">{snapshot.branch.name}</p>
-              <p className="m-0 text-sm text-ink-secondary">{snapshot.branch.address}</p>
+              {snapshot.branch.address ? (
+                <p className="m-0 text-sm text-ink-secondary">{snapshot.branch.address}</p>
+              ) : null}
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <p className="m-0 text-sm font-bold text-ink">
                   <span>{t('summary.sourceStaffReport')}</span>

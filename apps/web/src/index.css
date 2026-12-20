@@ -352,6 +352,7 @@ html[data-contrast='high'] .ca-band {
   }
   .actions nav {
     padding-inline: 8px;
+    container-type: inline-size;
   }
   .actions nav > div {
     gap: 4px;
@@ -361,6 +362,21 @@ html[data-contrast='high'] .ca-band {
     /* Grows with the text size; the width limit only stops three labels colliding at 320px. */
     font-size: min(0.8rem, 7.5vw);
     padding-inline: 0;
+  }
+  .actions nav:has(a:nth-child(4)) a {
+    /* Four-tab labels always scale with root text size; reflow to two rows when space is tight. */
+    font-size: 0.8rem;
+    min-height: 48px;
+  }
+  @container (width < 15rem) {
+    .actions nav:has(a:nth-child(4)) > div {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px;
+    }
+    .actions nav:has(a:nth-child(4)) a {
+      padding: 4px 6px;
+    }
   }
   #location-slot svg {
     flex: none;

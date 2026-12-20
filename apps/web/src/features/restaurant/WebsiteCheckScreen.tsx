@@ -51,6 +51,7 @@ import {
   StatusBadge,
   StickyActions,
   TopicIcon,
+  TopicRow,
   CheckboxRow,
 } from '../../ui'
 import {
@@ -223,7 +224,7 @@ export function WebsiteCheckScreen() {
     ) {
       return
     }
-    if (needsAutomaticWebsiteCheck(branch.website, branch.websiteUrl)) {
+    if (!branch.detailsMissing && needsAutomaticWebsiteCheck(branch.website, branch.websiteUrl)) {
       autoCheckedBranchIdRef.current = branch.id
       mutateStartCheck()
     }
@@ -318,6 +319,11 @@ export function WebsiteCheckScreen() {
     mutateStartCheck()
   }
 
+  const isDemoSessionOrBranch = Boolean(branch?.isDemo || sessionQuery.data?.user?.isDemo)
+  const checkTimedOutMessage = isDemoSessionOrBranch
+    ? t('restaurant.checkTimedOutDemo')
+    : t('restaurant.checkTimedOut')
+
   // Persistent polite status message kept mounted across loading, checking, completion and errors.
   let liveStatusMessage = ''
   if (branchQuery.isPending) {
@@ -325,7 +331,7 @@ export function WebsiteCheckScreen() {
   } else if (branchQuery.isError && branch) {
     liveStatusMessage = t('restaurant.refreshFailedBody')
   } else if (pollTimedOut && websiteStatus === 'checking') {
-    liveStatusMessage = t('restaurant.checkTimedOut')
+    liveStatusMessage = checkTimedOutMessage
   } else if (isStartingCheck) {
     liveStatusMessage = t('restaurant.startingCheck')
   } else if (websiteStatus === 'checking') {
@@ -404,6 +410,10 @@ export function WebsiteCheckScreen() {
   if (!branch) return null
 
   const saved = isSaved(branch.id)
+  const detailsMissing = Boolean(branch.detailsMissing)
+  const suppressNoWebsiteStatus = detailsMissing && branch.website.status === 'no_website'
+  const showAddressRow = Boolean(branch.address)
+  const showWebsiteRow = Boolean(branch.websiteUrl) || !detailsMissing
   const { conflicts, regularReports } = groupStaffEvidence(branch.reports)
   const needs = exploreState.topicsCustomised
     ? exploreState.topics
@@ -419,6 +429,13 @@ export function WebsiteCheckScreen() {
   const backgroundErrorDetails = hasBackgroundRefreshError
     ? getBranchErrorDetails(branchQuery.error)
     : null
+  const showGuidePanel =
+    !suppressNoWebsiteStatus ||
+    hasBackgroundRefreshError ||
+    Boolean(checkStartError) ||
+    branch.website.pdfTexts.length > 0
+  const showWebsiteSection = !suppressNoWebsiteStatus || branch.website.claims.length > 0
+  const showEmergencyMedication = hasSevereAllergyTopic([...needs, ...chosen])
 
   function renderGoogleValue(value: boolean | null): string {
     if (value === true) return t('restaurant.googleYes')
@@ -432,9 +449,7 @@ export function WebsiteCheckScreen() {
       case 'not_checked':
         return t('restaurant.evidenceWebsiteNotChecked')
       case 'checking':
-        return pollTimedOut
-          ? t('restaurant.checkTimedOut')
-          : t('restaurant.evidenceWebsiteChecking')
+        return pollTimedOut ? checkTimedOutMessage : t('restaurant.evidenceWebsiteChecking')
       case 'no_website':
         return t('restaurant.evidenceWebsiteNoSite')
       case 'partly_checked':
@@ -493,42 +508,60 @@ export function WebsiteCheckScreen() {
         </button>
       </div>
 
+      {/* Calm notice when Google details could not be loaded right now */}
+      {detailsMissing ? (
+        <p
+          data-testid="details-missing-notice"
+          className="mt-3 mb-0 flex items-start gap-2 rounded-xl border border-border-subtle bg-surface-subtle px-3.5 py-2.5 text-sm text-ink-secondary"
+        >
+          <InfoIcon size={18} className="mt-0.5 shrink-0 text-ink" />
+          <span>{t('restaurant.detailsMissingNotice')}</span>
+        </p>
+      ) : null}
+
       {/* Branch address, official website, and check status */}
+      {showGuidePanel ? (
       <section
         aria-label={branch.name}
         className="guide-panel mt-4 rounded-2xl bg-section-band px-3 pt-2 pb-3"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            {branch.website.status === 'guide_found' ? (
-              <DocumentIcon size={28} />
-            ) : (
-              <InfoIcon size={28} />
-            )}
-            <strong>
-              {branch.website.status === 'guide_found'
-                ? t('guide.title')
-                : t(`websiteStatus.${branch.website.status}`)}
-            </strong>
-            {hasBackgroundRefreshError ? (
-              <StatusBadge
-                label={t('restaurant.previouslyRetrievedBadge')}
-                tone="warning"
-                icon="alert"
-              />
+        {!suppressNoWebsiteStatus || hasBackgroundRefreshError ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {!suppressNoWebsiteStatus ? (
+                <>
+                  {branch.website.status === 'guide_found' ? (
+                    <DocumentIcon size={28} />
+                  ) : (
+                    <InfoIcon size={28} />
+                  )}
+                  <strong>
+                    {branch.website.status === 'guide_found'
+                      ? t('guide.title')
+                      : t(`websiteStatus.${branch.website.status}`)}
+                  </strong>
+                </>
+              ) : null}
+              {hasBackgroundRefreshError ? (
+                <StatusBadge
+                  label={t('restaurant.previouslyRetrievedBadge')}
+                  tone="warning"
+                  icon="alert"
+                />
+              ) : null}
+            </div>
+            {branch.website.checkedAt ? (
+              <span className="rounded-xl bg-canvas px-2 py-1 text-xs">
+                {formatLocalDate(branch.website.checkedAt, branch.timeZone) ===
+                formatLocalDate(new Date().toISOString(), branch.timeZone)
+                  ? t('guide.today')
+                  : t('restaurant.lastChecked', {
+                      date: formatLocalDate(branch.website.checkedAt, branch.timeZone),
+                    })}
+              </span>
             ) : null}
           </div>
-          {branch.website.checkedAt ? (
-            <span className="rounded-xl bg-canvas px-2 py-1 text-xs">
-              {formatLocalDate(branch.website.checkedAt, branch.timeZone) ===
-              formatLocalDate(new Date().toISOString(), branch.timeZone)
-                ? t('guide.today')
-                : t('restaurant.lastChecked', {
-                    date: formatLocalDate(branch.website.checkedAt, branch.timeZone),
-                  })}
-            </span>
-          ) : null}
-        </div>
+        ) : null}
         {branch.website.status === 'partly_checked' ? (
           <p className="m-0 mt-1 text-sm text-ink">{t('guide.partlyHint')}</p>
         ) : null}
@@ -540,7 +573,7 @@ export function WebsiteCheckScreen() {
 
         {branch.website.status === 'checking' && pollTimedOut ? (
           <p className="m-0 rounded-xl border border-unknown-text/30 bg-unknown px-3.5 py-2.5 text-sm font-semibold text-unknown-text">
-            {t('restaurant.checkTimedOut')}
+            {checkTimedOutMessage}
           </p>
         ) : null}
 
@@ -591,7 +624,9 @@ export function WebsiteCheckScreen() {
           </div>
         ) : null}
       </section>
+      ) : null}
       {/* Evidence group 1: Website */}
+      {showWebsiteSection ? (
       <section aria-labelledby="evidence-website-heading" className="mt-6">
         <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
           <h2 id="evidence-website-heading" className="m-0">
@@ -631,6 +666,7 @@ export function WebsiteCheckScreen() {
           )}
         </div>
       </section>
+      ) : null}
 
       {/* Still unanswered summary */}
       {unansweredTopics.length > 0 ? (
@@ -640,25 +676,43 @@ export function WebsiteCheckScreen() {
               {t('restaurant.stillUnansweredHeading')}
             </h2>
           </div>
-          {unansweredTopics.map(({ topic, mentionedOnWebsite }) => (
-            <CheckboxRow
-              description={
-                mentionedOnWebsite ? t('restaurant.mentionedOnWebsiteNotConfirmed') : undefined
-              }
-              key={topic}
-              id={'website-' + topic}
-              label={TOPICS[topic].label}
-              icon={<TopicIcon topic={topic} />}
-              checked={chosen.includes(topic)}
-              onChange={(checked) =>
-                setSelection({
-                  id,
-                  scope: sessionScope,
-                  topics: checked ? [...chosen, topic] : chosen.filter((item) => item !== topic),
-                })
-              }
-            />
-          ))}
+          {isDemoSessionOrBranch ? (
+            <>
+              <p className="mt-2 mb-1 text-sm text-ink-secondary">
+                {t('restaurant.demoTopicsNote')}
+              </p>
+              {unansweredTopics.map(({ topic, mentionedOnWebsite }) => (
+                <TopicRow key={topic} icon={<TopicIcon topic={topic} />}>
+                  <span className="block font-bold text-ink">{TOPICS[topic].label}</span>
+                  {mentionedOnWebsite ? (
+                    <span className="block text-sm text-ink-secondary">
+                      {t('restaurant.mentionedOnWebsiteNotConfirmed')}
+                    </span>
+                  ) : null}
+                </TopicRow>
+              ))}
+            </>
+          ) : (
+            unansweredTopics.map(({ topic, mentionedOnWebsite }) => (
+              <CheckboxRow
+                description={
+                  mentionedOnWebsite ? t('restaurant.mentionedOnWebsiteNotConfirmed') : undefined
+                }
+                key={topic}
+                id={'website-' + topic}
+                label={TOPICS[topic].label}
+                icon={<TopicIcon topic={topic} />}
+                checked={chosen.includes(topic)}
+                onChange={(checked) =>
+                  setSelection({
+                    id,
+                    scope: sessionScope,
+                    topics: checked ? [...chosen, topic] : chosen.filter((item) => item !== topic),
+                  })
+                }
+              />
+            ))
+          )}
         </section>
       ) : null}
 
@@ -670,26 +724,32 @@ export function WebsiteCheckScreen() {
         <InfoIcon size={20} className="mt-0.5 shrink-0" />
         <p className="m-0 text-sm font-semibold leading-relaxed">
           {t('warnings.branchAndReport')}{' '}
-          {hasSevereAllergyTopic(chosen) && t('warnings.emergencyMedication')}
+          {showEmergencyMedication && t('warnings.emergencyMedication')}
         </p>
       </aside>
 
-      <dl className="m-0 space-y-2 text-sm">
-        <div>
-          <dt className="font-bold text-ink-secondary">{t('restaurant.addressLabel')}</dt>
-          <dd className="m-0 text-base text-ink">{branch.address}</dd>
-        </div>
-        <div>
-          <dt className="font-bold text-ink-secondary">{t('restaurant.websiteLabel')}</dt>
-          <dd className="m-0 text-base text-ink">
-            {branch.websiteUrl ? (
-              <SourceLink href={branch.websiteUrl} label={t('restaurant.visitWebsite')} />
-            ) : (
-              <span className="text-ink-secondary">{t('restaurant.noWebsiteListed')}</span>
-            )}
-          </dd>
-        </div>
-      </dl>
+      {showAddressRow || showWebsiteRow ? (
+        <dl className="m-0 space-y-2 text-sm">
+          {showAddressRow ? (
+            <div>
+              <dt className="font-bold text-ink-secondary">{t('restaurant.addressLabel')}</dt>
+              <dd className="m-0 text-base text-ink">{branch.address}</dd>
+            </div>
+          ) : null}
+          {showWebsiteRow ? (
+            <div>
+              <dt className="font-bold text-ink-secondary">{t('restaurant.websiteLabel')}</dt>
+              <dd className="m-0 text-base text-ink">
+                {branch.websiteUrl ? (
+                  <SourceLink href={branch.websiteUrl} label={t('restaurant.visitWebsite')} />
+                ) : (
+                  <span className="text-ink-secondary">{t('restaurant.noWebsiteListed')}</span>
+                )}
+              </dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
 
       <div className="guide-time flex flex-wrap items-center gap-2 text-sm">
         {branch.website.checkedAt && (
@@ -899,7 +959,8 @@ export function WebsiteCheckScreen() {
         </div>
       </section>
 
-      {/* Evidence group 4: Google listing */}
+      {/* Evidence group 4: Google listing (omitted when Google details could not be loaded) */}
+      {!(detailsMissing && !branch.googleListing) ? (
       <section aria-labelledby="evidence-google-heading" className="mt-6">
         <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
           <h2 id="evidence-google-heading" className="m-0">
@@ -940,18 +1001,30 @@ export function WebsiteCheckScreen() {
           )}
         </div>
       </section>
+      ) : null}
+
+      {isDemoSessionOrBranch && unansweredTopics.length === 0 ? (
+        <p className="mt-6 mb-0 text-sm text-ink-secondary">{t('restaurant.demoTopicsNote')}</p>
+      ) : null}
 
       <StickyActions>
         <div className="mx-auto max-w-[680px]">
-          <LinkButton
-            onClick={() => setAskPreselect({ branchId: branch.id, topics: chosen })}
-            to={`/restaurants/${branch.id}/ask`}
-            variant="primary"
-            fullWidth
-          >
-            <PhoneIcon size={20} />
-            <span>{t('restaurant.callAhead')}</span>
-          </LinkButton>
+          {isDemoSessionOrBranch ? (
+            <LinkButton to="/demo" variant="primary" fullWidth>
+              <PhoneIcon size={20} />
+              <span>{t('calls.tryDemoCall')}</span>
+            </LinkButton>
+          ) : (
+            <LinkButton
+              onClick={() => setAskPreselect({ branchId: branch.id, topics: chosen })}
+              to={`/restaurants/${branch.id}/ask`}
+              variant="primary"
+              fullWidth
+            >
+              <PhoneIcon size={20} />
+              <span>{t('restaurant.callAhead')}</span>
+            </LinkButton>
+          )}
         </div>
       </StickyActions>
 

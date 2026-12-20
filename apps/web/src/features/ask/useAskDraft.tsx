@@ -336,6 +336,10 @@ export function useAskDraft({
             setSubmitError({ message: t('errors.signInRequired'), requiresSignIn: true })
             return
           }
+          if (error.code === 'do_not_call') {
+            setSubmitError({ message: t('ask.startDoNotCall'), requiresSignIn: false })
+            return
+          }
           if (error.status === 403) {
             setSubmitError({
               message: error.sessionRefreshed

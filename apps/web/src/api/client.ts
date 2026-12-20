@@ -194,6 +194,7 @@ export async function apiRequest<TResponse>(
       requestEpoch === authEpoch &&
       method !== 'GET' &&
       response.status === 403 &&
+      errorCode !== 'do_not_call' &&
       hadCsrfToken &&
       options.allowSessionRefresh !== false
 
@@ -288,6 +289,7 @@ export async function apiRequestVoid(
     const canRefreshSession =
       requestEpoch === authEpoch &&
       response.status === 403 &&
+      errorCode !== 'do_not_call' &&
       hadCsrfToken &&
       options.allowSessionRefresh !== false
 

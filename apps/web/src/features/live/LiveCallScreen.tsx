@@ -478,9 +478,15 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
               title={t('live.notFoundTitle')}
               description={t('live.notFoundDescription')}
               action={
-                <LinkButton to="/" variant="primary">
-                  {t('placeholders.backToExplore')}
-                </LinkButton>
+                session?.user?.isDemo ? (
+                  <LinkButton to="/demo" variant="primary">
+                    {t('calls.tryDemoCall')}
+                  </LinkButton>
+                ) : (
+                  <LinkButton to="/" variant="primary">
+                    {t('placeholders.backToExplore')}
+                  </LinkButton>
+                )
               }
             />
           ) : (

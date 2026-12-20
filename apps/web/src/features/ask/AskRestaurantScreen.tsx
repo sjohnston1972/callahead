@@ -32,6 +32,7 @@ import {
   type BookingValidationMessages,
 } from '../booking/bookingForm'
 import { buildStartCallPayload, resolveIdempotencyKey, type IntroduceChoice } from './askReducer'
+import { useSignOut } from '../../app/useSignOut'
 
 interface BlockingReason {
   id: string
@@ -105,8 +106,19 @@ function getBlockingReasons(
 
   if (branch && !branch.calling.available) {
     switch (branch.calling.reason) {
+      case 'details_unavailable':
+        reasons.push({
+          id: 'branch-details-unavailable',
+          message: t('ask.reasonDetailsUnavailable'),
+        })
+        break
       case 'no_phone_number':
-        reasons.push({ id: 'branch-no-phone', message: t('ask.reasonNoPhone') })
+        reasons.push({
+          id: branch.detailsMissing ? 'branch-details-unavailable' : 'branch-no-phone',
+          message: branch.detailsMissing
+            ? t('ask.reasonDetailsUnavailable')
+            : t('ask.reasonNoPhone'),
+        })
         break
       case 'do_not_call':
         reasons.push({ id: 'branch-dnc', message: t('ask.reasonDoNotCall') })
@@ -171,6 +183,7 @@ function AskRestaurantScreenContent({
   id: string
   sessionQuery: ReturnType<typeof useSessionQuery>
 }) {
+  const signOutMutation = useSignOut()
   const model = useAskDraft({ id, sessionQuery })
   const {
     t,
@@ -410,12 +423,32 @@ function AskRestaurantScreenContent({
       )}
       <h1 tabIndex={-1} className="m-0">
         <span className="block text-2xl font-bold">{branch.name}</span>
-        {draft.step === 'review' && (
+        {draft.step === 'review' && branch.address && (
           <span className="block text-sm font-normal text-ink-secondary">{branch.address}</span>
         )}
 
         <span className="mt-0.5 block">{t('ask.heading')}</span>
       </h1>
+
+      {branch.detailsMissing ? (
+        <div
+          data-testid="ask-details-missing-notice"
+          className="mt-3 flex flex-col gap-1 rounded-xl border border-border-subtle bg-surface-subtle px-3.5 py-2.5 text-sm text-ink-secondary"
+        >
+          <p className="m-0 flex items-start gap-2">
+            <InfoIcon size={18} className="mt-0.5 shrink-0 text-ink" />
+            <span>{t('saved.detailsMissingCard')}</span>
+          </p>
+          <div>
+            <Link
+              to={`/restaurants/${branch.id}`}
+              className="inline-flex min-h-12 items-center text-sm font-bold text-action underline underline-offset-4"
+            >
+              {t('ask.viewSavedDetailsLink')}
+            </Link>
+          </div>
+        </div>
+      ) : null}
 
       {/* Explain every reason calling is unavailable BEFORE the user fills in the form */}
       {blockingReasons.length > 0 ? (
@@ -444,9 +477,18 @@ function AskRestaurantScreenContent({
                   </LinkButton>
                 ) : null}
                 {blockingReasons.some((r) => r.isDemoAccount) ? (
-                  <LinkButton to="/demo" variant="primary">
-                    {t('ask.goToDemoLink')}
-                  </LinkButton>
+                  <>
+                    <LinkButton to="/demo" variant="primary">
+                      {t('ask.goToDemoLink')}
+                    </LinkButton>
+                    <Button
+                      variant="secondary"
+                      disabled={signOutMutation.isPending}
+                      onClick={() => signOutMutation.mutate()}
+                    >
+                      {signOutMutation.isPending ? t('auth.signingOut') : t('auth.signOut')}
+                    </Button>
+                  </>
                 ) : null}
                 {blockingReasons.some((r) => r.requiresSignIn) ? (
                   <div className="w-full space-y-2">
@@ -574,9 +616,13 @@ function AskRestaurantScreenContent({
               </h2>
               {branch.calling.lastPhoneCheckAt ? (
                 <p className="mt-1 mb-0 text-sm text-ink-secondary">
-                  {t('ask.recentCheckBody', {
-                    date: formatLocalDateTime(branch.calling.lastPhoneCheckAt, branch.timeZone),
-                  })}
+                  {sortedRecentReports.length > 0
+                    ? t('ask.recentCheckBody', {
+                        date: formatLocalDateTime(branch.calling.lastPhoneCheckAt, branch.timeZone),
+                      })
+                    : t('ask.recentCheckBodyNoReport', {
+                        date: formatLocalDateTime(branch.calling.lastPhoneCheckAt, branch.timeZone),
+                      })}
                 </p>
               ) : null}
             </div>
