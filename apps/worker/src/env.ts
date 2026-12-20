@@ -31,6 +31,8 @@ export interface Env {
   TWILIO_ACCOUNT_SID: string
   TWILIO_AUTH_TOKEN: string
   TWILIO_FROM_NUMBER: string
+  /** Optional. Phones in the UK see this number when we ring them. */
+  TWILIO_UK_FROM_NUMBER?: string
   ANTHROPIC_API_KEY: string
   GOOGLE_PLACES_API_KEY: string
   RESEND_API_KEY: string

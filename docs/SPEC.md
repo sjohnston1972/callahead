@@ -299,7 +299,7 @@ Rules:
 1. Require sign-in, an `Idempotency-Key`, at least one question, a callable branch and a supported language pair. A repeated key returns the original response.
 2. Check quota (section 15), `do_not_call`, and local opening hours. If the branch is closed, or within the first 30 minutes of a typical lunch or dinner service where hours show it, return state `queued` with `scheduledFor` (section 12.6) and set a Durable Object alarm. Demo calls skip the opening-hours and service-time checks and always dial at once; they use the limits in section 12.1 instead of the per-user quota, because all judges share one demo account.
 3. Create the `calls` row and the `CallSession` Durable Object.
-4. Twilio REST `Calls.create`: `to` venue number (or judge number in demo mode), `from` our Twilio number, `url` `/twilio/voice/{callId}`, `statusCallback` `/twilio/status/{callId}`, answering machine detection on in asynchronous mode (`MachineDetection=Enable`, `AsyncAmd=true`, `AsyncAmdStatusCallback` `/twilio/amd/{callId}`). The default synchronous mode blocks the call until detection finishes, so the agent would miss the staff greeting. If a machine answers, hang up without a message and schedule a retry (max 3 attempts, at least 30 minutes apart; then `no_answer`).
+4. Twilio REST `Calls.create`: `to` venue number (or judge number in demo mode), `from` our Twilio number (a UK number for calls to the UK, if `TWILIO_UK_FROM_NUMBER` is set), `url` `/twilio/voice/{callId}`, `statusCallback` `/twilio/status/{callId}`, answering machine detection on in asynchronous mode (`MachineDetection=Enable`, `AsyncAmd=true`, `AsyncAmdStatusCallback` `/twilio/amd/{callId}`). The default synchronous mode blocks the call until detection finishes, so the agent would miss the staff greeting. If a machine answers, hang up without a message and schedule a retry (max 3 attempts, at least 30 minutes apart; then `no_answer`).
 5. TwiML:
    ```xml
    <Response>
@@ -410,7 +410,7 @@ These items add to or change `Frontend.md`. The web agent implements them using 
 
 ### 12.1a Phone-in demo
 Decided by Steven on 19 Dec 2026. Built in I1.
-- Our Twilio number answers. A short welcome says that this is an automated demo, that the call is turned into text, and that the caller plays the restaurant.
+- Our Twilio numbers answer, the American one and the British one. A short welcome says that this is an automated demo, that the call is turned into text, and that the caller plays the restaurant.
 - The agent then runs its normal call in English with five set questions (the same five as Scenario A). The caller can ask for another supported language.
 - The caller is asked to stay on the line after the agent's goodbye. The normal check of the answers then runs, and the caller hears a short summary of what the diner would see, always in English. Every uncertain answer is named, and the caller hears how many warnings the screen also shows. If the checks found a mistake in the summary, the checked answers are read out with their warnings instead. If the check takes longer than 25 seconds, the caller is told so.
 - `PHONE_IN_ENABLED` (default false) switches it on. When it is off, callers hear that the demo is closed. It does not need `REAL_CALLS_ENABLED`, because we ring nobody.
@@ -524,7 +524,7 @@ Browser-facing routes: `Frontend.md` "Proposed Worker contract" plus section 12.
 
 ## 17. Configuration and secrets
 
-Secrets via `wrangler secret`, set by Steven: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `ANTHROPIC_API_KEY`, `GOOGLE_PLACES_API_KEY`, `RESEND_API_KEY`, `SESSION_SECRET`, `DEMO_ACCESS_CODE`.
+Secrets via `wrangler secret`, set by Steven: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `TWILIO_UK_FROM_NUMBER` (optional), `ANTHROPIC_API_KEY`, `GOOGLE_PLACES_API_KEY`, `RESEND_API_KEY`, `SESSION_SECRET`, `DEMO_ACCESS_CODE`.
 
 Vars in `wrangler.toml`: host, model names, quotas, caps, demo limits, call length cap, supported languages, `REAL_CALLS_ENABLED` (default false), `BOOKINGS_ENABLED` (default false), `DEV_TOOLS_ENABLED` (default false). `REAL_CALLS_ENABLED` controls calls to restaurants and judges. Test calls from `/dev` routes are separate: they need `DEV_TOOLS_ENABLED` and the secret `DEV_TOOLS_KEY`, and can only ring the number in the secret `DEV_CALL_NUMBER`. Both are removed in I1.
 

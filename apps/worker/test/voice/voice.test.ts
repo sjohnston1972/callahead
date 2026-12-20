@@ -191,6 +191,18 @@ describe('placing a call', () => {
     expect(body.getAll('StatusCallbackEvent')).toHaveLength(4)
   })
 
+  it.each([
+    ['+447700900123', '+441410000000', '+441410000000'],
+    ['+351912345678', '+441410000000', '+16560000000'],
+    [`app:AP${'0'.repeat(32)}`, '+441410000000', '+16560000000'],
+    ['+447700900123', undefined, '+16560000000'],
+  ])('rings %s with UK number %s from %s', async (to, uk, from) => {
+    const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => Response.json({ sid: 'CA9' }))
+    vi.stubGlobal('fetch', fetchMock)
+    await createCall({ APP_HOST: 'callahead.test', MAX_CALL_SECONDS: '300', TWILIO_FROM_NUMBER: '+16560000000', TWILIO_UK_FROM_NUMBER: uk } as Env, 'c1', to)
+    expect((fetchMock.mock.calls[0]?.[1].body as URLSearchParams).get('From')).toBe(from)
+  })
+
   it('never puts the phone number in an error', async () => {
     vi.stubGlobal('fetch', async () =>
       Response.json({ code: 21211, message: 'Invalid number +447700900123' }, { status: 400 }),

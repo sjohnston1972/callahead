@@ -103,13 +103,16 @@ async function twilioPost(env: Env, path: string, fields: [string, string][], ti
   return body
 }
 
+/** People answer a number from their own country sooner. */
+const fromNumber = (env: Env, to: string) => (to.startsWith('+44') && env.TWILIO_UK_FROM_NUMBER) || env.TWILIO_FROM_NUMBER
+
 /** Places the call and returns Twilio's ID for it. */
 export async function createCall(env: Env, callId: string, to: string, extraSeconds = 0): Promise<string> {
   const base = `https://${env.APP_HOST}/twilio`
   const id = encodeURIComponent(callId)
   const result = (await twilioPost(env, '/Calls.json', [
     ['To', to],
-    ['From', env.TWILIO_FROM_NUMBER],
+    ['From', fromNumber(env, to)],
     ['Url', `${base}/voice/${id}`],
     ['StatusCallback', `${base}/status/${id}`],
     ['StatusCallbackEvent', 'initiated'],
