@@ -1443,7 +1443,12 @@ export const handlers = [
       )
     }
 
-    return HttpResponse.json(snapshot, { headers: { 'Cache-Control': 'no-store' } })
+    return HttpResponse.json(snapshot, {
+      headers: {
+        'Cache-Control': 'no-store',
+        Date: new Date().toUTCString(),
+      },
+    })
   }),
 
   http.get(`${API_BASE}/calls/:id/events`, ({ params, request }) => {

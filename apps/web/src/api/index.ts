@@ -14,12 +14,14 @@ export {
   DEMO_BRANCH_ID,
   endCall,
   getCallSnapshot,
+  getCallSnapshotWithMeta,
   listCalls,
   publishReport,
   sendFollowUp,
   startCall,
   startDemoCall,
   withdrawReport,
+  type CallSnapshotWithMeta,
 } from './calls'
 export {
   ApiError,

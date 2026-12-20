@@ -794,6 +794,7 @@ export const enGB = {
       waitingForRestaurant: 'Waiting for the restaurant...',
       announcementOpen: '{{title}}. {{summary}}. {{seconds}} seconds left.',
       announcementTenSeconds: '10 seconds left to answer the booking offer.',
+      withdrawnAnnouncement: 'We will ask you again in a moment.',
       endedError: 'This offer has ended.',
       networkError: 'Could not send your answer. Check your connection and try again.',
       offlineError: 'You appear to be offline. Connect to the internet and try again.',

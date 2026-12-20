@@ -6,26 +6,28 @@ import {
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertIcon, Button, InfoIcon } from '../../ui'
-import type { BookingTermsSnapshot } from '../live/liveCallReducer'
 import { formatBookingDateInWords, formatVenueTimeZoneShort } from './bookingForm'
 
 const OFFER_TOTAL_SECONDS = 30
+const OFFER_MAX_MS = OFFER_TOTAL_SECONDS * 1000
+const OFFER_REPLACE_GUARD_MS = 500
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 export interface BookingOfferProps {
   booking: BookingDetails
   timeZone: string
-  previousTerms?: BookingTermsSnapshot
+  /** Local deadline (ms) computed from server time; falls back to clamped expiresAt if omitted. */
+  offerDeadlineMs?: number
   isSubmitting: boolean
   answerError: string | null
   onAnswer: (offerId: string, decision: 'book' | 'decline') => void
 }
 
-function computeRemainingSeconds(expiresAtIso: string, nowMs: number): number {
-  const expiresMs = Date.parse(expiresAtIso)
-  if (Number.isNaN(expiresMs)) return 0
-  return Math.max(0, Math.ceil((expiresMs - nowMs) / 1000))
+function computeRemainingSeconds(deadlineMs: number | undefined, nowMs: number): number {
+  if (deadlineMs === undefined || Number.isNaN(deadlineMs)) return 0
+  const remainingMs = Math.min(OFFER_MAX_MS, Math.max(0, deadlineMs - nowMs))
+  return Math.min(OFFER_TOTAL_SECONDS, Math.max(0, Math.ceil(remainingMs / 1000)))
 }
 
 function formatConcernTopic(
@@ -39,16 +41,17 @@ function formatConcernTopic(
 /**
  * Renders the live booking status & interactive 30-second booking offer:
  * - status === 'offered' && offer.kind === 'all_met': accessible modal dialog
- *   (focus on heading, Escape does not answer, never shows a green tick or "booked").
+ *   (focus on heading, trapped in both directions, Escape does not answer, never shows a green tick or "booked").
  * - status === 'offered' && offer.kind === 'not_all_met': prominent panel on the page
  *   showing concerns first, then "Book anyway" and "Not now".
- * - offer.change === true: displays old and new terms side by side.
- * - status === 'requested' / 'booking' / 'checking': plain-English live status banner.
+ * - offer.change === true: displays offer.previous beside the newly offered terms.
+ * - Withdrawn offer (status returns to 'requested'/'booking' without a tap): closes and announces once.
+ * - Ignores taps for 500 ms whenever a new offer replaces a previous offer.
  */
 export function BookingOffer({
   booking,
   timeZone,
-  previousTerms,
+  offerDeadlineMs,
   isSubmitting,
   answerError,
   onAnswer,
@@ -56,15 +59,46 @@ export function BookingOffer({
   const { t } = useTranslation()
   const offer = booking.status === 'offered' ? booking.offer : undefined
   const isDialog = Boolean(offer && offer.kind === 'all_met')
+  const previousTerms = offer?.change ? offer.previous : undefined
   const headingId = useId()
   const dialogPanelRef = useRef<HTMLDivElement>(null)
   const dialogHeadingRef = useRef<HTMLHeadingElement>(null)
+  const panelHeadingRef = useRef<HTMLHeadingElement>(null)
   const triggerRef = useRef<HTMLElement | null>(null)
 
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [announcement, setAnnouncement] = useState('')
   const announcedOfferIdRef = useRef<string | null>(null)
   const announcedTenSecForOfferRef = useRef<string | null>(null)
+  const prevActiveOfferIdRef = useRef<string | null>(null)
+  const lastSeenOfferIdRef = useRef<string | null>(null)
+  const answeredOfferIdRef = useRef<string | null>(null)
+  const guardUntilMsRef = useRef<number>(0)
+  const fallbackClockRef = useRef<{ offerId: string; deadlineMs: number } | null>(null)
+
+  // Synchronously arm the 500 ms misdirection guard whenever a new offer replaces a previous one,
+  // and anchor fallback clock once per offer ID when rendered standalone without offerDeadlineMs.
+  if (offer) {
+    if (lastSeenOfferIdRef.current !== null && lastSeenOfferIdRef.current !== offer.id) {
+      guardUntilMsRef.current = Date.now() + OFFER_REPLACE_GUARD_MS
+    }
+    lastSeenOfferIdRef.current = offer.id
+
+    if (offerDeadlineMs === undefined && fallbackClockRef.current?.offerId !== offer.id) {
+      const now = Date.now()
+      const expiresMs = Date.parse(offer.expiresAt)
+      const remainingMs = Number.isNaN(expiresMs)
+        ? 0
+        : Math.min(OFFER_MAX_MS, Math.max(0, expiresMs - now))
+      fallbackClockRef.current = { offerId: offer.id, deadlineMs: now + remainingMs }
+    }
+  } else {
+    fallbackClockRef.current = null
+  }
+
+  const effectiveDeadlineMs = offer
+    ? (offerDeadlineMs ?? fallbackClockRef.current?.deadlineMs)
+    : undefined
 
   // Tick countdown cleanly while an offer is open (works with Vitest fake timers).
   useEffect(() => {
@@ -74,23 +108,41 @@ export function BookingOffer({
       setNowMs(Date.now())
     }, 250)
     return () => window.clearInterval(interval)
-  }, [offer])
+  }, [offer?.id])
 
-  const remainingSeconds = offer ? computeRemainingSeconds(offer.expiresAt, nowMs) : 0
+  const remainingSeconds = offer ? computeRemainingSeconds(effectiveDeadlineMs, nowMs) : 0
   const localClockExpired = Boolean(offer && remainingSeconds <= 0)
-  const zoneShort = formatVenueTimeZoneShort(timeZone)
+  const zoneShort = formatVenueTimeZoneShort(timeZone, booking.date, booking.time)
+  const previousZoneShort = previousTerms
+    ? formatVenueTimeZoneShort(timeZone, previousTerms.date, previousTerms.time)
+    : zoneShort
   const formattedDate = formatBookingDateInWords(booking.date)
   const formattedPeople = t('booking.personCount', { count: booking.partySize })
   const formattedTimeWithZone = `${booking.time} (${zoneShort})`
 
-  // Announce once when an offer opens (with initial seconds), and once at 10 seconds left.
+  // Screen reader announcements:
+  // - Once when an offer opens (with initial seconds, clamped <= 30)
+  // - Once at 10 seconds left
+  // - Once with "We will ask you again in a moment." if an offer is withdrawn before its time
   useEffect(() => {
     if (!offer) {
+      const departedOfferId = prevActiveOfferIdRef.current
+      prevActiveOfferIdRef.current = null
       announcedOfferIdRef.current = null
       announcedTenSecForOfferRef.current = null
-      setAnnouncement('')
+      if (
+        departedOfferId !== null &&
+        (booking.status === 'requested' || booking.status === 'booking') &&
+        answeredOfferIdRef.current !== departedOfferId
+      ) {
+        setAnnouncement(t('booking.offer.withdrawnAnnouncement'))
+      } else {
+        setAnnouncement('')
+      }
       return
     }
+
+    prevActiveOfferIdRef.current = offer.id
 
     const title = offer.change
       ? offer.kind === 'all_met'
@@ -102,7 +154,8 @@ export function BookingOffer({
 
     if (announcedOfferIdRef.current !== offer.id) {
       announcedOfferIdRef.current = offer.id
-      const initialSeconds = computeRemainingSeconds(offer.expiresAt, Date.now())
+      announcedTenSecForOfferRef.current = null
+      const initialSeconds = computeRemainingSeconds(effectiveDeadlineMs, Date.now())
       if (initialSeconds <= 10) {
         announcedTenSecForOfferRef.current = offer.id
       }
@@ -125,10 +178,26 @@ export function BookingOffer({
       announcedTenSecForOfferRef.current = offer.id
       setAnnouncement(t('booking.offer.announcementTenSeconds'))
     }
-  }, [formattedDate, formattedPeople, formattedTimeWithZone, offer, remainingSeconds, t])
+  }, [
+    booking.status,
+    effectiveDeadlineMs,
+    formattedDate,
+    formattedPeople,
+    formattedTimeWithZone,
+    offer,
+    remainingSeconds,
+    t,
+  ])
+
+  // Move focus to the panel heading when a new not_all_met offer opens.
+  useEffect(() => {
+    if (!offer || isDialog) return
+    panelHeadingRef.current?.focus()
+  }, [isDialog, offer?.id])
 
   // Focus management and keyboard trap for the all_met modal dialog.
   // Escape NEVER answers or dismisses the offer.
+  // Tab and Shift+Tab keep focus strictly inside the dialog, including from the heading itself.
   useEffect(() => {
     if (!isDialog || !offer) return
 
@@ -153,10 +222,20 @@ export function BookingOffer({
       const last = focusable[focusable.length - 1]
       if (!first || !last) return
 
-      if (event.shiftKey && document.activeElement === first) {
+      const active = document.activeElement
+      const isInside = active instanceof Node && dialogPanelRef.current.contains(active)
+      if (!isInside) {
         event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
+        ;(event.shiftKey ? last : first).focus()
+        return
+      }
+
+      if (event.shiftKey) {
+        if (active === first || active === dialogHeadingRef.current) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || active === dialogHeadingRef.current) {
         event.preventDefault()
         first.focus()
       }
@@ -169,6 +248,16 @@ export function BookingOffer({
       triggerRef.current?.focus()
     }
   }, [isDialog, offer?.id])
+
+  function handleAnswerClick(decision: 'book' | 'decline') {
+    if (!offer) return
+    // Never move a tap meant for an earlier offer onto its replacement (500 ms guard).
+    if (Date.now() < guardUntilMsRef.current) {
+      return
+    }
+    answeredOfferIdRef.current = offer.id
+    onAnswer(offer.id, decision)
+  }
 
   const srAnnouncementRegion = (
     <div
@@ -290,7 +379,7 @@ export function BookingOffer({
             {formatBookingDateInWords(previousTerms.date)}
           </p>
           <p className="m-0 text-ink">
-            {previousTerms.time} ({zoneShort})
+            {previousTerms.time} ({previousZoneShort})
           </p>
           <p className="m-0 text-ink">
             {t('booking.personCount', { count: previousTerms.partySize })}
@@ -347,14 +436,14 @@ export function BookingOffer({
         <Button
           variant="primary"
           disabled={isSubmitting}
-          onClick={() => onAnswer(offer.id, 'book')}
+          onClick={() => handleAnswerClick('book')}
         >
           {isSubmitting ? t('booking.offer.sendingAnswer') : primaryButtonLabel}
         </Button>
         <Button
           variant="secondary"
           disabled={isSubmitting}
-          onClick={() => onAnswer(offer.id, 'decline')}
+          onClick={() => handleAnswerClick('decline')}
         >
           {t('booking.offer.notNow')}
         </Button>
@@ -401,16 +490,19 @@ export function BookingOffer({
             data-testid="booking-offer-dialog"
             className="ca-dialog flex max-h-[92dvh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-t-2xl bg-canvas p-5 text-ink shadow-xl sm:rounded-2xl"
           >
-            <div className="space-y-2.5">
+            <div className="flex flex-col gap-3">
               <h2
                 id={headingId}
                 ref={dialogHeadingRef}
                 tabIndex={-1}
-                className="m-0 text-xl font-bold text-ink"
+                className="m-0 rounded-md text-xl font-bold text-ink"
               >
                 {title}
               </h2>
-              <p className="m-0 text-sm font-semibold text-ink-secondary">
+              <p
+                data-testid="booking-offer-subtext"
+                className="m-0 text-sm font-semibold text-ink-secondary"
+              >
                 {t('booking.offer.nothingBookedYet')}
               </p>
             </div>
@@ -435,11 +527,19 @@ export function BookingOffer({
         data-testid="booking-offer-panel"
         className="ca-card mt-3 flex flex-col gap-3.5 rounded-2xl border-2 border-unknown-text/50 bg-surface p-4 shadow-sm"
       >
-        <div className="space-y-1">
-          <h2 id={headingId} className="m-0 text-lg font-bold text-ink sm:text-xl">
+        <div className="flex flex-col gap-3">
+          <h2
+            id={headingId}
+            ref={panelHeadingRef}
+            tabIndex={-1}
+            className="m-0 rounded-md text-lg font-bold text-ink sm:text-xl"
+          >
             {title}
           </h2>
-          <p className="m-0 text-sm font-semibold text-ink-secondary">
+          <p
+            data-testid="booking-offer-subtext"
+            className="m-0 text-sm font-semibold text-ink-secondary"
+          >
             {t('booking.offer.nothingBookedYet')}
           </p>
         </div>

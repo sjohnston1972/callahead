@@ -16,7 +16,7 @@ export interface BookingResultProps {
 export function BookingResult({ booking, timeZone }: BookingResultProps) {
   const { t } = useTranslation()
   const formattedDate = formatBookingDateInWords(booking.date)
-  const zoneShort = formatVenueTimeZoneShort(timeZone)
+  const zoneShort = formatVenueTimeZoneShort(timeZone, booking.date, booking.time)
   const formattedTime = `${booking.time} (${zoneShort})`
   const formattedPeople = t('booking.personCount', { count: booking.partySize })
   const showLateWarning =

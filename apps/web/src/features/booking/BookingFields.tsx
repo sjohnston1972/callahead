@@ -62,7 +62,7 @@ export function BookingFields({
 }: BookingFieldsProps) {
   const { t } = useTranslation()
   const { minDate, maxDate } = getBookingDateBounds(timeZone)
-  const zoneShort = formatVenueTimeZoneShort(timeZone)
+  const zoneShort = formatVenueTimeZoneShort(timeZone, draft.date, draft.time)
   const normalizedPhone =
     mode === 'real' ? buildE164PhoneNumber(draft.countryDialCode, draft.localPhone) : ''
 

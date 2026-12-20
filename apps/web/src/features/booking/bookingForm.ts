@@ -142,13 +142,32 @@ export function formatBookingDateInWords(ymd: string): string {
   return `${weekday} ${dayNum} ${monthName}`.trim()
 }
 
-/** Formats a short timezone abbreviation (for example "WET" or "BST") for a restaurant time zone. */
-export function formatVenueTimeZoneShort(timeZone: string, nowMs: number = Date.now()): string {
+/**
+ * Formats a short timezone abbreviation (for example "WET", "WEST", "GMT", "BST")
+ * evaluated at the booking's own local date and time so summer bookings made in winter
+ * show summer timezone letters (and vice versa).
+ */
+export function formatVenueTimeZoneShort(
+  timeZone: string,
+  date?: string,
+  time?: string,
+): string {
   try {
+    let instantMs = Date.now()
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      const validTime = time && /^([01]\d|2[0-3]):[0-5]\d$/.test(time) ? time : '12:00'
+      const resolved = venueLocalToUtcMs(date, validTime, timeZone)
+      if (resolved !== null) {
+        instantMs = resolved
+      } else {
+        const noonFallback = venueLocalToUtcMs(date, '12:00', timeZone)
+        instantMs = noonFallback ?? Date.parse(`${date}T12:00:00Z`)
+      }
+    }
     const parts = new Intl.DateTimeFormat('en-GB', {
       timeZone,
       timeZoneName: 'short',
-    }).formatToParts(new Date(nowMs))
+    }).formatToParts(new Date(instantMs))
     return parts.find((p) => p.type === 'timeZoneName')?.value ?? timeZone
   } catch {
     return timeZone

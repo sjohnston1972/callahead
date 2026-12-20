@@ -484,6 +484,7 @@ describe('BookingOffer component (popup, panel, change, fake-timer countdown)', 
         kind: 'all_met',
         expiresAt: '2027-01-15T18:00:30Z',
         change: true,
+        previous: { date: '2027-01-15', time: '19:30', partySize: 2 },
         concerns: [],
       },
     }
@@ -492,7 +493,6 @@ describe('BookingOffer component (popup, panel, change, fake-timer countdown)', 
       <BookingOffer
         booking={booking}
         timeZone="Europe/Lisbon"
-        previousTerms={{ date: '2027-01-15', time: '19:30', partySize: 2 }}
         isSubmitting={false}
         answerError={null}
         onAnswer={vi.fn()}
@@ -979,6 +979,11 @@ describe('Strict simulated booking scenarios and POST /calls/:id/booking contrac
       (s) => s.booking?.status === 'offered' && s.booking.offer?.id !== offer1Id,
     )
     expect(offer2.booking?.offer?.change).toBe(true)
+    expect(offer2.booking?.offer?.previous).toEqual({
+      date: '2027-01-20',
+      time: '19:30',
+      partySize: 2,
+    })
     expect(offer2.booking?.time).toBe('20:00')
     expect(offer2.booking?.condition).toBe('Only high tables')
 

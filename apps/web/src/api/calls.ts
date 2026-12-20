@@ -86,6 +86,36 @@ export async function getCallSnapshot(
   })
 }
 
+export interface CallSnapshotWithMeta {
+  snapshot: CallSnapshot
+  /** Server timestamp parsed from the HTTP Date response header, or null if unavailable. */
+  serverTimeMs: number | null
+  /** Local timestamp recorded when the snapshot response arrived. */
+  receivedAtMs: number
+}
+
+export async function getCallSnapshotWithMeta(
+  callId: string,
+  signal?: AbortSignal,
+): Promise<CallSnapshotWithMeta> {
+  let serverTimeMs: number | null = null
+  const snapshot = await apiRequest(`/calls/${encodeURIComponent(callId)}`, {
+    method: 'GET',
+    schema: CallSnapshotSchema,
+    signal,
+    onResponse: (response) => {
+      const dateHeader = response.headers.get('Date')
+      if (dateHeader) {
+        const parsed = Date.parse(dateHeader)
+        if (Number.isFinite(parsed)) {
+          serverTimeMs = parsed
+        }
+      }
+    },
+  })
+  return { snapshot, serverTimeMs, receivedAtMs: Date.now() }
+}
+
 export async function sendFollowUp(
   callId: string,
   request: FollowUpRequest,

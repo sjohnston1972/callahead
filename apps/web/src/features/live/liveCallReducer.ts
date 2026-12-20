@@ -2,6 +2,7 @@ import {
   isTerminalState,
   type Booking,
   type BookingDetails,
+  type BookingOffer,
   type CallEvent,
   type CallKind,
   type CallSnapshot,
@@ -12,11 +13,12 @@ import {
   type Language,
 } from '@callahead/contract'
 
-export interface BookingTermsSnapshot {
-  date: string
-  time: string
-  partySize: number
-  condition?: string
+const MAX_OFFER_DURATION_MS = 30_000
+
+export interface OfferClockAnchor {
+  offerId: string
+  /** Local clock deadline derived from server-measured remaining duration (never > 30 s). */
+  deadlineMs: number
 }
 
 export type LiveFollowUpStatus = 'sending' | 'uncertain' | 'not_sent' | FollowUpStatus
@@ -58,17 +60,19 @@ export interface LiveCallState {
   pendingMessageEvents: Record<string, PendingMessageEvent>
   /** Live table booking state, if requested for this call. */
   booking?: BookingDetails
-  /**
-   * Terms shown before a staff-proposed change offer arrived, keyed by the new offer's ID
-   * so the UI can display old and new terms side by side.
-   */
-  previousBookingTerms?: { offerId: string; terms: BookingTermsSnapshot }
+  /** Server-measured countdown anchor for the currently open booking offer. */
+  offerClock?: OfferClockAnchor
 }
 
 export type LiveCallAction =
-  | { type: 'hydrate_snapshot'; snapshot: CallSnapshot }
-  | { type: 'apply_event'; event: CallEvent }
-  | { type: 'booking_answer_applied'; booking: Booking }
+  | {
+      type: 'hydrate_snapshot'
+      snapshot: CallSnapshot
+      serverTimeMs?: number | null
+      receivedAtMs?: number
+    }
+  | { type: 'apply_event'; event: CallEvent; receivedAtMs?: number }
+  | { type: 'booking_answer_applied'; offerId: string; booking: Booking }
   | { type: 'follow_up_sending'; clientMessageId: string; text: string }
   | {
       type: 'follow_up_response'
@@ -223,16 +227,27 @@ export function resolveFollowUpResponseStatus(
   return httpStatus
 }
 
+function computeOfferClock(
+  offer: BookingOffer,
+  serverNowMs: number,
+  receivedAtMs: number,
+): OfferClockAnchor {
+  const expiresMs = Date.parse(offer.expiresAt)
+  const remainingMs = Number.isNaN(expiresMs)
+    ? 0
+    : Math.min(MAX_OFFER_DURATION_MS, Math.max(0, expiresMs - serverNowMs))
+  return {
+    offerId: offer.id,
+    deadlineMs: receivedAtMs + remainingMs,
+  }
+}
+
 function mergeBookingUpdate(
   previous: BookingDetails | undefined,
-  previousTermsRecord: LiveCallState['previousBookingTerms'],
   incoming: Booking | BookingDetails,
-): {
-  booking: BookingDetails
-  previousBookingTerms: LiveCallState['previousBookingTerms']
-} {
+): BookingDetails {
   // Preserve owner-only API fields (name, restaurantPhone, emailStatus) when an SSE Booking arrives.
-  const merged: BookingDetails = {
+  return {
     ...(previous?.name !== undefined ? { name: previous.name } : {}),
     ...(previous?.restaurantPhone !== undefined
       ? { restaurantPhone: previous.restaurantPhone }
@@ -240,37 +255,22 @@ function mergeBookingUpdate(
     ...(previous?.emailStatus !== undefined ? { emailStatus: previous.emailStatus } : {}),
     ...incoming,
   }
-
-  let nextPreviousTerms = previousTermsRecord
-  if (merged.status === 'offered' && merged.offer?.change) {
-    if (previousTermsRecord?.offerId === merged.offer.id) {
-      nextPreviousTerms = previousTermsRecord
-    } else if (
-      previous &&
-      (previous.offer?.id !== merged.offer.id ||
-        previous.date !== merged.date ||
-        previous.time !== merged.time ||
-        previous.partySize !== merged.partySize ||
-        previous.condition !== merged.condition)
-    ) {
-      nextPreviousTerms = {
-        offerId: merged.offer.id,
-        terms: {
-          date: previous.date,
-          time: previous.time,
-          partySize: previous.partySize,
-          ...(previous.condition !== undefined ? { condition: previous.condition } : {}),
-        },
-      }
-    }
-  } else if (merged.status !== 'offered') {
-    nextPreviousTerms = undefined
-  }
-
-  return { booking: merged, previousBookingTerms: nextPreviousTerms }
 }
 
-export function createLiveCallStateFromSnapshot(snapshot: CallSnapshot): LiveCallState {
+export function createLiveCallStateFromSnapshot(
+  snapshot: CallSnapshot,
+  serverTimeMs?: number | null,
+  receivedAtMs: number = Date.now(),
+): LiveCallState {
+  const offer = snapshot.booking?.status === 'offered' ? snapshot.booking.offer : undefined
+  const offerClock = offer
+    ? computeOfferClock(
+        offer,
+        serverTimeMs !== null && serverTimeMs !== undefined ? serverTimeMs : receivedAtMs,
+        receivedAtMs,
+      )
+    : undefined
+
   return {
     callId: snapshot.id,
     kind: snapshot.kind,
@@ -296,6 +296,7 @@ export function createLiveCallStateFromSnapshot(snapshot: CallSnapshot): LiveCal
     })),
     pendingMessageEvents: {},
     ...(snapshot.booking !== undefined ? { booking: snapshot.booking } : {}),
+    ...(offerClock !== undefined ? { offerClock } : {}),
   }
 }
 
@@ -304,19 +305,22 @@ export function liveCallReducer(
   action: LiveCallAction,
 ): LiveCallState | null {
   if (action.type === 'hydrate_snapshot') {
-    const { snapshot } = action
+    const { snapshot, serverTimeMs } = action
+    const receivedAtMs = action.receivedAtMs ?? Date.now()
     if (!state || state.callId !== snapshot.id) {
-      return createLiveCallStateFromSnapshot(snapshot)
+      return createLiveCallStateFromSnapshot(snapshot, serverTimeMs, receivedAtMs)
+    }
+
+    // Never let an older snapshot overwrite a newer live event (compare lastSeq).
+    if (snapshot.lastSeq < state.lastSeq) {
+      return state
     }
 
     const incomingIsTerminal = isTerminalState(snapshot.state)
 
-    // Reject stale snapshots before merging server-owned data (Finding 8).
+    // Reject stale non-terminal snapshots once terminal, or older terminal revisions.
     if (!incomingIsTerminal) {
       if (state.terminalSnapshotLoaded || isTerminalState(state.state)) {
-        return state
-      }
-      if (snapshot.lastSeq < state.lastSeq) {
         return state
       }
     } else if (state.terminalSnapshotLoaded && snapshot.revision < state.revision) {
@@ -330,10 +334,21 @@ export function liveCallReducer(
       state.pendingMessageEvents,
     )
 
-    const bookingPatch =
+    const nextBooking =
       snapshot.booking !== undefined
-        ? mergeBookingUpdate(state.booking, state.previousBookingTerms, snapshot.booking)
-        : { booking: state.booking, previousBookingTerms: state.previousBookingTerms }
+        ? mergeBookingUpdate(state.booking, snapshot.booking)
+        : state.booking
+
+    const nextOffer = nextBooking?.status === 'offered' ? nextBooking.offer : undefined
+    const nextOfferClock = nextOffer
+      ? state.offerClock?.offerId === nextOffer.id
+        ? state.offerClock
+        : computeOfferClock(
+            nextOffer,
+            serverTimeMs !== null && serverTimeMs !== undefined ? serverTimeMs : receivedAtMs,
+            receivedAtMs,
+          )
+      : undefined
 
     if (incomingIsTerminal) {
       // Authoritative terminal snapshot: REPLACE findings and captions completely (Finding 2).
@@ -355,8 +370,8 @@ export function liveCallReducer(
         findings: [...snapshot.findings],
         followUps: reconciledFollowUps.followUps,
         pendingMessageEvents: reconciledFollowUps.pendingMessageEvents,
-        ...(bookingPatch.booking !== undefined ? { booking: bookingPatch.booking } : {}),
-        previousBookingTerms: bookingPatch.previousBookingTerms,
+        ...(nextBooking !== undefined ? { booking: nextBooking } : {}),
+        offerClock: nextOfferClock,
       }
     }
 
@@ -378,8 +393,8 @@ export function liveCallReducer(
       findings: [...snapshot.findings],
       followUps: reconciledFollowUps.followUps,
       pendingMessageEvents: reconciledFollowUps.pendingMessageEvents,
-      ...(bookingPatch.booking !== undefined ? { booking: bookingPatch.booking } : {}),
-      previousBookingTerms: bookingPatch.previousBookingTerms,
+      ...(nextBooking !== undefined ? { booking: nextBooking } : {}),
+      offerClock: nextOfferClock,
     }
   }
 
@@ -434,15 +449,23 @@ export function liveCallReducer(
           }
 
         case 'booking': {
-          const bookingPatch = mergeBookingUpdate(
-            state.booking,
-            state.previousBookingTerms,
-            event.booking,
-          )
+          const receivedAtMs = action.receivedAtMs ?? Date.now()
+          const nextBooking = mergeBookingUpdate(state.booking, event.booking)
+          const nextOffer = nextBooking.status === 'offered' ? nextBooking.offer : undefined
+          let nextOfferClock: OfferClockAnchor | undefined
+          if (nextOffer) {
+            if (state.offerClock?.offerId === nextOffer.id) {
+              nextOfferClock = state.offerClock
+            } else {
+              const eventAtMs = Date.parse(event.at)
+              const serverNowMs = Number.isFinite(eventAtMs) ? eventAtMs : receivedAtMs
+              nextOfferClock = computeOfferClock(nextOffer, serverNowMs, receivedAtMs)
+            }
+          }
           return {
             ...nextBase,
-            booking: bookingPatch.booking,
-            previousBookingTerms: bookingPatch.previousBookingTerms,
+            booking: nextBooking,
+            offerClock: nextOfferClock,
           }
         }
 
@@ -477,15 +500,18 @@ export function liveCallReducer(
     }
 
     case 'booking_answer_applied': {
-      const bookingPatch = mergeBookingUpdate(
-        state.booking,
-        state.previousBookingTerms,
-        action.booking,
-      )
+      // Apply only if the booking on screen still shows the exact offer that was answered (Issue #1).
+      if (state.booking?.status !== 'offered' || state.booking.offer?.id !== action.offerId) {
+        return state
+      }
+      const nextBooking = mergeBookingUpdate(state.booking, action.booking)
       return {
         ...state,
-        booking: bookingPatch.booking,
-        previousBookingTerms: bookingPatch.previousBookingTerms,
+        booking: nextBooking,
+        offerClock:
+          nextBooking.status === 'offered' && nextBooking.offer?.id === state.offerClock?.offerId
+            ? state.offerClock
+            : undefined,
       }
     }
 

@@ -176,11 +176,26 @@ test.describe('Table booking in the same call (B1-web)', () => {
     await page.keyboard.press('Escape')
     await expect(dialog).toBeVisible()
 
-    // Capture popup screenshots at 390 and 1440 px + axe + no overflow
+    // Capture popup screenshots at 390 and 1440 px + axe + no overflow + focus ring gap check (Issue #7)
     await page.setViewportSize({ width: 390, height: 844 })
     await expectNoHorizontalScroll(page)
     await expectNoAxeViolations(page)
+    await dialog.getByRole('heading', { name: 'Staff said yes to everything you asked' }).focus()
+    const popupHeadingGapPx = await page.evaluate(() => {
+      const heading = document.querySelector('[data-testid="booking-offer-dialog"] h2')
+      const subtext = document.querySelector('[data-testid="booking-offer-subtext"]')
+      if (!heading || !subtext) return -1
+      const hRect = heading.getBoundingClientRect()
+      const sRect = subtext.getBoundingClientRect()
+      // Focus ring is 3px outline + 2px offset = 5px below heading border box.
+      return sRect.top - (hRect.bottom + 5)
+    })
+    expect(popupHeadingGapPx).toBeGreaterThanOrEqual(4)
     await maybeCaptureScreenshot(page, 'booking-popup-390.png', { fullPage: false })
+
+    // Shift+Tab from heading stays inside popup (Issue #3)
+    await page.keyboard.press('Shift+Tab')
+    await expect(dialog.getByRole('button', { name: 'Not now' })).toBeFocused()
 
     await page.setViewportSize({ width: 1440, height: 900 })
     await expectNoHorizontalScroll(page)

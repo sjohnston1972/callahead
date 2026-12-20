@@ -79,3 +79,50 @@ Visual issues caught during inspection and fixed before final verification:
 - **Reload during a `change: true` offer:** `BookingDetails` in the frozen contract stores the current offered `date`, `time`, `partySize`, and `condition`, not the prior requested terms. In-session transitions capture `previousBookingTerms` in `liveCallReducer` and display old vs new side by side; after a hard browser reload mid-change-offer, `BookingOffer` gracefully displays the `"Restaurant offered"` card with its condition without crashing. If side-by-side comparison must survive a hard page reload, a future contract addition (e.g. `previousTerms` on `BookingOffer`) would be needed.
 - **No contract or dependency changes needed:** Everything parses strictly against `@callahead/contract` with no new libraries and no edits to `apps/web/package.json`.
 - **Unfinished / untested items:** None. All Task 7 requirements, mock scenarios, accessibility checks, and screenshot inspections are complete.
+
+## After the review
+
+Fixed all 7 issues from Codex's review (each verified with failing tests first in `apps/web/test/booking-review-fixes.test.tsx`):
+
+1. **Late HTTP answer and stale snapshot protection (`liveCallReducer.ts`, `LiveCallScreen.tsx`):**
+   - `booking_answer_applied` now carries `offerId` and is applied only when `state.booking.status === 'offered'` and `state.booking.offer?.id === action.offerId`. A slow HTTP reply to offer 1 can no longer hide offer 2.
+   - `hydrate_snapshot` now rejects any snapshot with `snapshot.lastSeq < state.lastSeq` (both active and terminal), preventing older refetched snapshots from overwriting newer live events.
+   - Proved by: `test/booking-review-fixes.test.tsx` (`ignores booking_answer_applied when screen already moved on to offer 2`, `rejects a refetched snapshot whose lastSeq is older than the newest live event (including terminal)`).
+
+2. **Server-measured countdown clamped to 30 seconds (`api/client.ts`, `api/calls.ts`, `liveCallReducer.ts`, `LiveCallScreen.tsx`, `BookingOffer.tsx`, `mocks/handlers.ts`):**
+   - Added optional `onResponse` observer on `apiRequest` and `getCallSnapshotWithMeta` to read the HTTP `Date` header on snapshot fetches (mocks now also send `Date`).
+   - Live SSE `booking` events compute remaining time from `Date.parse(offer.expiresAt) - Date.parse(event.at)` anchored to local arrival time (`receivedAtMs`). Reloaded snapshots compute remaining time from `offer.expiresAt` minus the `Date` header. Both are strictly clamped to `[0, 30_000]` ms so the countdown never shows more than 30 seconds regardless of device clock skew.
+   - Proved by: `test/booking-review-fixes.test.tsx` (device clock 2 minutes slow shows 30s not 150s; device clock 2 minutes fast on reload uses `Date` header and shows 25s; expiresAt 45s ahead clamps to 30s).
+
+3. **Popup keyboard trap from the heading in both directions (`BookingOffer.tsx`):**
+   - Updated the `all_met` dialog `Tab` / `Shift+Tab` handler so `Shift+Tab` from `dialogHeadingRef` wraps to the last button inside the dialog, `Tab` from `dialogHeadingRef` moves to the first button, and any focus outside the dialog is pulled back in.
+   - Proved by: `test/booking-review-fixes.test.tsx` (`wraps Shift+Tab from heading to last button...`) and `e2e/booking.spec.ts` (`Shift+Tab` from heading focuses `"Not now"`).
+
+4. **`offer.previous` used directly, including after reload (`BookingOffer.tsx`, `liveCallReducer.ts`, `LiveCallScreen.tsx`, `mocks/callEngine.ts`):**
+   - Removed `previousBookingTerms` and `BookingTermsSnapshot` from `liveCallReducer.ts` and `previousTerms` prop from `BookingOffer.tsx`.
+   - `BookingOffer` reads `offer.previous` directly from the contract for `"You asked for"`, so side-by-side comparison works live and after a hard reload. Updated the `change_offered` mock to populate `offer.previous`.
+   - Proved by: `test/booking-review-fixes.test.tsx` (`renders You asked for beside Restaurant offered directly from offer.previous on reload`, plus `'previousBookingTerms' in state === false`) and `test/booking.test.tsx`.
+
+5. **Booking date/time used for timezone abbreviations everywhere (`bookingForm.ts`, `BookingFields.tsx`, `AskRestaurantScreen.tsx`, `BookingOffer.tsx`, `BookingResult.tsx`):**
+   - Updated `formatVenueTimeZoneShort(timeZone, date, time)` to evaluate `Intl.DateTimeFormat(..., { timeZoneName: 'short' })` at the booking's own local date and time (including separately for `offer.previous` across DST transitions), so summer bookings made in winter show `WEST`/`BST` rather than `WET`/`GMT`.
+   - Proved by: `test/booking-review-fixes.test.tsx` (`shows summer WEST/BST for a July booking made in winter across fields, offer, previous terms, and summary`).
+
+6. **Withdrawn/replaced offers and 500 ms tap-misdirection guard (`BookingOffer.tsx`, `i18n/en-GB.ts`, `mocks/callEngine.ts`):**
+   - When an active offer disappears into `requested` or `booking` without a diner tap, the popup/panel closes and announces `"We will ask you again in a moment."` once in the assertive live region.
+   - A subsequent offer with a new ID gets a fresh countdown, fresh opening announcement, and heading focus (for both dialog and panel).
+   - Whenever a new offer replaces a previous offer, button presses within 500 ms are ignored so a tap meant for the old offer never triggers the new one.
+   - Added simulated `offer_withdrawn` mock scenario (`[withdrawn]` note hint) that emits offer 1 (`all_met`), withdraws it to `requested`, and emits offer 2 (`not_all_met`).
+   - Proved by: `test/booking-review-fixes.test.tsx` (`closes withdrawn offer, announces "We will ask you again in a moment.", focuses new offer, and ignores taps within 500 ms`, plus `supports the simulated offer_withdrawn mock scenario`).
+
+7. **Popup heading focus ring gap at 390 px (`BookingOffer.tsx`, `e2e/booking.spec.ts`):**
+   - Replaced `space-y-2.5` (which was overridden by `m-0` on the subtext `<p>`) with `flex flex-col gap-3` and `rounded-md` on the heading.
+   - Visually verified in the re-captured 390 px screenshot and asserted in Playwright (`subtextRect.top - (headingRect.bottom + 5) >= 4`).
+
+### Verification after review fixes
+- `pnpm --filter @callahead/web typecheck` -> **PASS (exit 0)**
+- `pnpm lint` -> **PASS (exit 0, 0 errors, 0 warnings)**
+- `pnpm --filter @callahead/web test` (3 consecutive runs):
+  - Run 1: **15 passed (15), 157 passed (157)** (80.26s)
+  - Run 2: **15 passed (15), 157 passed (157)** (57.87s)
+  - Run 3: **15 passed (15), 157 passed (157)** (57.97s)
+- `pnpm --filter @callahead/web exec playwright test` -> **51 passed (1.9m, exit 0)**
