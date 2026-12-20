@@ -44,6 +44,12 @@ export function otherTimes(text: string, agreed: string): string[] {
 /** Does this sentence name the agreed time in digits? */
 export const namesTime = (text: string, agreed: string): boolean => clockTimes(text, agreed).some(({ same }) => same)
 
+/** Does it name the day of the month, in digits? The 8 of "8 pm" and the 2 of "for 2" are not days. */
+export function namesDay(text: string, date: string): boolean {
+  const rest = text.replace(CLOCK, ' ').replace(/\b(for|para|pour)\s+\d+\b|\b\d+\s+(people|person|guests|pess|pers)/giu, ' ')
+  return new RegExp(`(?<!\\d)0?${Number(date.slice(8))}(?!\\d)`).test(rest)
+}
+
 /** "8 am" and "20:00" are exact. "8" and "8:00" can be morning or evening, so they fit both. */
 function clockTimes(text: string, agreed: string): { words: string; same: boolean }[] {
   const [hours = 0, minutes = 0] = agreed.split(':').map(Number)

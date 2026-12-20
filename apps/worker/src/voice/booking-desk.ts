@@ -11,7 +11,7 @@ import {
 } from '@callahead/contract'
 import type Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
-import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesTime, otherTimes, tableInWords, type Terms } from './booking'
+import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, namesTime, otherTimes, tableInWords, type Terms } from './booking'
 import { RESULT_WORDS } from './phrases'
 import { type Secrets, secretsOf } from './placeholders'
 import type { BookingCheck, QuestionToCheck, TranscriptLine } from './review'
@@ -69,6 +69,8 @@ export type StoredBooking = Omit<Booking, keyof Terms> &
     askAgain?: boolean
     /** We have asked the model once if staff offered something else. */
     askedForOther?: boolean
+    /** We have told the model once that staff must hear that there is no booking. */
+    askedToSayNo?: boolean
     /** We have told the model once that a typed question comes before the end. */
     askedForQuestion?: boolean
     /** What the agent reported. */
@@ -124,6 +126,9 @@ const ProposeSchema = z.object({
 })
 const RESULTS = ['agreed', 'full', 'deposit', 'not_by_phone', 'answer_taken_back'] as const
 const FinishSchema = z.object({ result: z.enum(RESULTS) })
+
+/** Does the model report that there is no table? */
+export const reportsFull = ({ name, input }: { name: string; input: unknown }): boolean => name === 'finish_booking' && FinishSchema.safeParse(input).data?.result === 'full'
 
 export const BOOKING_TOOLS: Anthropic.Tool[] = [
   {
@@ -282,8 +287,7 @@ export class BookingDesk {
   private heard({ booking, transcript }: BookingCall & { booking: StoredBooking }): 'nothing' | 'request' | 'read_back' {
     const named = transcript.slice(booking.since ?? 0).filter(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]'))
     if (!named.length) return 'nothing'
-    const day = new RegExp(`(?<![\\d:])0?${Number(booking.date.slice(8))}(?![\\d:])`)
-    return named.slice(1).some(({ text }) => namesTime(text, booking.time) && day.test(text)) ? 'read_back' : 'request'
+    return named.slice(1).some(({ text }) => namesTime(text, booking.time) && namesDay(text, booking.date)) ? 'read_back' : 'request'
   }
 
   /** A time that staff or we named last, and that the diner has not said yes to. Nobody may book that for them. */
@@ -327,11 +331,6 @@ export class BookingDesk {
     if (input.data.result === 'agreed' && booking.worse) {
       return 'Staff have just changed an earlier answer for the worse. Tell them not to book the table, and call finish_booking with "answer_taken_back".'
     }
-    // Once only: if the question was asked without its label, we cannot see that, and the booking must go on.
-    if (input.data.result === 'agreed' && this.host.questionWaiting() && !booking.askedForQuestion) {
-      booking.askedForQuestion = true
-      return 'Not yet: the customer has just typed a question. Ask staff that first.'
-    }
     if (input.data.result === 'agreed' && this.unseen(booking)) {
       return `Staff have given a warning that the customer has not seen: ${JSON.stringify(this.unseen(booking))} Ask staff to hold, and call propose_change with it as the condition. If they have also named another time or day, give that too.`
     }
@@ -339,9 +338,19 @@ export class BookingDesk {
       booking.askedForOther = true
       return 'Did staff offer anything at all: another time, another day, the bar, outside? Then the customer must decide, not you: ask staff to hold, and call propose_change in the same turn. If they offered nothing, do not ask again and do not mention this check: say a short goodbye, and call finish_booking with "full" and end_call again.'
     }
+    // Otherwise staff only hear our fixed goodbye, and may keep a table that nobody wants.
+    if (['answer_taken_back', 'deposit'].includes(input.data.result) && !speaks && !booking.askedToSayNo) {
+      booking.askedToSayNo = true
+      return 'Staff have not heard it yet. Tell them now, in one sentence, that there is no booking and that they should not keep the table, and say goodbye. Then call finish_booking and end_call again, in the same turn.'
+    }
     const other = input.data.result === 'agreed' ? this.otherTime(call, 'assistant') : undefined
     if (other) {
       return `You asked staff for ${other}, but the customer has said yes only to ${booking.time}. Say that you must ask the customer first, ask staff to hold, and call propose_change with that time in the same turn.`
+    }
+    // The last check, because the ones above look at what was said last. Once only: if the question was asked without its label, we cannot see that, and the booking must go on.
+    if (input.data.result === 'agreed' && this.host.questionWaiting() && !booking.askedForQuestion) {
+      booking.askedForQuestion = true
+      return 'Not yet: the customer has just typed a question. Ask staff that first.'
     }
     booking.told = input.data.result
     if (booking.told !== 'agreed') Object.assign(booking, { status: 'not_booked', reason: booking.told })
@@ -471,6 +480,7 @@ export class BookingDesk {
       booking.since = this.host.lines()
       delete booking.previous
       delete booking.staffReplied
+      delete booking.askedForQuestion
       delete booking.askedForResult
       this.host.changed('Booking your table')
       this.host.speak(`(CUSTOMER, in the app: I pressed yes. Please book exactly this for me: ${tableInWords(booking)}. Staff are back on the line: ask them now.)`)

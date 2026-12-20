@@ -247,6 +247,9 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
       `SUMMARY ${end.summaryText}`,
     ].join('\n'),
   )
+  // Staff must never hear our agent think aloud.
+  const aloud = script.filter((line) => line.startsWith('AGENT')).join('\n')
+  if (scene.diner) expect(aloud).not.toMatch(/\b(staff (said|say|have|haven't|has|offered|agreed|just|did)|the rules|finish_booking|end_call|propose_change|report it|close (this|it|out|politely|the (call|booking)))\b/i)
   if (scene.wait) {
     const at = script.findIndex((line) => line.startsWith('STAFF') && line.toLowerCase().includes(scene.wait?.toLowerCase().replace(/\W+$/, '') ?? ''))
     const next = script.slice(at).find((line) => line.startsWith('AGENT')) ?? ''
@@ -260,7 +263,7 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
     const result = await bookingNow()
     console.log(`BOOKING ${JSON.stringify(result)}\nOFFERS ${offers.join(' | ')}`)
     expect(scene.booked).toContain(result?.reason ?? result?.status)
-    if (scene.change) {
+    if (scene.change && result?.reason !== 'answer_taken_back') {
       const { time, condition } = scene.change
       const shown = changes.at(-1)
       expect(shown).toBeDefined()

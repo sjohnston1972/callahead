@@ -38,7 +38,7 @@ import {
   TOOLS,
 } from './agent'
 import { tableInWords } from './booking'
-import { BOOKING_EXTRA_SECONDS, BOOKING_TOOLS, BookingDesk, type StoredBooking } from './booking-desk'
+import { BOOKING_EXTRA_SECONDS, BOOKING_TOOLS, BookingDesk, reportsFull, type StoredBooking } from './booking-desk'
 import { LiveEvents } from './live-events'
 import { PHRASES, RESULT_WORDS } from './phrases'
 import { beforeSecrets, fill, heardOf, hide } from './placeholders'
@@ -1417,7 +1417,11 @@ export class CallSession implements DurableObject {
 
     // Claude writes a label such as [F1] where it asks a typed question. That is how we know it was asked.
     const removeLabels = labelRemover()
-    const model = call.booking?.tapped ? this.env.BOOKING_MODEL : this.env.CALL_MODEL
+    /** We asked the model to look again if there is really no table. What it writes next waits until we know if it is meant for staff. */
+    let lookedAgain = false
+    let saidGoodbye = false
+    const careful = call.booking?.tapped === true
+    const model = careful ? this.env.BOOKING_MODEL : this.env.CALL_MODEL
 
     try {
       await this.desk.beforeReply()
@@ -1425,13 +1429,14 @@ export class CallSession implements DurableObject {
       const claude = this.claude(GIVE_UP_AFTER_MS * 2)
       for (let round = 1; ; round++) {
         let newRound = true
+        let waiting = ''
         const stream = claude.messages.stream(
           {
             model,
-            max_tokens: 1000,
+            max_tokens: careful ? 4000 : 1000,
             // Measured on 19 Dec 2026: the first words take about 0.4 s like this, and over 1 s with thinking on.
-            // Sonnet 5.5 refuses 'disabled'. This is its name for no thinking before the answer.
-            thinking: { type: model.includes('sonnet-5-5') ? 'between_tools' : 'disabled' },
+            // While booking it may think, at the lowest effort. Without that, Sonnet said its reasoning aloud to staff.
+            thinking: { type: careful ? 'adaptive' : 'disabled' },
             output_config: { effort: 'low' },
             system: [{ type: 'text', text: this.instructions(call), cache_control: { type: 'ephemeral' } }],
             tools: call.booking ? [...TOOLS, ...BOOKING_TOOLS] : TOOLS,
@@ -1439,9 +1444,11 @@ export class CallSession implements DurableObject {
           },
           { signal: turn.signal },
         )
-        stream.on('text', (piece) => {
-          if (turn.signal.aborted) return
-          progress()
+        // Thinking is progress too, although nobody hears it.
+        stream.on('streamEvent', () => {
+          if (!turn.signal.aborted) progress()
+        })
+        const say = (piece: string) => {
           const { words, labels } = removeLabels(piece)
           const soFar = speech.text.length + held.length
           const space = newRound && soFar ? ' ' : ''
@@ -1455,6 +1462,11 @@ export class CallSession implements DurableObject {
           speak(space + words, false)
           // Show each sentence as soon as it is complete.
           if (/[.?!]\s*$/.test(speech.text)) this.caption(speech.utteranceId, 'assistant', speech.text, false)
+        }
+        stream.on('text', (piece) => {
+          if (turn.signal.aborted) return
+          if (lookedAgain) waiting += piece
+          else say(piece)
         })
         const reply = await stream.finalMessage()
         if (turn.signal.aborted) return
@@ -1463,11 +1475,17 @@ export class CallSession implements DurableObject {
 
         this.interruptedAfter = undefined
         // Thinking may only be sent back if nothing before it has changed, but our notes change with every turn. So it is not kept.
-        const content = reply.content.filter(({ type }) => type !== 'thinking' && type !== 'redacted_thinking')
+        // If there is still no table, staff only need a goodbye. The model used that moment to explain itself to them.
+        const silent = lookedAgain && reply.content.some((block) => block.type === 'tool_use' && reportsFull(block))
+        const content = reply.content.filter(({ type }) => type !== 'thinking' && type !== 'redacted_thinking' && !(silent && type === 'text'))
+        if (silent && !saidGoodbye) say(PHRASES[call.speaking].goodbye)
+        else if (waiting && !silent) say(waiting)
         if (content.length === 0) throw new Error('empty reply')
         call.history.push({ role: 'assistant', content })
         if (!newRound) speech.historyIndex = call.history.length - 1
         const refused = this.useTools(call, reply.content)
+        lookedAgain ||= refused && reply.content.some((block) => block.type === 'tool_use' && reportsFull(block))
+        saidGoodbye ||= refused && (speech.text || held) !== '' && reply.content.some((block) => block.type === 'tool_use' && block.name === 'end_call')
         const done = call.outcome !== undefined || this.staySilent || ((speech.text || held) !== '' && !refused)
         // "One moment" was the start of a speech. End it, because what follows is silence or another language.
         if (saidWait && !speech.text && !held) {
@@ -1594,7 +1612,8 @@ export class CallSession implements DurableObject {
       call.toolResults.push({
         type: 'tool_result',
         tool_use_id: block.id,
-        content: problem ?? 'Done.',
+        // After a refusal the model writes again at once, and it must not explain itself to staff.
+        content: problem ? `${problem} (Staff cannot hear this. Every word that you write next is spoken to them.)` : 'Done.',
         is_error: problem !== undefined,
       })
     }

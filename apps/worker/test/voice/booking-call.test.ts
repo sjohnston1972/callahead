@@ -382,6 +382,17 @@ describe('after the tap', () => {
     expect(lastNote()).not.toContain('you have already read the booking back')
   })
 
+  it('finds a wrong time also when a typed question is waiting', async () => {
+    const { call } = await booked()
+    turns.push({ text: 'Then 9 pm for [NAME], please.' })
+    await call.staffSay('Hm, let me see.')
+    await call.followUp('Is the table near the toilet?')
+    turns.push({ text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] }, { text: 'One moment.' })
+    await call.staffSay('Yes, fine.')
+    expect(JSON.stringify(requests.at(-1)?.messages)).toContain('You asked staff for 9 pm')
+    expect((await booking(call)).status).toBe('booking')
+  })
+
   it('puts staff\'s offer before a question typed at the same moment', async () => {
     const { call } = await booked()
     await call.followUp('Is the table near the toilet?')
@@ -425,7 +436,7 @@ describe('after the tap', () => {
     turns.push({ ...ASK, thinking: 'A private thought.' })
     await tap(call, offerId)
     await turnsDone(2)
-    expect(requests.at(-1)).toMatchObject({ model: 'claude-sonnet-5-5', thinking: { type: 'between_tools' } })
+    expect(requests.at(-1)).toMatchObject({ model: 'claude-sonnet-5-5', thinking: { type: 'adaptive' } })
     await vi.waitFor(() => expect(call.spoken()).toContain(LAST))
     turns.push({ text: 'Of course.', tools: [{ tool: 'hold' }] })
     await call.staffSay('Two ticks.')
@@ -838,6 +849,49 @@ describe('what the second review found', () => {
     turns.push(full, full, { text: 'Goodbye.' })
     await call.staffSay('We are full all week.')
     expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'full' })
+  })
+
+  it('says no reasoning aloud after the goodbye', async () => {
+    const { call } = await booked()
+    const end = { tool: 'end_call', input: { outcome: 'completed' } }
+    const full = { tool: 'finish_booking', input: { result: 'full' } }
+    turns.push({ text: 'Thank you. Goodbye.', tools: [full, end] }, { text: 'Staff offered nothing, so I will close this.', tools: [full, end] })
+    await call.staffSay('We are full all week.')
+    expect(call.spoken()).toContain('Thank you. Goodbye.')
+    expect(call.spoken()).not.toContain('Staff offered nothing')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'full' })
+    expect((await call.state()).state).toBe('ending')
+  })
+
+  it('says only a goodbye when it first said nothing about a full restaurant', async () => {
+    const { call } = await booked()
+    const tools = [{ tool: 'finish_booking', input: { result: 'full' } }, { tool: 'end_call', input: { outcome: 'completed' } }]
+    turns.push({ tools }, { text: 'Staff offered nothing, so I close.', tools })
+    await call.staffSay('We are full all week.')
+    expect(call.spoken()).not.toContain('Staff offered nothing')
+    expect(call.spoken()).toContain('Thank you for your help. Goodbye.')
+    expect((await call.state()).state).toBe('ending')
+  })
+
+  it('tells staff in words not to keep the table', async () => {
+    const { call } = await booked()
+    notes = async () => ({ answers: [noted('step_free_route', { value: 'no', text: 'Only high stools.', staff_quote: 'only high stools' })] })
+    const tools = [{ tool: 'finish_booking', input: { result: 'answer_taken_back' } }, { tool: 'end_call', input: { outcome: 'completed' } }]
+    turns.push({ tools }, { text: 'Please do not keep the table. Goodbye.', tools })
+    await call.staffSay('We have only high stools.')
+    expect(call.spoken()).toContain('Please do not keep the table. Goodbye.')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'answer_taken_back' })
+  })
+
+  it('still speaks after a goodbye that came too early', async () => {
+    const { call } = await booked()
+    turns.push(
+      { text: 'Thank you. Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'full' } }, { tool: 'end_call', input: { outcome: 'completed' } }] },
+      { text: 'Sorry, one moment, I will ask.', tools: [{ tool: 'propose_change', input: { condition: 'high stools' } }] },
+    )
+    await call.staffSay('Only high stools at the bar.')
+    expect((await until(call, 'offered')).offer?.change).toBe(true)
+    expect(call.spoken()).toContain('Sorry, one moment, I will ask.')
   })
 
   it('takes a note again that makes no sense', async () => {

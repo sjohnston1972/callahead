@@ -1,7 +1,7 @@
 // The booking rules that need no phone call.
 import type { Finding } from '@callahead/contract'
 import { describe, expect, it } from 'vitest'
-import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesTime, otherTimes, tableInWords } from '../../src/voice/booking'
+import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, namesTime, otherTimes, tableInWords } from '../../src/voice/booking'
 import { RESULT_WORDS } from '../../src/voice/phrases'
 import { labelRemover } from '../../src/voice/agent'
 import { beforeSecrets, fill, heardOf, hide, secretsOf } from '../../src/voice/placeholders'
@@ -44,6 +44,11 @@ describe('popup or button', () => {
 it('knows if a sentence names the agreed time', () => {
   for (const text of ['Friday at 8 pm for [NAME]', 'às 20 horas', 'às 20h00', 'at 20:00, for 2']) expect(namesTime(text, '20:00')).toBe(true)
   for (const text of ["It's [NAME].", 'at 9 pm, for 2', 'Two people, [NAME]', 'at 8 am', 'at 8:30 pm']) expect(namesTime(text, '20:00')).toBe(false)
+})
+
+it('knows if a sentence names the day', () => {
+  for (const text of ['Friday the 8th of January at 8 pm', 'dia 8 de janeiro', 'le 08 janvier à 20h']) expect(namesDay(text, '2027-01-08')).toBe(true)
+  for (const text of ['The 8 pm one under [NAME].', 'a table for 8 at 8 pm', '8 people, 20:00', 'the 18th']) expect(namesDay(text, '2027-01-08')).toBe(false)
 })
 
 it('tells morning from evening when the words do', () => {
