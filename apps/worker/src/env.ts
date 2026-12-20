@@ -17,6 +17,13 @@ export interface Env {
   GLOBAL_CALLS_PER_DAY: string
   DEMO_CALLS_PER_NUMBER_PER_DAY: string
   DEMO_CALLS_PER_DAY: string
+  /** Between these two moments (UTC), the demo limits are the two below. */
+  JUDGING_STARTS: string
+  JUDGING_ENDS: string
+  JUDGING_CALLS_PER_NUMBER_PER_DAY: string
+  JUDGING_CALLS_PER_DAY: string
+  /** 'true' answers people who ring our number with the demo. Otherwise they hear that it is closed. */
+  PHONE_IN_ENABLED: string
   MAX_CALL_SECONDS: string
   CAPTION_RETENTION_DAYS: string
 

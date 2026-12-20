@@ -412,9 +412,10 @@ These items add to or change `Frontend.md`. The web agent implements them using 
 Decided by Steven on 19 Dec 2026. Built in I1.
 - Our Twilio number answers. A short welcome says that this is an automated demo, that the call is turned into text, and that the caller plays the restaurant.
 - The agent then runs its normal call in English with five set questions (the same five as Scenario A). The caller can ask for another supported language.
-- At the end, the agent reads out a short summary of what the diner would see.
+- The caller is asked to stay on the line after the agent's goodbye. The normal check of the answers then runs, and the caller hears a short summary of what the diner would see, always in English. If an answer is not certain, every checked answer and warning is read out, and the uncertain ones are named. If the check takes longer than 25 seconds, the caller is told so.
+- `PHONE_IN_ENABLED` (default false) switches it on. When it is off, callers hear that the demo is closed. It does not need `REAL_CALLS_ENABLED`, because we ring nobody.
 - It never rings the caller back, and its findings attach only to the demo branch and are never published.
-- The caller's number is never shown, logged or stored. A keyed hash of it is kept for at most one day, only to count calls.
+- The caller's number is never shown, logged or stored. A keyed hash of it, different every day, is kept only to count calls, and the clean-up deletes it in the night after that day. Callers who hide their number share one limit.
 - It shares the demo limits of section 15 with `/demo`. Over a limit, the caller hears a polite message with the website address.
 - Retention is the same as for every other call.
 
@@ -495,7 +496,7 @@ Before each outgoing call, including a demo or a retry, CallAhead checks whether
 
 - Real calls require sign-in. Quota: 3 calls per user per day, 10 per month.
 - Global cap: 30 real calls per day (config). When reached, "Start call" is disabled with an explanation.
-- Demo calls, web and phone-in together: 5 per number per day and 50 per day in total. From 24 Jan 2027 until judging ends on 17 Feb 2027, 01:00 GMT: 20 per number and 100 in total. Then back to 5 and 50. Measure the real cost of a call before raising them, and keep enough Twilio credit for judging.
+- Demo calls, web and phone-in together: 5 per number per day and 50 per day in total. From 24 Jan 2027 until judging ends on 17 Feb 2027, 01:00 GMT: 20 per number and 100 in total. Then back to 5 and 50. The dates are in `wrangler.toml`, so this happens by itself. Measure the real cost of a call before raising them, and keep enough Twilio credit for judging.
 - A branch checked by phone in the last 14 days shows existing reports first; calling again needs explicit confirmation.
 - A request for no more calls applies to the number wherever it appears, including in demos. The permanent list stores keyed hashes. Each call except our test restaurant keeps its hash until 30 days after the call ends, even though demo numbers are cleared after 24 hours.
 - Changing `SESSION_SECRET` effectively empties the list of refused numbers, so never change it without a plan to preserve the list.

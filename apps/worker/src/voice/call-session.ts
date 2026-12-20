@@ -16,6 +16,7 @@ import {
   LanguageTagSchema,
   PhoneNumberSchema,
   TimeZoneSchema,
+  TOPICS,
   UtcTimeSchema,
 } from '@callahead/contract'
 import { z } from 'zod'
@@ -40,7 +41,7 @@ import {
 import { tableInWords } from './booking'
 import { BOOKING_EXTRA_SECONDS, BOOKING_TOOLS, BookingDesk, reportsFull, type StoredBooking } from './booking-desk'
 import { LiveEvents } from './live-events'
-import { PHRASES, RESULT_WORDS } from './phrases'
+import { PHONE_IN, PHRASES, RESULT_WORDS } from './phrases'
 import { beforeSecrets, fill, heardOf, hide } from './placeholders'
 import { describe, parseRelayMessage, type RelayMessage, type RelayReply, spokenText } from './relay-messages'
 import { finalFindings, isFitToAsk, isOldNews, type QuestionToCheck, type Review, reviewBooking, reviewCall, takeNotes, type TranscriptLine } from './review'
@@ -60,6 +61,8 @@ const StartSchema = z.object({
   plan: CallPlanSchema,
   booking: BookingRequestSchema.optional(),
 })
+/** Somebody rang us. Their number is not here, because we do not need it. */
+const PhoneInSchema = StartSchema.pick({ callId: true, timeZone: true, plan: true }).extend({ callSid: z.string() })
 const AmdSchema = z.object({ answeredBy: z.string(), callSid: z.string().optional() })
 const StatusSchema = z.object({
   status: z.string(),
@@ -68,6 +71,12 @@ const StatusSchema = z.object({
 })
 
 const SPEAK_FIRST_AFTER_MS = 3_000
+/** Somebody who tries the demo has to think of a restaurant first. */
+const SPEAK_FIRST_DEMO_MS = 6_000
+/** The check after a demo call, while the caller waits. */
+const RESULTS_WITHIN_MS = 25_000
+/** The longest time to read out the results. */
+const RESULTS_MAX_MS = 90_000
 /** How long staff get to add something after our introduction, if they spoke during it. */
 const AFTER_INTRO_MS = 1_500
 /** "Hello?" is not an answer. Staff heard our question at the end, so give them time to answer it. */
@@ -115,6 +124,8 @@ type StoredCall = {
   callId: string
   plan: CallPlan
   kind: z.infer<typeof StartSchema>['kind']
+  /** The other person rang us, to try the demo. We never ring them. */
+  phoneIn?: boolean
   /** Deleted as soon as the last attempt is over. */
   to?: string
   timeZone: string
@@ -274,6 +285,10 @@ export class CallSession implements DurableObject {
   private staySilent = false
   /** We have changed language, and said nothing in it yet. */
   private mustSpeak = false
+  /** Until then, we are explaining the phone-in demo, and "hello?" is not an answer. */
+  private explainingUntil = 0
+  /** The check of the answers while a demo caller waits for them. */
+  private results: Promise<boolean> | undefined
   /** Attempts where a machine answered. Notes about them may still arrive, and must not count. */
   private readonly recordings = new Set<number>()
 
@@ -310,6 +325,7 @@ export class CallSession implements DurableObject {
         this.desk.startClock()
         for (const lines of lostNotes) this.desk.notesFailed(lines)
         this.watchLimit(this.call)
+        if (this.call.phoneIn && this.call.outcome) void this.readResults(this.call)
       }
       if (this.call?.state === 'ending') this.hangUpIn(GIVE_UP_AFTER_MS)
     })
@@ -328,6 +344,7 @@ export class CallSession implements DurableObject {
       // Nothing has been rung yet. 400 tells the API that the customer's question is the problem.
       return new Response('Invalid call', { status: asked.error.issues.every(({ path }) => path.includes('customQuestion')) ? 400 : 500 })
     }
+    if (url.pathname === '/phone-in') return this.answerPhoneIn(PhoneInSchema.parse(await request.json()))
     const call = this.call
     if (!call) return new Response('Unknown call', { status: 404 })
 
@@ -335,9 +352,7 @@ export class CallSession implements DurableObject {
       case '/status':
         return this.updateStatus(call, StatusSchema.parse(await request.json()))
       case '/voice':
-        return new Response(relayTwiml(this.env.APP_HOST, call.callId, call.speaking), {
-          headers: { 'Content-Type': 'text/xml' },
-        })
+        return this.connectTwiml(call)
       case '/amd':
         return this.machineNews(call, AmdSchema.parse(await request.json()))
       case '/relay':
@@ -386,10 +401,26 @@ export class CallSession implements DurableObject {
       return new Response('Please write your question without names or contact details', { status: 400 })
     }
     if (!noteFit) return new Response('Please write your note without names or contact details', { status: 422 })
-    const call: StoredCall = {
+    const call = this.newCall(start)
+    if (booking) call.booking = BookingDesk.open(booking)
+    this.call = call
+    const at = scheduledFor ? Date.parse(scheduledFor) : 0
+    if (at > Date.now()) await this.waitToRing(call, at)
+    else {
+      const refusal = await this.ring(call)
+      if (refusal) return Response.json({ error: refusal }, { status: 502 })
+    }
+    const { ringAt } = call
+    return Response.json(
+      { callId: call.callId, state: call.state, ...(ringAt ? { scheduledFor: new Date(ringAt).toISOString() } : {}) },
+      { status: 201 },
+    )
+  }
+
+  private newCall(start: Pick<StoredCall, 'callId' | 'kind' | 'to' | 'timeZone' | 'plan'>): StoredCall {
+    return {
       ...start,
-      ...(booking ? { booking: BookingDesk.open(booking) } : {}),
-      speaking: plan.spokenLang,
+      speaking: start.plan.spokenLang,
       attempt: 0,
       misses: 0,
       callbacks: 0,
@@ -414,18 +445,24 @@ export class CallSession implements DurableObject {
       overdueAt: 0,
       deleteAt: this.retentionEnd(),
     }
-    this.call = call
-    const at = scheduledFor ? Date.parse(scheduledFor) : 0
-    if (at > Date.now()) await this.waitToRing(call, at)
-    else {
-      const refusal = await this.ring(call)
-      if (refusal) return Response.json({ error: refusal }, { status: 502 })
+  }
+
+  private connectTwiml(call: StoredCall): Response {
+    return new Response(relayTwiml(this.env.APP_HOST, call.callId, call.speaking), { headers: { 'Content-Type': 'text/xml' } })
+  }
+
+  /** Somebody rang our number to try the demo. Twilio may ask twice. */
+  private async answerPhoneIn({ callSid, ...start }: z.infer<typeof PhoneInSchema>): Promise<Response> {
+    if (!this.call) {
+      const call = this.newCall({ ...start, kind: 'demo' })
+      // They rang us, so it is a person, and this is the only attempt.
+      Object.assign(call, { phoneIn: true, person: true, attempt: 1, twilioCallSid: callSid })
+      call.overdueAt = Date.now() + Number(this.env.MAX_CALL_SECONDS) * 1000 + SPARE_MS
+      this.call = call
+      this.setState('ringing')
+      await this.ctx.storage.setAlarm(Date.now() + NO_NEWS_MS)
     }
-    const { ringAt } = call
-    return Response.json(
-      { callId: call.callId, state: call.state, ...(ringAt ? { scheduledFor: new Date(ringAt).toISOString() } : {}) },
-      { status: 201 },
-    )
+    return this.connectTwiml(this.call)
   }
 
   /** Nothing happens until the alarm goes off at this time. */
@@ -538,7 +575,8 @@ export class CallSession implements DurableObject {
 
   private watchLimit(call: StoredCall): void {
     clearTimeout(this.limitTimer)
-    if (!call.booking) return
+    // Twilio has no limit for a call that somebody makes to us, so ours must work.
+    if (!call.booking && !call.phoneIn) return
     this.limitTimer = setTimeout(() => {
       if (call.state !== 'connected' || call.outcome) return
       // After a tap there is more time.
@@ -547,7 +585,7 @@ export class CallSession implements DurableObject {
       call.outcome = 'staff_ended'
       const { goodbye } = PHRASES[call.speaking]
       this.sayFixed(call, goodbye)
-      this.hangUpAfterSpeech(goodbye)
+      this.afterGoodbye(call, goodbye)
     }, Math.max(this.limit(call) - Date.now(), 1_000))
   }
 
@@ -748,7 +786,7 @@ export class CallSession implements DurableObject {
   private async review(call: StoredCall): Promise<boolean> {
     call.sealed = true
     this.save()
-    if (!call.reviewed && !(await this.check(call))) return false
+    if (!call.reviewed && !(await (this.results ?? this.check(call)))) return false
     this.desk.settle(call.findings)
     await this.forgetBooking(call)
     if (call.outcome === 'failed') this.setState('failed')
@@ -1033,7 +1071,7 @@ export class CallSession implements DurableObject {
       case 'setup':
         if (call.outcome) return this.sendToTwilio({ type: 'end' }) // the user ended it while it rang
         this.markConnected(call)
-        return this.waitToIntroduce(call)
+        return call.phoneIn ? this.explainDemo(call) : this.waitToIntroduce(call)
       case 'prompt':
         return this.staffSaid(call, message)
       case 'interrupt':
@@ -1115,9 +1153,10 @@ export class CallSession implements DurableObject {
     clearTimeout(this.introTimer)
     // The end of a menu that we have already answered.
     if (this.utteranceBegan < this.keyPressedAt) return
+    if (Date.now() < this.explainingUntil) return
     this.greeting.push(text)
     const heard = this.greeting.join(' ')
-    if (call.inMenu || this.deciding || mayBeRecording(heard, call.machine === true)) {
+    if (!call.phoneIn && (call.inMenu || this.deciding || mayBeRecording(heard, call.machine === true))) {
       const decision = (this.deciding = ++this.decisions)
       const { who, digits } = await whoAnswered(this.claude(4_000), this.env.CALL_MODEL, heard)
       if (this.deciding !== decision) return // more was said since then, and that is being checked
@@ -1235,7 +1274,48 @@ export class CallSession implements DurableObject {
   private waitToIntroduce(call: StoredCall): void {
     clearTimeout(this.introTimer)
     if (call.history.length > 0 || call.inMenu || call.machine || this.deciding) return
-    this.introTimer = setTimeout(() => this.introduce(call, '(Nobody has spoken yet.)'), SPEAK_FIRST_AFTER_MS)
+    const wait = call.phoneIn ? SPEAK_FIRST_DEMO_MS : SPEAK_FIRST_AFTER_MS
+    this.introTimer = setTimeout(() => this.introduce(call, '(Nobody has spoken yet.)'), Math.max(this.explainingUntil - Date.now(), 0) + wait)
+  }
+
+  // ---------- Only in the phone-in demo: before and after the pretend call ----------
+
+  /** For the caller, and not part of the pretend call. So it is not in the captions, and the checks do not see it. */
+  private tell(text: string): void {
+    this.heardOurVoice = false
+    this.sendToTwilio({ type: 'text', token: text, last: true, lang: 'en-GB', interruptible: false })
+    this.note('told the caller', text)
+  }
+
+  private explainDemo(call: StoredCall): void {
+    this.explainingUntil = Date.now() + PHONE_IN.welcome.length * 90
+    this.tell(PHONE_IN.welcome)
+    this.waitToIntroduce(call)
+    this.watchSilence(call)
+  }
+
+  private explanationOver(call: StoredCall): void {
+    if (!this.explainingUntil) return
+    this.explainingUntil = 0
+    this.waitToIntroduce(call)
+  }
+
+  /** The real check of the answers, while the caller waits. Then they hear what the customer would see. */
+  private async readResults(call: StoredCall): Promise<void> {
+    this.tell(PHONE_IN.checking)
+    const check = this.check(call).catch(() => false)
+    this.results = check
+    // After a failure, the normal check after the call tries again.
+    void check.then((done) => (this.results = done ? check : undefined))
+    let timer: Timer
+    const tooLong = new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), RESULTS_WITHIN_MS)))
+    const checked = await Promise.race([check, tooLong])
+    clearTimeout(timer)
+    if (call.state !== 'connected') return // they have hung up
+    const result = checked ? `${PHONE_IN.results} ${resultAloud(call)}` : PHONE_IN.slow
+    const words = `${result} ${PHONE_IN.end}`
+    this.tell(words)
+    this.hangUpAfterSpeech(PHONE_IN.checking + words)
   }
 
   /** After a restart: if staff are still waiting for an answer, give it now. */
@@ -1267,7 +1347,7 @@ export class CallSession implements DurableObject {
       }
       if (call.inMenu || this.deciding) return after(MENU_SILENCE_MS, () => this.leaveMachine(call))
       if (call.machine) return after(MACHINE_SILENCE_MS, () => this.leaveMachine(call))
-      return after(CHECK_SILENCE_MS, () => this.introduce(call, '(Nobody has spoken yet.)'))
+      return after(CHECK_SILENCE_MS + Math.max(this.explainingUntil - Date.now(), 0), () => this.introduce(call, '(Nobody has spoken yet.)'))
     }
     if (call.machine && !this.introducing && !this.heardAnyone(call)) {
       return after(MACHINE_SILENCE_MS, () => this.leaveMachine(call))
@@ -1305,6 +1385,7 @@ export class CallSession implements DurableObject {
   private introduce(call: StoredCall, greeting: string): void {
     clearTimeout(this.introTimer)
     if (call.history.length > 0 || call.outcome) return
+    this.explainingUntil = 0
     this.greeting.push('(We introduced ourselves.)')
     const text = introduction(call.plan, call.speaking)
     call.history.push({ role: 'user', content: greeting }, { role: 'assistant', content: text })
@@ -1513,7 +1594,7 @@ export class CallSession implements DurableObject {
       else if (call.outcome) {
         const { goodbye } = PHRASES[call.speaking]
         if (!speech.text) this.sayFixed(call, goodbye)
-        this.hangUpAfterSpeech(speech.text || goodbye)
+        this.afterGoodbye(call, speech.text || goodbye)
       }
     } catch (error) {
       if (!turn.signal.aborted) this.fail(call, errorName(error))
@@ -1526,7 +1607,7 @@ export class CallSession implements DurableObject {
 
   private instructions(call: StoredCall): string {
     const answered = plannedQuestions(call.plan).filter((id) => call.before.findings[id]?.status === 'answered')
-    return callInstructions(call.plan, call.speaking, call.talked, answered, call.booking !== undefined)
+    return callInstructions(call.plan, call.speaking, call.talked, answered, call.booking !== undefined, call.phoneIn)
   }
 
   private endSpeech(call: StoredCall, speech: Speech): void {
@@ -1718,6 +1799,11 @@ export class CallSession implements DurableObject {
     this.hangUpAfterSpeech(apology)
   }
 
+  private afterGoodbye(call: StoredCall, text: string): void {
+    if (call.phoneIn && (call.outcome === 'completed' || call.outcome === 'staff_ended')) this.ctx.waitUntil(this.readResults(call))
+    else this.hangUpAfterSpeech(text)
+  }
+
   private hangUpAfterSpeech(text: string): void {
     this.setState('ending')
     // Normally Twilio tells us when our voice stops. This is in case it does not.
@@ -1727,11 +1813,14 @@ export class CallSession implements DurableObject {
   private ourVoice(call: StoredCall, on: boolean): void {
     if (on) {
       this.heardOurVoice = true
+      // Two speeches can follow each other. The pause between them is not the end.
+      if (call.phoneIn && call.state === 'ending') this.hangUpIn(RESULTS_MAX_MS)
       for (const speech of [this.speech, ...call.recent]) if (speech?.text) speech.voiced = true
     } else if (this.heardOurVoice) {
       this.confirmAsked(call)
       this.introductionOver(call)
-      if (call.state === 'ending') this.hangUpIn(600)
+      this.explanationOver(call)
+      if (call.state === 'ending') this.hangUpIn(call.phoneIn ? 1_500 : 600)
     }
   }
 
@@ -1769,6 +1858,18 @@ export class CallSession implements DurableObject {
     const lines = await this.ctx.storage.list<LogLine>({ prefix: 'log:' })
     return [...lines.values()]
   }
+}
+
+/** What the customer sees, in words that work without a screen. Every unclear answer is named, and every warning is read. */
+function resultAloud(call: StoredCall): string {
+  const findings = Object.values(call.findings)
+  const unclear = findings.filter(({ status }) => status !== 'answered').map(({ topic }) => (topic === 'custom' ? 'your question' : TOPICS[topic].label))
+  // The short summary says "read each answer" when something is missing from it. On the phone, we read them out instead.
+  const short = call.summaryText && !unclear.length && !call.summaryText.includes(RESULT_WORDS[call.plan.readingLang].readWarnings)
+  const full = findings.flatMap(({ status, text, caveats }) => [...(status === 'answered' ? [text] : []), ...caveats]).map((text) => (/[.!?]$/.test(text) ? text : `${text}.`))
+  if (!full.length) return PHONE_IN.nothing
+  const answers = short ? [call.summaryText] : full
+  return [...answers, ...(unclear.length ? [PHONE_IN.unclear(unclear.join(', '))] : [])].join(' ')
 }
 
 function followUpReply({ messageId, status }: TypedQuestion): Response {

@@ -76,6 +76,12 @@ export function relayTwiml(host: string, callId: string, spokenLang: Language): 
   )
 }
 
+/** Says something and hangs up, without a conversation. */
+export function sayTwiml(text: string): string {
+  const { provider, voice } = VOICES['en-GB']
+  return `<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="${provider}.${voice}" language="en-GB">${escapeXml(text)}</Say><Hangup/></Response>`
+}
+
 /** Twilio answered, and said no. With any other error, the request may still have worked. */
 export class TwilioRefusal extends Error {}
 

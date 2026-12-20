@@ -78,6 +78,24 @@ export const PHRASES: Record<Language, Phrases> = {
   },
 }
 
+/** Said to somebody who rings our number and plays the restaurant. It is not part of the pretend call. */
+export const PHONE_IN = {
+  welcome:
+    'Welcome to CallAhead. This is an automated demo, and the call is turned into text. ' +
+    'You play a restaurant. I ring you for a customer who has a peanut allergy and uses a wheelchair. Make up any answers you like. ' +
+    'After my goodbye, stay on the line to hear what the customer sees. ' +
+    'Now, please answer the phone as your restaurant would.',
+  checking: 'That was the call. One moment, please, while I check the answers for the customer.',
+  results: 'Here is what the customer sees.',
+  unclear: (labels: string) => `Not confirmed: ${labels}. The customer is told to ask about that again.`,
+  nothing: 'We could not confirm any answers, and the customer is told exactly that.',
+  slow: 'Sorry, the check is taking too long, so I cannot read out the result.',
+  end: 'Thank you for trying CallAhead. You can see the app at callahead dot clydeford dot net. Goodbye.',
+  full: 'Thank you for ringing CallAhead. Our phone demo has reached its limit for today. Please try again tomorrow, or see the app at callahead dot clydeford dot net. Goodbye.',
+  closed: 'Thank you for ringing CallAhead. Our phone demo is closed at the moment. You can see the app at callahead dot clydeford dot net. Goodbye.',
+  problem: "Thank you for ringing CallAhead. I'm sorry, we have a technical problem. Please try again in a few minutes. Goodbye.",
+}
+
 type ResultWords = {
   /** Shown instead of the real ones in captions. */
   yourName: string

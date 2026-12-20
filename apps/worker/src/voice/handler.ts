@@ -2,6 +2,7 @@
 import type { Env } from '../env'
 import { testId } from '../test-restaurant'
 import { CallPlanSchema } from './agent'
+import { answerPhoneIn } from './phone-in'
 import { robotTwiml } from './robot'
 import { askSession, readCall } from './session'
 import { testPage } from './test-page'
@@ -13,8 +14,10 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
   const url = new URL(request.url)
   if (url.pathname.startsWith('/dev/')) return handleDev(request, env, url)
 
-  const [, action, callId] = /^\/twilio\/(voice|status|amd|connect-ended|relay|robot)\/([\w-]{1,64})$/.exec(url.pathname) ?? []
-  if (!action || !callId) return notFound()
+  // Somebody rings us, so this call has no ID yet.
+  const phoneIn = url.pathname === '/twilio/inbound'
+  const [, action, callId = ''] = /^\/twilio\/(voice|status|amd|connect-ended|relay|robot)\/([\w-]{1,64})$/.exec(url.pathname) ?? []
+  if (!phoneIn && !callId) return notFound()
 
   const signature = request.headers.get('X-Twilio-Signature')
   // Twilio signs the public address, which is not always the one we see.
@@ -33,6 +36,10 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
     return new Response('Forbidden', { status: 403 })
   }
 
+  if (phoneIn) {
+    if (!fields.CallSid) return new Response('Bad request', { status: 400 })
+    return new Response(await answerPhoneIn(env, fields.From ?? '', fields.CallSid), { headers: { 'Content-Type': 'text/xml' } })
+  }
   if (action === 'robot') {
     if (env.DEV_TOOLS_ENABLED !== 'true') return notFound()
     const [scene = '', line] = callId.split('-')

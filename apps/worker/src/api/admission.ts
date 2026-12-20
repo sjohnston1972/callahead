@@ -7,6 +7,7 @@ import { defaults, demoId, venue, zone } from './branch'
 import { Failure, input, iso, limit, numberKey } from './common'
 import { schedule } from './hours'
 import { insertBooking, prepareBooking } from './bookings'
+import { callerKey, demoLimits } from './phone-in'
 import { branchNumber, demoNumber } from './numbers'
 import { details, spokenLanguage } from './places'
 
@@ -60,20 +61,22 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
     WHEN EXISTS(SELECT 1 FROM calls WHERE user_id=? AND is_demo=? AND (?=0 OR session_id=?) AND ${active}) THEN 'conflict'
     WHEN ?=0 AND EXISTS(SELECT 1 FROM calls WHERE venue_id=? AND is_demo=0 AND state='complete'
       AND ended_at>=?) THEN 'recent_check_exists'
-    WHEN ${demo ? '(SELECT count(*) FROM calls WHERE is_demo=1 AND to_number=? AND created_at>=?)>=?'
+    WHEN ${demo ? '(SELECT count(*) FROM calls WHERE is_demo=1 AND to_number IN (?,?) AND created_at>=?)>=?'
       : branchId === testId ? '(SELECT count(*) FROM calls WHERE venue_id=? AND created_at>=?)>=?'
       : `(SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?
       OR (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?`} THEN 'quota_reached'
     WHEN ?=0 AND (SELECT count(*) FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?)>=? THEN 'global' END`
-  function parameters(now: number, hash: string | null, to?: string) {
+  const limits = demoLimits(env)
+  /** `caller` is how the same number counts when it rings us. */
+  function parameters(now: number, hash: string | null, to?: string, caller?: string) {
     const today = iso(now).slice(0, 10)
     const month = today.slice(0, 7)
     return [branchId, hash, s.user_id, +demo, +demo, s.id_hash, ...cutoffs(now),
       Number(demo || !!data.confirmRecentCheck), branchId, iso(now - 14 * 86400000),
-      ...demo ? [to, today, Number(env.DEMO_CALLS_PER_NUMBER_PER_DAY)]
+      ...demo ? [to, caller, today, limits.perNumber]
         : branchId === testId ? [testId, today, TEST_CALLS_PER_DAY]
         : [s.user_id, today, Number(env.USER_CALLS_PER_DAY), s.user_id, month, Number(env.USER_CALLS_PER_MONTH)],
-      Number(branchId === testId), +demo, today, Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY)]
+      Number(branchId === testId), +demo, today, demo ? limits.perDay : Number(env.GLOBAL_CALLS_PER_DAY)]
   }
   async function checkDecision(args: ReturnType<typeof parameters>, now: number) {
     const reason = await env.DB.prepare('SELECT ' + decision + ' AS reason').bind(...args)
@@ -97,7 +100,7 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
   const now = Date.now()
   const booking = prepareBooking(data.booking, timeZone, now, scheduledFor)
   const hash = branchId === testId ? null : await numberKey(env, to)
-  const args = parameters(now, hash, to)
+  const args = parameters(now, hash, to, demo ? await callerKey(env, to, now) : undefined)
   const insert = env.DB.prepare(`INSERT INTO calls(id,user_id,venue_id,idempotency_key,to_number,number_hash,is_demo,
     session_id,spoken_lang,reading_lang,question_ids_json,custom_question,state,scheduled_for,created_at)
     SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (${decision}) IS NULL RETURNING id`)

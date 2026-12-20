@@ -38,7 +38,7 @@ export function plannedQuestions(plan: CallPlan): QuestionId[] {
 }
 
 /** `ringingBack`: staff asked us to ring again. Then `answered` has the questions they had already answered. */
-export function callInstructions(plan: CallPlan, speaking: Language, ringingBack = false, answered: QuestionId[] = [], booking = false): string {
+export function callInstructions(plan: CallPlan, speaking: Language, ringingBack = false, answered: QuestionId[] = [], booking = false, phoneIn = false): string {
   const { name } = PHRASES[speaking]
   const questions = plannedQuestions(plan)
     .filter((id) => !answered.includes(id))
@@ -47,7 +47,7 @@ export function callInstructions(plan: CallPlan, speaking: Language, ringingBack
     .join('\n')
   return `You are an automated phone assistant. You have called a restaurant for a customer and you are talking to its staff. Speak ${name}. The questions below are in other words or another language: put them into natural ${name}. Everything you write is spoken aloud, so write plain spoken ${name} only: no lists, symbols, emojis or stage directions. Somebody else takes notes, so you only need to talk.
 
-You have already introduced yourself in full, and staff have heard it. Do not introduce yourself again unless they ask who you are. Start asking questions only after staff agree. If they do not want to help, thank them, say goodbye and call end_call with "declined".${ringingBack ? ' You rang before, and staff asked you to ring again, so say that you are ringing back.' : ''}
+You have already introduced yourself in full, and staff have heard it. Do not introduce yourself again unless they ask who you are. Start asking questions only after staff agree. If they do not want to help, thank them, say goodbye and call end_call with "declined".${ringingBack ? ' You rang before, and staff asked you to ring again, so say that you are ringing back.' : ''}${phoneIn ? PHONE_IN_INSTRUCTIONS : ''}
 
 QUESTIONS TO ASK, in this order
 ${questions}
@@ -85,6 +85,11 @@ WHEN SOMETHING ELSE HAPPENS
 ${booking ? BOOKING_INSTRUCTIONS : ''}ENDING
 When every question has been asked, give one short summary of the main answers in ${name}, under 45 words, and ask if it is right. You are talking to the staff, so say "you", never "staff say". After only one question, one sentence under 20 words is enough. After staff reply, ${booking ? 'look at the BOOKING note: it says if you ask about a table now. If not, ' : ''}thank them, say goodbye, and call end_call with "completed". If staff need to go, say goodbye and call end_call with "staff_ended". Always say goodbye first, then call end_call in the same turn.`
 }
+
+/** Only when somebody rings our number to try the demo. */
+const PHONE_IN_INSTRUCTIONS = `
+
+This is a demo. The person on the line rang our number and plays the staff of a restaurant. Treat them exactly like real staff. Only if they ask about the demo itself, say in one short sentence that they can make up any answer, and go on with your question.`
 
 /** Only in calls where the customer asked for a table. The note with each turn says which step it is. */
 const BOOKING_INSTRUCTIONS = `BOOKING A TABLE

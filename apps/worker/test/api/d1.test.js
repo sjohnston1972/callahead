@@ -6,6 +6,7 @@ import { handleApi } from '../../src/api/handler'
 import { cleanupExpired } from '../../src/api/cleanup'
 import { current, idempotencyOwner } from '../../src/api/auth'
 import { Failure, idempotent, dailyLimit, limit } from '../../src/api/common'
+import { admitCaller, callerKey, demoLimits, forgetCaller } from '../../src/api/phone-in'
 
 // Only adapt D1's calling convention. All statements run on SQLite.
 function adapter(sql) {
@@ -2051,4 +2052,66 @@ it.each(['name', 'phone'])('uses full details for a missing confirmation %s', as
   await checked(callId)
   expect(remote).toHaveBeenCalledTimes(3)
   for (const part of ['Cafe', 'Address', listing.internationalPhoneNumber]) expect(remote.mock.lastCall[1].body).toContain(part)
+})
+
+// ---------- The phone-in demo: somebody rings our number ----------
+
+const phoneInPlan = { spokenLang: 'en-GB', readingLang: 'en-GB', questionIds: ['peanuts'] }
+const CALLER = '+12025550123'
+let sids = 0
+const ringsIn = (from = CALLER, sid = 'CA' + ++sids) => admitCaller(env, from, sid, phoneInPlan)
+
+it('counts callers per number and in total, together with demo calls from the website', async () => {
+  const h = await setupCalls('demo')
+  env.DEMO_CALLS_PER_NUMBER_PER_DAY = '2'
+  env.DEMO_CALLS_PER_DAY = '4'
+  await start(h, 201, { ...demoPlan, phoneNumber: CALLER })
+  expect(await ringsIn()).toBeTruthy()
+  expect(await ringsIn()).toBeNull()
+  // The other way round: after ringing us, the website counts those calls too.
+  await start(await actor('demo'), 429, { ...demoPlan, phoneNumber: CALLER })
+  expect(await ringsIn('+12025550124')).toBeTruthy()
+  // Hidden numbers all look the same, so they share one limit. This is also the last call of the day.
+  expect(await ringsIn('+266696687')).toBeTruthy()
+  expect(await ringsIn('+12025550125')).toBeNull()
+  await start(await actor('demo'), 429, { ...demoPlan, phoneNumber: '+447700900124' })
+})
+
+it('counts the same phone call once, and not at all when it could not begin', async () => {
+  await setupCalls('demo')
+  const id = await ringsIn(CALLER, 'CAsame')
+  expect(await ringsIn(CALLER, 'CAsame')).toBe(id)
+  expect(sql.prepare('SELECT count(*) AS n FROM calls').get().n).toBe(1)
+  await forgetCaller(env, id)
+  expect(sql.prepare('SELECT count(*) AS n FROM calls').get().n).toBe(0)
+})
+
+it('never stores the number of a caller, and forgets how it counted them by the next night', async () => {
+  const h = await setupCalls('demo')
+  const callId = await ringsIn()
+  const row = sql.prepare('SELECT * FROM calls').get()
+  expect(row).toMatchObject({ is_demo: 1, venue_id: 'casa-lima-demo', session_id: null, number_hash: null, state: 'ringing' })
+  expect(row.to_number).toMatch(/^caller:/)
+  expect(JSON.stringify(row)).not.toContain('2025550123')
+  const tomorrow = Date.now() + 86400000
+  expect(await callerKey(env, CALLER, tomorrow)).not.toBe(row.to_number)
+  // Nobody sees it in the app, not even a judge.
+  await checkResponse(request('/calls/' + callId, h), 404)
+  await recordCall(env, { callId, attempt: 1, lastSeq: 2, state: 'declined', revision: 0, doNotCall: true })
+  expect(sql.prepare('SELECT count(*) AS n FROM do_not_call_numbers').get().n).toBe(0)
+  vi.useFakeTimers({ now: tomorrow, toFake: ['Date'] })
+  await cleanupExpired(env)
+  vi.useRealTimers()
+  expect(sql.prepare('SELECT to_number FROM calls').get().to_number).toBeNull()
+})
+
+it.each([
+  ['before judging', '2027-01-23T23:59:59Z', 5, 50],
+  ['when judging starts', '2027-01-24T00:00:00Z', 20, 100],
+  ['in the last hour', '2027-02-17T00:59:59Z', 20, 100],
+  ['after judging', '2027-02-17T01:00:00Z', 5, 50],
+])('has the right demo limits %s', (_, time, perNumber, perDay) => {
+  const settings = readFileSync(new URL('../../wrangler.toml', import.meta.url), 'utf8')
+  const vars = Object.fromEntries([...settings.matchAll(/^([A-Z_]+) = "(.*)"/gm)].map(([, name, value]) => [name, value]))
+  expect(demoLimits(vars, Date.parse(time))).toEqual({ perNumber, perDay })
 })

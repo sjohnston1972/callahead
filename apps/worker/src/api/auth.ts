@@ -163,6 +163,15 @@ export async function verify(env: Env, old: Session | null, token: string, origi
   })
 }
 
+/** One shared account for all demo calls. */
+export async function demoUser(env: Env): Promise<string> {
+  const user = await env.DB.prepare(`INSERT INTO users(id,is_demo,created_at) VALUES(?,1,?)
+    ON CONFLICT(is_demo) WHERE is_demo=1 DO UPDATE SET is_demo=1 RETURNING id`)
+    .bind(crypto.randomUUID(), iso()).first<string>('id')
+  if (!user) throw new Failure('internal')
+  return user
+}
+
 export async function demoLogin(env: Env, old: Session, ip: string, code: string) {
   await limit(env, 'demo', ip, 5, 900)
   const expected = env.DEMO_ACCESS_CODE?.trim()
@@ -174,10 +183,7 @@ export async function demoLogin(env: Env, old: Session, ip: string, code: string
   )
   const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(expected))
   if (!await crypto.subtle.verify('HMAC', key, mac, encoder.encode(code))) throw new Failure('not_allowed')
-  const user = await env.DB.prepare(`INSERT INTO users(id,is_demo,created_at) VALUES(?,1,?)
-    ON CONFLICT(is_demo) WHERE is_demo=1 DO UPDATE SET is_demo=1 RETURNING id`)
-    .bind(crypto.randomUUID(), iso()).first<string>('id')
-  if (!user) throw new Failure('internal')
+  const user = await demoUser(env)
   return new Response(null, { status: 204, headers: (await replace(env, old, user)).headers })
 }
 
