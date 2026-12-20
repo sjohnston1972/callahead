@@ -377,6 +377,17 @@ describe('after the tap', () => {
     expect((await booking(call)).status).toBe('requested')
   })
 
+  it('tells the agent in the same turn, and does not let it judge that alone', async () => {
+    const { call } = await booked()
+    turns.push({ text: 'They must think about it.', tools: [{ tool: 'finish_booking', input: { result: 'answer_taken_back' } }] }, { text: 'Thank you, that is booked.' })
+    await call.staffSay('Yes, that is booked.')
+    expect((await booking(call)).status).toBe('booking')
+    notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'In everything.' })] })
+    turns.push({ text: 'They must think about it.', tools: [{ tool: 'finish_booking', input: { result: 'answer_taken_back' } }] }, { text: 'Goodbye.' })
+    await call.staffSay('Oh, sorry, we do have peanuts in everything.')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'answer_taken_back' })
+  })
+
   it('tells the agent to stop when an answer gets worse', async () => {
     const { call } = await booked()
     notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'Peanuts are in everything.' })] })

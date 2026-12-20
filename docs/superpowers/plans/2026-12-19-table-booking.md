@@ -186,7 +186,7 @@ reviewBooking(client, model, terms: Terms, note: string | undefined, transcript:
 Consumes `NewCall.booking`, `answerOffer`, `CallReport.result.booking` from Task 1.
 
 - [ ] **Table** `bookings(call_id PRIMARY KEY, status, reason, date, time, party_size, condition, first_name, last_name, phone_number, note, note_confirmed, late_warning, email_status, created_at)`. Written in the same batch as the `calls` row, and gone if that row is released.
-- [ ] **Admission:** refuse a booking when `BOOKINGS_ENABLED` is not `true`; a date and time in the past, more than 90 days ahead, or that does not exist because the clocks change, all in the venue's time zone; a booking time before `scheduledFor`. Demo: the server adds "Alex Morgan" and `+447700900123`. `unfit_note` is 400 with "Your note must not contain names or contact details."
+- [ ] **Admission:** refuse a booking when `BOOKINGS_ENABLED` is not `true`; a date and time in the past, more than 90 calendar days ahead, or that does not exist because the clocks change, all in the venue's time zone; a booking time before `scheduledFor`. Demo: the server adds "Alex Morgan" and `+447700900123`. `unfit_note` is 400 with "Your note must not contain names or contact details."
 - [ ] **`POST /calls/:id/booking`:** owner only (404 otherwise), CSRF, no Idempotency-Key, `closed` is 409 `conflict`.
 - [ ] **Snapshot:** the live booking wins over D1 during the call; name, email status and the restaurant's number come from the API. No booking event, log or public report ever has the name or number.
 - [ ] **`recordCall`:** stores the final booking under the same sequence rule. `not_booked` deletes name, number and note at once. `confirmed` sends the email.

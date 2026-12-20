@@ -1391,6 +1391,8 @@ export class CallSession implements DurableObject {
     const removeLabels = labelRemover()
 
     try {
+      await this.desk.beforeReply()
+      if (turn.signal.aborted) return
       const claude = this.claude(GIVE_UP_AFTER_MS * 2)
       for (let round = 1; ; round++) {
         let newRound = true

@@ -1,12 +1,13 @@
 import {
-  BookingAnswerRequestSchema, BookingAnswerResponseSchema, BookingSchema, PhoneNumberSchema,
-  type Booking, type BookingRequest, type DemoBookingRequest
+  BookingAnswerRequestSchema, BookingAnswerResponseSchema, BookingSchema, isTerminalState, PhoneNumberSchema,
+  type Booking, type BookingRequest, type CallState, type DemoBookingRequest
 } from '@callahead/contract'
 import type { Env } from '../env'
 import { testId } from '../test-restaurant'
 import { answerOffer } from '../voice/session'
 import { atLocalClock } from '../voice/times'
 import { ownNames, zone } from './branch'
+import { retentionMs } from './cleanup'
 import { dailyLimit, Failure, input, iso } from './common'
 import { cachedDetails, details } from './places'
 
@@ -21,14 +22,16 @@ export function validBookingTime({ date, time }: Pick<Booking, 'date' | 'time'>,
   const days = (Date.parse(date) - Date.parse(localDate(now, timeZone))) / day
   const at = atLocalClock(now, timeZone, time, days)
   const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' })
-  return at > now && at <= now + 90 * day && (!scheduledFor || at >= Date.parse(scheduledFor))
+  // The same 90 days as the calendar on the screen. The call itself needs some minutes too.
+  return at > now && days <= 90 && (!scheduledFor || at >= Date.parse(scheduledFor) + 600_000)
     && localDate(at, timeZone) === date && clock.format(at) === time
 }
 
 export function prepareBooking(request: BookingRequest | DemoBookingRequest | undefined,
   timeZone: string, now: number, scheduledFor?: string): BookingRequest | undefined {
   if (!request) return
-  if (!validBookingTime(request, timeZone, now, scheduledFor)) throw new Failure('invalid_request')
+  if (!validBookingTime(request, timeZone, now, scheduledFor)) 
+    throw new Failure('invalid_request', undefined, 'We cannot book for this date and time. Choose a later time, at most 90 days from today.')
   return 'firstName' in request ? request :
     { ...request, firstName: 'Alex', lastName: 'Morgan', phoneNumber: '+447700900123' }
 }
@@ -59,10 +62,14 @@ export function restaurantPhone(...phones: (string | null | undefined)[]) {
   return phones.map(phone => PhoneNumberSchema.safeParse(phone?.replace(/[\s().-]/g, '')).data).find(Boolean)
 }
 
-export async function bookingDetails(env: Env, call: { id: string; google_place_id: string | null; to_number: string | null },
+export async function bookingDetails(env: Env, call: { id: string; state: CallState; abandoned: number; google_place_id: string | null; to_number: string | null },
   live?: Booking) {
   const row = await env.DB.prepare(`SELECT ${columns} FROM bookings WHERE call_id=?`).bind(call.id).first<Stored>()
   if (!row) return
+  // An abandoned call is over before the daily clean-up has closed its booking.
+  if (!live && row.status === 'requested' && (call.abandoned || isTerminalState(call.state))) {
+    return { status: 'not_booked' as const, reason: 'call_ended' as const, date: row.date, time: row.time, partySize: row.party_size }
+  }
   const phone = call.google_place_id ? restaurantPhone(cachedDetails(env, call.google_place_id)?.phone, call.to_number) : undefined
   const terms = live ? BookingSchema.parse(live) : {
     status: row.status, reason: row.reason ?? undefined, date: row.date, time: row.time, partySize: row.party_size,
@@ -70,7 +77,7 @@ export async function bookingDetails(env: Env, call: { id: string; google_place_
     lateWarning: row.late_warning === null ? undefined : !!row.late_warning,
   }
   return { ...terms, name: row.name ?? undefined, restaurantPhone: phone,
-    emailStatus: terms.status === 'confirmed' ? row.email_status ?? undefined : undefined }
+    emailStatus: terms.status === 'confirmed' ? row.email_status ?? 'sending' : undefined }
 }
 
 export function storeBooking(env: Env, id: string, seq: number, b: Booking) {
@@ -92,14 +99,14 @@ function escapeHtml(value: string) {
 
 export function bookingEmail(b: {
   restaurant: string; address?: string; phone?: string; name?: string; date: string; time: string
-  partySize: number; condition?: string; noteConfirmed?: boolean; lateWarning?: boolean; link: string
+  partySize: number; hasCondition?: boolean; noteConfirmed?: boolean; lateWarning?: boolean; link: string
 }) {
   const date = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', dateStyle: 'full' }).format(Date.parse(b.date))
   const lines = [
     b.lateWarning && 'One answer needs another look. Please check your summary and ring the restaurant if you need to change or cancel.',
     `Your table at ${b.restaurant} is confirmed.`, b.address, b.phone,
     `${date} at ${b.time} (restaurant time) for ${b.partySize} ${b.partySize === 1 ? 'person' : 'people'}.`,
-    b.name && 'Booked under ' + b.name + '.', b.condition && 'Condition: ' + b.condition,
+    b.name && 'Booked under ' + b.name + '.', b.hasCondition && 'Staff made a condition. Read it in your summary.',
     b.noteConfirmed === false && 'Staff did not confirm your note.',
     'Confirm with staff before ordering.', 'To change or cancel your booking, ring the restaurant.',
   ].filter((line): line is string => !!line)
@@ -126,12 +133,12 @@ async function deliver(env: Env, id: string, b: Stored) {
     restaurant: ownNames.get(c.venue_id) ?? place?.name ?? 'the restaurant',
     address: place?.address, phone: c.venue_id === testId ? undefined : restaurantPhone(place?.phone, c.to_number),
     date: b.date, time: b.time, partySize: b.party_size, name: b.name ?? undefined,
-    condition: b.condition ?? undefined, noteConfirmed: b.note_confirmed === 0 ? false : undefined,
+    hasCondition: !!b.condition, noteConfirmed: b.note_confirmed === 0 ? false : undefined,
     lateWarning: !!b.late_warning, link: `https://${env.APP_HOST}/calls/${id}`,
   })
   const body = JSON.stringify({ from: env.MAIL_FROM, to: [c.email], ...mail })
+  await dailyLimit(env, 'emails', visitor)
   for (let attempt = 0; attempt < 3; attempt++) {
-    await dailyLimit(env, 'emails', visitor)
     try {
       const response = await fetch('https://api.resend.com/emails', {
         method: 'POST', redirect: 'manual', body, signal: AbortSignal.timeout(10_000),
@@ -140,6 +147,8 @@ async function deliver(env: Env, id: string, b: Stored) {
       })
       await response.body?.cancel()
       if (response.ok) return 'sent'
+      // The same wrong request stays wrong. Only "busy" may get better.
+      if (response.status < 500 && response.status !== 429) return 'failed'
     } catch { /* Retry with the same key and body, without logging provider data. */ }
   }
   return 'failed'
@@ -161,10 +170,11 @@ export async function cleanupBookings(env: Env, now: number) {
     JOIN venues v ON v.id=c.venue_id WHERE b.first_name IS NOT NULL AND b.date<=?`)
     .bind(iso(now + day).slice(0, 10)).all<{ timezone: string | null }>()
   await env.DB.batch([
-    env.DB.prepare("UPDATE bookings SET email_status='failed' WHERE email_status='sending' AND email_started_at<=?")
+    env.DB.prepare(`UPDATE bookings SET email_status='failed' WHERE status='confirmed' AND (email_status='sending' OR email_status IS NULL)
+      AND coalesce(email_started_at,(SELECT ended_at FROM calls WHERE id=call_id),created_at)<=?`)
       .bind(iso(now - day)),
     env.DB.prepare('UPDATE bookings SET note=NULL WHERE note IS NOT NULL AND call_id IN (SELECT id FROM calls WHERE ended_at<=?)')
-      .bind(iso(now - 30 * day)),
+      .bind(iso(now - retentionMs(env))),
     ...zones.results.map(({ timezone }) => env.DB.prepare(`UPDATE bookings SET first_name=NULL,last_name=NULL,phone_number=NULL
       WHERE first_name IS NOT NULL AND date<? AND call_id IN
       (SELECT c.id FROM calls c JOIN venues v ON v.id=c.venue_id WHERE v.timezone IS ?)`)

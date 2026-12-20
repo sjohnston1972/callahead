@@ -35,8 +35,8 @@ export async function recordCall(env: Env, r: CallReport): Promise<void> {
       r.startedAt ?? null, r.endedAt ?? null, Number(!!r.result), r.result?.summaryText ?? null, iso(), ...args))
   await DB.batch(statements)
   if (r.result?.booking?.status === 'confirmed') {
-    // Delivery failures cannot undo a checked result. Cleanup covers a lost acknowledgement.
-    await sendConfirmation(env, r.callId, r.lastSeq).catch(() => undefined)
+    // A failed delivery is stored, and throws nothing. If D1 fails here, the call reports again and we try again.
+    await sendConfirmation(env, r.callId, r.lastSeq)
   }
 }
 

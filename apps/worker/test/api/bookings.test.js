@@ -6,7 +6,8 @@ it.each([
   ['2026-06-01T12:00Z', '2026-06-01', '13:00', false],
   ['2026-06-01T12:00Z', '2026-06-01', '13:01', true],
   ['2026-06-01T12:00Z', '2026-08-30', '13:00', true],
-  ['2026-06-01T12:00Z', '2026-08-30', '13:01', false],
+  ['2026-06-01T12:00Z', '2026-08-30', '23:30', true],
+  ['2026-06-01T12:00Z', '2026-08-31', '00:30', false],
   ['2026-03-28T12:00Z', '2026-03-29', '01:30', false],
   ['2026-03-28T12:00Z', '2026-03-29', '02:30', true],
   ['2026-10-24T12:00Z', '2026-10-25', '01:30', true],
@@ -17,12 +18,12 @@ it.each([
 it('escapes all email fields and puts the warning first', () => {
   const { html, text, subject } = bookingEmail({
     restaurant: '<b>Cafe</b>', address: 'A & B', phone: '+441234567890', name: "O'Neil",
-    date: '2026-06-10', time: '19:30', partySize: 2, condition: '<script>"outside"</script>',
+    date: '2026-06-10', time: '19:30', partySize: 2, hasCondition: true,
     noteConfirmed: false, lateWarning: true, link: 'https://example.test/calls/a"b'
   })
   expect(subject).toContain('confirmed')
   expect(text.startsWith('One answer needs another look')).toBe(true)
-  for (const part of ['&lt;b&gt;', 'A &amp; B', 'O&#39;Neil', '&lt;script&gt;&quot;', 'a&quot;b',
+  for (const part of ['&lt;b&gt;', 'A &amp; B', 'O&#39;Neil', 'Staff made a condition. Read it in your summary.', 'a&quot;b',
     'did not confirm', 'Confirm with staff before ordering.', 'cancel', '+441234567890', 'Wednesday', '19:30'])
     expect(html).toContain(part)
 })

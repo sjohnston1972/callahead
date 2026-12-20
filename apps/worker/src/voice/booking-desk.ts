@@ -20,6 +20,7 @@ const OFFER_MS = 30_000
 /** New offers after the first one. */
 const MAX_CHANGES = 2
 const NOTES_WAIT_MS = 5_000
+const NOTES_BEFORE_REPLY_MS = 2_000
 /** An offer needs this much time before the call must end. */
 const OFFER_NEEDS_MS = NOTES_WAIT_MS + OFFER_MS + 5_000
 const DAY_MS = 86_400_000
@@ -130,7 +131,7 @@ export const BOOKING_TOOLS: Anthropic.Tool[] = [
         result: {
           enum: [...RESULTS],
           description:
-            'agreed: staff agreed after you read back the day, the time, the number of people and the name. full: no table. deposit: they want a deposit, a card or a cancellation fee. not_by_phone: they take no bookings by phone. answer_taken_back: staff changed an earlier answer for the worse.',
+            'agreed: staff agreed after you read back the day, the time, the number of people and the name. full: no table. deposit: they want a deposit, a card or a cancellation fee. not_by_phone: they take no bookings by phone. answer_taken_back: only if a note says that staff changed an earlier answer for the worse.',
         },
       },
     },
@@ -205,7 +206,7 @@ export class BookingDesk {
         : ' They have no message for the restaurant.'
       const worse = booking.worse
         ? ' But staff have just changed an earlier answer for the worse. So do not book: say that the customer needs to think about it and that staff should not book the table, and call finish_booking with "answer_taken_back".'
-        : ' If staff now say that an earlier answer about food or access was wrong, and it is worse, stop: do not ask for the table again. Say that the customer needs to think about it and that they should not book the table, thank them, say goodbye, and call finish_booking with "answer_taken_back" and end_call with "completed".'
+        : ' No earlier answer has become worse. Once staff agree to this table, it is booked: thank them and call finish_booking with "agreed". Never say then that it is not booked, or that you cannot confirm it.'
       return `BOOKING: the customer has said YES to exactly this: ${tableInWords(booking)}.${note} Ask for that, also if staff suggested another day or time before. If staff now offer something different, do not refuse it and do not accept it: the customer may well want it. Ask staff to hold and call propose_change. The booking is under [NAME], so from now on say nothing about an allergy, an illness, a wheelchair or steps, except what is in their message: the customer has not agreed to have that written beside their name. If staff ask for a phone number, you do have one now: write [PHONE].${worse}`
     }
     return booking.told === 'agreed' ? `BOOKING: done. ${GOODBYE}` : `BOOKING: there will be no booking. If staff may think that there is one, say clearly that there is none. ${GOODBYE}`
@@ -236,6 +237,9 @@ export class BookingDesk {
     const input = FinishSchema.safeParse(rawInput)
     if (!input.success) return 'That input is not valid.'
     if (!booking.staffReplied) return 'Staff have not answered yet. Ask them for the table now.'
+    if (input.data.result === 'answer_taken_back' && !booking.worse) {
+      return 'No earlier answer has become worse. If staff have agreed to the table, it is booked: call finish_booking with "agreed".'
+    }
     booking.told = input.data.result
     if (booking.told !== 'agreed') Object.assign(booking, { status: 'not_booked', reason: booking.told })
     this.host.changed()
@@ -367,6 +371,15 @@ export class BookingDesk {
     // After a tap, the check must still look at what staff may have agreed to.
     if (booking.tapped) booking.told ??= reason
     this.host.changed('Asking questions')
+  }
+
+  /** While we book, the agent must know at once if staff take an answer back. So it waits a moment for the notes. */
+  async beforeReply(): Promise<void> {
+    const booking = this.open?.booking
+    if (booking?.status !== 'booking' || booking.told) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([this.host.notesReady(), new Promise((resolve) => (timer = setTimeout(resolve, NOTES_BEFORE_REPLY_MS)))])
+    clearTimeout(timer)
   }
 
   /** Staff have said something. */
