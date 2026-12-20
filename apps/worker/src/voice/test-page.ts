@@ -38,7 +38,7 @@ export function testPage(logOnly: boolean): Response {
   #captions li, #findings li { padding: 8px 12px; margin: 8px 0; border-radius: 12px; background: #f6efe4 }
   #captions li.staff { background: #e0f2ec } #captions li.live { opacity: .7 }
   .who { display: block; font-size: .85rem; font-weight: 700 }
-  .tabs { display: flex; gap: 8px; margin: 16px 0 } .tabs button { background: #fff; color: inherit } .tabs button[aria-selected=true] { background: #005e53; color: #fff }
+  .tabs[hidden] { display: none } .tabs { display: flex; gap: 8px; margin: 16px 0 } .tabs button { background: #fff; color: inherit } .tabs button[aria-selected=true] { background: #005e53; color: #fff }
   #calls { list-style: none; margin: 0; padding: 0 } #calls button { width: 100%; text-align: left; background: #f6efe4; color: inherit; font-weight: 400; margin: 4px 0 }
   #calls button[aria-current=true] { outline: 3px solid #005e53 }
   table { border-collapse: collapse; width: 100% } td { padding: 4px 8px; vertical-align: top; border-top: 1px solid #eadfce } td:first-child { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums }

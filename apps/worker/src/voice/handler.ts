@@ -83,6 +83,9 @@ async function handleDev(request: Request, env: Env, url: URL): Promise<Response
   if (!(await sameText(request.headers.get('Authorization') ?? '', `Bearer ${env.DEV_TOOLS_KEY}`))) return notFound()
   const readsLog = request.method === 'GET' && /^\/dev\/calls(\/[\w-]{1,64})?$/.test(url.pathname)
   if (!testing && !readsLog) return notFound()
+  // Only calls that the log lists. Calls by other users are private.
+  const [, oneCall] = /^\/dev\/calls\/([\w-]{1,64})/.exec(url.pathname) ?? []
+  if (oneCall && !(await inLog(env, oneCall))) return notFound()
 
   if (request.method === 'POST' && url.pathname === '/dev/calls') {
     const plan = CallPlanSchema.safeParse(await request.json().catch(() => null))
@@ -132,6 +135,16 @@ async function callLog(env: Env): Promise<Response> {
     }),
   )
   return Response.json({ calls }, { headers: { 'Cache-Control': 'no-store' } })
+}
+
+/** Is this call one that the call log may show? */
+async function inLog(env: Env, callId: string): Promise<boolean> {
+  const found = await env.DB.prepare(
+    `SELECT 1 FROM test_calls WHERE id = ?1 UNION ALL SELECT 1 FROM calls WHERE id = ?1 AND (is_demo = 1 OR venue_id = '${testId}') LIMIT 1`,
+  )
+    .bind(callId)
+    .first()
+  return !!found
 }
 
 /** Compares hashes, so the time taken does not reveal how much of a guess was right. */

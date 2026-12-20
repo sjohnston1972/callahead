@@ -22,6 +22,7 @@ function database() {
     bind: (...values: string[]) => ({
       run: () => sql.prepare(query).run(...values),
       all: async () => ({ results: sql.prepare(query).all(...values) }),
+      first: async () => sql.prepare(query).get(...values) ?? null,
     }),
   })
   const batch = async (statements: { run: () => unknown }[]) => statements.map((statement) => statement.run())
@@ -170,9 +171,14 @@ describe('routes', () => {
   })
 
   it('keeps the call log with the key alone, and nothing else', async () => {
+    const { sql, DB } = database()
+    sql.exec(`INSERT INTO test_calls VALUES('c1', 'phone', '${new Date().toISOString()}');
+      INSERT INTO users(id) VALUES('u');
+      INSERT INTO calls(id, user_id, venue_id, state, is_demo, created_at) VALUES('private', 'u', 'casa-lima-demo', 'complete', 0, '${new Date().toISOString()}')`)
     const ask = (path: string, init: RequestInit = {}, overrides: Partial<Env> = {}) =>
-      handleVoice(new Request(`http://localhost${path}`, { ...init, headers: { Authorization: 'Bearer k' } }), { ...env, DEV_TOOLS_KEY: 'k', ...overrides }, ctx)
+      handleVoice(new Request(`http://localhost${path}`, { ...init, headers: { Authorization: 'Bearer k' } }), { ...env, DB, DEV_TOOLS_KEY: 'k', ...overrides }, ctx)
     expect((await ask('/dev/calls')).status).toBe(200)
+    expect((await ask('/dev/calls/private')).status).toBe(404) // another user's call
     expect((await ask('/dev/calls/c1')).status).toBe(200)
     expect(reached.at(-1)).toBe('c1 /state')
     const before = reached.length
@@ -183,7 +189,9 @@ describe('routes', () => {
     expect((await ask('/dev/calls', {}, { DEV_TOOLS_KEY: '' })).status).toBe(404)
     const page = await ask('/dev/call-log')
     expect(page.status).toBe(200)
-    expect(await page.text()).toContain('call log')
+    const html = await page.text()
+    expect(html).toContain('call log')
+    expect(html).toContain('.tabs[hidden] { display: none }')
     expect((await ask('/dev/call-test')).status).toBe(404)
   })
 

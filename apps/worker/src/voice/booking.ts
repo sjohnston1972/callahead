@@ -44,8 +44,8 @@ export function otherTimes(text: string, agreed: string): string[] {
 /** Does this sentence name the agreed time in digits? */
 export const namesTime = (text: string, agreed: string): boolean => clockTimes(text, agreed).some(({ same }) => same)
 
-/** A month after a number makes it a day: "for 8 January" is the 8th, while "for 8" is a party of 8. */
-const MONTH = '(?:\\s+(?:of\\s+|de\\s+)?(?:jan|feb|fev|fév|mar|apr|abr|avr|may|mai|maio|jun|juin|jul|juil|aug|ago|aoû|sep|set|oct|out|nov|dec|dez|déc)\\p{L}*)'
+/** A month after a number makes it a day: "for 8 January" is the 8th, while "for 8" is a party of 8. Whole names only, and never "may" or "mar", which are also other words. */
+const MONTH = '(?:\\s+(?:of\\s+|de\\s+)?(?:january|february|march|april|june|july|august|september|october|november|december|jan|feb|apr|jun|jul|aug|sept?|oct|nov|dec|janeiro|fevereiro|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|enero|febrero|marzo|mayo|junio|julio|septiembre|setiembre|octubre|noviembre|diciembre|janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)(?![\\p{L}\\p{N}]))'
 /** Numbers of people: "for 2", "party of 2", "table of 2", "mesa de 2", "2 people". */
 const PEOPLE = new RegExp(`\\b(?:for|para|pour|party of|table of|group of|mesa de|groupe de|grupo de)\\s+\\d+\\b(?!${MONTH})|\\b\\d+\\s+(?:people|person|guests|pess|pers)`, 'giu')
 

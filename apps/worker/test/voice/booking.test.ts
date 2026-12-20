@@ -53,6 +53,11 @@ it('knows if a sentence names the day', () => {
   // Issue #31.
   for (const text of ['Booked for 8 January at 8 pm.', 'para 8 de janeiro', 'pour le 8 janvier']) expect(namesDay(text, '2027-01-08')).toBe(true)
   for (const text of ['a party of 2 at 8 pm', 'a table of 2', 'mesa de 2 às 20h', 'un groupe de 2']) expect(namesDay(text, '2027-01-02')).toBe(false)
+  // Words that only begin like a month. "May" and "mar" are left out too: unsure means one more read-back, which is safe.
+  for (const text of ['for 2 outside at 8 pm', 'para 2 mais tarde às 20h', 'para 2 martes a las 20:00', 'pour 2 mardi à 20h', 'for 2 may be fine at 8 pm', 'for 2 decided at 8 pm']) {
+    expect(namesDay(text, '2027-01-02')).toBe(false)
+  }
+  for (const text of ['para 2 de enero', 'for 2 Jan.', 'pour 2 février', 'para 2 de março', 'for 2 December']) expect(namesDay(text, text.includes('ec') ? '2027-12-02' : text.includes('é') || text.includes('ç') ? '2027-02-02' : '2027-01-02')).toBe(true)
 })
 
 it('tells morning from evening when the words do', () => {
