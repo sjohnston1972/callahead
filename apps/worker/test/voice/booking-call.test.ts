@@ -861,6 +861,7 @@ describe('what the second review found', () => {
     expect(call.spoken()).not.toContain('Staff offered nothing')
     expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'full' })
     expect((await call.state()).state).toBe('ending')
+    expect(call.sent.filter(({ token }) => token !== undefined).at(-1)?.last).toBe(true)
   })
 
   it('says only a goodbye when it first said nothing about a full restaurant', async () => {
@@ -870,6 +871,22 @@ describe('what the second review found', () => {
     await call.staffSay('We are full all week.')
     expect(call.spoken()).not.toContain('Staff offered nothing')
     expect(call.spoken()).toContain('Thank you for your help. Goodbye.')
+    expect((await call.state()).state).toBe('ending')
+  })
+
+  it('also when the agent first wanted to book without a word', async () => {
+    const { call } = await booked()
+    notes = async () => ({ answers: [noted('step_free_route', { value: 'no', text: 'Only high stools.', staff_quote: 'only high stools' })] })
+    const end = { tool: 'end_call', input: { outcome: 'completed' } }
+    const no = { tool: 'finish_booking', input: { result: 'answer_taken_back' } }
+    turns.push(
+      { tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }, end] },
+      { tools: [no, end] },
+      { text: 'Please do not keep the table. Goodbye.', tools: [no, end] },
+    )
+    await call.staffSay('We have only high stools.')
+    expect(call.spoken()).toContain('Please do not keep the table. Goodbye.')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'answer_taken_back' })
     expect((await call.state()).state).toBe('ending')
   })
 

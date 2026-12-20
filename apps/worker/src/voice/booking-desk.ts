@@ -341,6 +341,8 @@ export class BookingDesk {
     // Otherwise staff only hear our fixed goodbye, and may keep a table that nobody wants.
     if (['answer_taken_back', 'deposit'].includes(input.data.result) && !speaks && !booking.askedToSayNo) {
       booking.askedToSayNo = true
+      // So that an end_call in the same turn is refused too.
+      delete booking.askedForResult
       return 'Staff have not heard it yet. Tell them now, in one sentence, that there is no booking and that they should not keep the table, and say goodbye. Then call finish_booking and end_call again, in the same turn.'
     }
     const other = input.data.result === 'agreed' ? this.otherTime(call, 'assistant') : undefined

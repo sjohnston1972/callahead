@@ -1477,9 +1477,12 @@ export class CallSession implements DurableObject {
         // Thinking may only be sent back if nothing before it has changed, but our notes change with every turn. So it is not kept.
         // If there is still no table, staff only need a goodbye. The model used that moment to explain itself to them.
         const silent = lookedAgain && reply.content.some((block) => block.type === 'tool_use' && reportsFull(block))
-        const content = reply.content.filter(({ type }) => type !== 'thinking' && type !== 'redacted_thinking' && !(silent && type === 'text'))
-        if (silent && !saidGoodbye) say(PHRASES[call.speaking].goodbye)
-        else if (waiting && !silent) say(waiting)
+        const content: Anthropic.ContentBlockParam[] = reply.content.filter(({ type }) => type !== 'thinking' && type !== 'redacted_thinking' && !(silent && type === 'text'))
+        if (silent && !saidGoodbye) {
+          const text = PHRASES[call.speaking].goodbye
+          say(text)
+          content.unshift({ type: 'text', text })
+        } else if (waiting && !silent) say(waiting)
         if (content.length === 0) throw new Error('empty reply')
         call.history.push({ role: 'assistant', content })
         if (!newRound) speech.historyIndex = call.history.length - 1
@@ -1487,6 +1490,8 @@ export class CallSession implements DurableObject {
         lookedAgain ||= refused && reply.content.some((block) => block.type === 'tool_use' && reportsFull(block))
         saidGoodbye ||= refused && (speech.text || held) !== '' && reply.content.some((block) => block.type === 'tool_use' && block.name === 'end_call')
         const done = call.outcome !== undefined || this.staySilent || ((speech.text || held) !== '' && !refused)
+        // The goodbye came in an earlier round, so nothing follows now. Twilio must still hear that the speech is over.
+        if (silent && saidGoodbye && done) this.sendToTwilio({ type: 'text', token: ' ', last: true, lang: call.speaking })
         // "One moment" was the start of a speech. End it, because what follows is silence or another language.
         if (saidWait && !speech.text && !held) {
           this.sendToTwilio({ type: 'text', token: ' ', last: true, lang: call.speaking })
