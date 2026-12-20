@@ -1341,6 +1341,8 @@ export class CallSession implements DurableObject {
     const result = checked ? `${PHONE_IN.results} ${resultAloud(call)}` : PHONE_IN.slow
     const words = `${result} ${PHONE_IN.end}`
     this.tell(words)
+    // Our voice may still be on from "one moment", and Twilio says nothing when this follows it. `reading.from` keeps an early end from counting.
+    this.heardOurVoice = true
     const now = Date.now()
     // "One moment, please" may still be going on, so its end must not look like the end of this.
     const until = now + (PHONE_IN.checking.length + words.length) * SLOWEST_MS_PER_LETTER + GIVE_UP_AFTER_MS

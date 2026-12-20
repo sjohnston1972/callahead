@@ -327,6 +327,19 @@ describe('what the customer sees, read aloud', () => {
     expect(call.spoken()).toContain(PHONE_IN.end)
   })
 
+  it('ends soon after the result when "one moment" and the result are one speech', async () => {
+    const call = await played()
+    await call.voice('on') // "one moment" begins, and the result follows without a pause
+    await wait(100)
+    const result = call.sent.at(-1)?.token ?? ''
+    expect(result).toContain(PHONE_IN.end)
+    await wait(result.length * 60) // read at a normal speed
+    expect(call.sent.some(({ type }) => type === 'end')).toBe(false)
+    await call.voice('off')
+    await wait(2_000)
+    expect(call.sent.at(-1)?.type).toBe('end')
+  })
+
   it('does not end early when the end of "one moment" arrives late', async () => {
     const call = await played()
     await wait(100)
