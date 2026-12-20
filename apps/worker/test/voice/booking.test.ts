@@ -1,7 +1,7 @@
 // The booking rules that need no phone call.
 import type { Finding } from '@callahead/contract'
 import { describe, expect, it } from 'vitest'
-import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, otherTimes, tableInWords } from '../../src/voice/booking'
+import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesTime, otherTimes, tableInWords } from '../../src/voice/booking'
 import { RESULT_WORDS } from '../../src/voice/phrases'
 import { labelRemover } from '../../src/voice/agent'
 import { beforeSecrets, fill, heardOf, hide, secretsOf } from '../../src/voice/placeholders'
@@ -33,9 +33,24 @@ describe('popup or button', () => {
     expect(concerns([ask(partial)], 'en-GB')[0]?.text).toBe(`${partial.text} They share one fryer.`)
   })
 
+  it('never hides a warning because the answer says nearly the same', () => {
+    for (const [text, caveat] of [
+      ['Staff said there is no risk of cross contamination.', 'Risk of cross contamination.'],
+      ['Staff did not say the soup contains peanuts.', 'The soup contains peanuts.'],
+      ['Staff said that nobody knows if the soup contains peanuts.', 'The soup contains peanuts.'],
+    ] as const) {
+      expect(concerns([ask(finding({ value: 'partial', text, caveats: [caveat] }))], 'en-GB')[0]?.text).toBe(`${text} ${caveat}`)
+    }
+  })
+
   it('says which typed question it is about', () => {
     expect(concerns([{ key: 'F1', questionId: 'custom', question: 'Parking?', draft: undefined }], 'en-GB')[0]?.text).toContain('Parking?')
   })
+})
+
+it('knows if a sentence names the agreed time', () => {
+  for (const text of ['Friday at 8 pm for [NAME]', 'às 20 horas', 'às 20h00', 'at 20:00, for 2']) expect(namesTime(text, '20:00')).toBe(true)
+  for (const text of ["It's [NAME].", 'at 9 pm, for 2', 'Two people, [NAME]']) expect(namesTime(text, '20:00')).toBe(false)
 })
 
 describe('when we must not offer', () => {

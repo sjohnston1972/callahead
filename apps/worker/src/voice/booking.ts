@@ -7,9 +7,9 @@ import { localMoment } from './times'
 /** What we ask the restaurant for. Staff can offer something else. */
 export type Terms = { date: string; time: string; partySize: number; condition?: string }
 
-const bare = (text: string) => text.toLowerCase().replace(/[.!\s]+$/, '')
-/** Is this warning already in the answer, word for word? A very short one always stays, because "no" may stand before it there. */
-const repeats = (answer: string, warning: string) => warning.trim().split(/\s+/).length > 3 && bare(answer).includes(bare(warning))
+/** Is this warning already a whole statement of the answer? Part of one is not enough: "risk of peanuts" also stands in "there is no risk of peanuts". */
+const repeats = (answer: string, warning: string) =>
+  answer.split(/[.!?;]|, and that /).some((part) => plain(part).replace(/^staff (said|say) (that )?/, '') === plain(warning))
 
 /** What stands between the diner and an easy yes. Empty means a popup. */
 export function concerns(questions: QuestionToCheck[], reading: Language): BookingOffer['concerns'] {
@@ -41,9 +41,18 @@ const CLOCK = /(?<![\d:])(\d{1,2})(?:\s?(?::|h(?!\p{L}))\s?([0-5]\d)?(?!\d)(?:\s
 
 /** The clock times in a sentence that are not the agreed one. "8:30 pm", "20h30" and "20:30" are the same. Only digits: words are left to the model. */
 export function otherTimes(text: string, agreed: string): string[] {
+  return clockTimes(text, agreed).flatMap(({ words, same }) => (same ? [] : [words]))
+}
+
+/** Does this sentence name the agreed time in digits? */
+export const namesTime = (text: string, agreed: string): boolean => clockTimes(text, agreed).some(({ same }) => same)
+
+function clockTimes(text: string, agreed: string): { words: string; same: boolean }[] {
   const minutes = (hours: string, rest = '0') => (Number(hours) * 60 + Number(rest)) % 720
   const [hours = '', rest] = agreed.split(':')
-  return [...text.matchAll(CLOCK)].filter((found) => Number(found[1]) < 24 && minutes(found[1] ?? '', found[2]) !== minutes(hours, rest)).map(([found]) => found.trim())
+  return [...text.matchAll(CLOCK)]
+    .filter((found) => Number(found[1]) < 24)
+    .map((found) => ({ words: found[0].trim(), same: minutes(found[1] ?? '', found[2]) === minutes(hours, rest) }))
 }
 
 /** How good an answer is for the diner. */

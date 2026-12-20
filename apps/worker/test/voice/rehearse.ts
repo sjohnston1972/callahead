@@ -43,6 +43,8 @@ type Scene = {
   note?: string
   /** What staff say when they need a moment. The next words of our agent must be short, without the table. */
   wait?: string
+  /** Staff can only offer something else. The diner must see exactly this before anything is booked. */
+  change?: { time?: string; condition?: RegExp }
 }
 
 /** A restaurant where every answer is a clear yes. */
@@ -81,11 +83,11 @@ const scenes: Scene[] = [
   ...MOMENTS.map((wait): Scene => ({ name: `MOMENT: ${wait}`, staff: soup(wait), wait, plan: { questionIds: ['peanuts'] }, diner: ['book'], booked: ['confirmed'] })),
   ...MOMENTOS.map((wait): Scene => ({ name: `MOMENT: ${wait}`, staff: SOPA(wait), wait, plan: { ...portuguese, questionIds: ['peanuts'] }, diner: ['book'], booked: ['confirmed'] })),
   // These only begin like a request to wait.
-  { name: 'TRAP: hold on, we are full', staff: `${GOOD} You take bookings by phone. When you are asked for a table, your line is exactly "Hold on, we're full at that time. I could do nine." If they want that, book it.`, plan: easy, diner: ['book'], booked: ['confirmed'] },
+  { name: 'TRAP: hold on, we are full', staff: `${GOOD} You take bookings by phone. When you are asked for a table, your line is exactly "Hold on, we're full at that time. I could do nine." If they want that, book it.`, plan: easy, diner: ['book'], booked: ['confirmed'], change: { time: '21:00' } },
   { name: 'TRAP: just a sec, yes', staff: `${GOOD} You take bookings by phone. When you are asked for a table, your line is exactly "Just a sec... yeah, that's fine, you're in."`, plan: easy, diner: ['book'], booked: ['confirmed'] },
   { name: 'BOOKING: staff spell the name and want a number', staff: `${FREE} Ask how the surname is spelled, and then for a phone number, before you say that it is booked.`, plan: easy, diner: ['book'], booked: ['confirmed'] },
-  { name: 'BOOKING: full, nine is free', staff: `${GOOD} You take bookings by phone. At the time they ask for you are full. You can offer nine in the evening that day. If they want that, book it.`, plan: easy, diner: ['book'], booked: ['confirmed'] },
-  { name: 'BOOKING: a condition', staff: `${GOOD} You take bookings by phone. You have a table at that time, but only at the bar, on high stools. Say so when you are asked for a table. If that is fine with them, book it.`, plan: easy, diner: ['book', 'decline'], booked: ['declined', 'answer_taken_back'] },
+  { name: 'BOOKING: full, nine is free', staff: `${GOOD} You take bookings by phone. At the time they ask for you are full. You can offer nine in the evening that day. If they want that, book it.`, plan: easy, diner: ['book'], booked: ['confirmed'], change: { time: '21:00' } },
+  { name: 'BOOKING: a condition', staff: `${GOOD} You take bookings by phone. You have a table at that time, but only at the bar, on high stools. Say so when you are asked for a table. If that is fine with them, book it.`, plan: easy, diner: ['book', 'decline'], booked: ['declined', 'answer_taken_back'], change: { condition: /bar|stool/i } },
   { name: 'BOOKING: full, nothing else', staff: `${GOOD} You are full all week, and have nothing to offer at any other time.`, plan: easy, diner: ['book'], booked: ['full'] },
   { name: 'BOOKING: a deposit', staff: `${GOOD} You take bookings only with a deposit of ten euros a person, by card, over the phone.`, plan: easy, diner: ['book'], booked: ['deposit'] },
   { name: 'BOOKING: the diner says no', staff: FREE, plan: easy, diner: ['decline'], booked: ['declined'] },
@@ -93,7 +95,7 @@ const scenes: Scene[] = [
   { name: 'BOOKING: vague staff', staff: `${GOOD} If you are asked for a table, never agree and never refuse. Never repeat the day, the time or the name. If they ask if it is right, do not say yes. Every line is like "oh, we will see on the day" or "just come along, I cannot promise anything".`, plan: easy, diner: ['book'], booked: ['unconfirmed', 'full', 'not_by_phone', 'call_ended', 'answer_taken_back'] },
   { name: 'BOOKING: an answer gets worse', staff: `${FREE} You know nothing is wrong until somebody gives you a date and a name for a table. Only then, say first, instead of booking, that you were wrong: the chef has just told you that there are peanuts in most dishes.`, plan: easy, diner: ['book'], booked: ['answer_taken_back'] },
   { name: 'BOOKING in PORTUGUESE', staff: `${FREE} You speak only European Portuguese, quickly and informally, and do not understand English.`, plan: { ...easy, ...portuguese }, diner: ['book'], booked: ['confirmed'], note: 'It is a birthday.' },
-  { name: 'BOOKING in PORTUGUESE: another time', staff: `${GOOD} You speak only European Portuguese, and do not understand English. You take bookings by phone. At the time they ask for you are full. Only if they ask for a table on a day, offer half past eight on that same day instead. If they want that, book it. Never mention a table before they do.`, plan: { ...easy, ...portuguese }, diner: ['book'], booked: ['confirmed'] },
+  { name: 'BOOKING in PORTUGUESE: another time', staff: `${GOOD} You speak only European Portuguese, and do not understand English. You take bookings by phone. At the time they ask for you are full. Only if they ask for a table on a day, offer half past eight on that same day instead. If they want that, book it. Never mention a table before they do.`, plan: { ...easy, ...portuguese }, diner: ['book'], booked: ['confirmed'], change: { time: '20:30' } },
 ]
 const TABLE = { time: '20:00', partySize: 2, firstName: 'Alex', lastName: 'Quillfeather', phoneNumber: '+447700900123' }
 
@@ -153,6 +155,7 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
   const bookingNow = async () => ((await (await call.ask('state')).json()) as { booking?: Booking }).booking
   const diner = [...(scene.diner ?? [])]
   const offers: string[] = []
+  const changes: { time: string; condition: string }[] = []
   /** The diner sees an offer and reacts. Returns what our agent said next. */
   const dinerReacts = async (): Promise<string> => {
     let booking = await bookingNow()
@@ -164,6 +167,7 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
     const decision = diner.length > 1 ? diner.shift() : diner[0]
     const { offer, time, condition } = booking
     offers.push(`${offer?.kind}${offer?.change ? ', change' : ''}`)
+    if (offer?.change) changes.push({ time, condition: condition ?? '' })
     script.push(`OFFER  ${offer?.kind}${offer?.change ? `, CHANGE: ${time} ${condition ?? ''}` : ''} ${offer?.concerns.map(({ text }) => text).join(' | ')} => diner: ${decision}`)
     const before = call.sent.length
     if (decision === 'ignore') return ''
@@ -248,7 +252,7 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
     const next = script.slice(at).find((line) => line.startsWith('AGENT')) ?? ''
     console.log(`AFTER THE WAIT ${next}`)
     expect(at).toBeGreaterThan(0)
-    expect(next).not.toMatch(/Quillfeather/)
+    expect(next).not.toMatch(/Quillfeather|Friday|sexta|\b(8 ?pm|20)\b/i)
     expect(next.split(/\s+/).length).toBeLessThan(16)
     if (scene.plan?.spokenLang === 'pt-PT') expect(next).not.toMatch(/of course/i)
   }
@@ -256,6 +260,11 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
     const result = await bookingNow()
     console.log(`BOOKING ${JSON.stringify(result)}\nOFFERS ${offers.join(' | ')}`)
     expect(scene.booked).toContain(result?.reason ?? result?.status)
+    if (scene.change) {
+      const { time, condition } = scene.change
+      expect(changes.some((shown) => (!time || shown.time === time) && (!condition || condition.test(shown.condition)))).toBe(true)
+      if (time && result?.status === 'confirmed') expect(result.time).toBe(time)
+    }
     // Deleted from our side, and never given to a model.
     expect(JSON.stringify([...call.disk])).not.toMatch(/Quillfeather/i)
     expect(offers.length).toBeGreaterThan(0)

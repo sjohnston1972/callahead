@@ -11,7 +11,7 @@ import {
 } from '@callahead/contract'
 import type Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
-import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, otherTimes, tableInWords, type Terms } from './booking'
+import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesTime, otherTimes, tableInWords, type Terms } from './booking'
 import { RESULT_WORDS } from './phrases'
 import { type Secrets, secretsOf } from './placeholders'
 import type { BookingCheck, QuestionToCheck, TranscriptLine } from './review'
@@ -231,7 +231,7 @@ export class BookingDesk {
       const note = booking.note
         ? ` Their message for the restaurant: ${JSON.stringify(booking.note)}. It is not a question: staff only need to note it. Say it once in the whole call, and say nothing else about them.`
         : ' They have no message for the restaurant, so do not mention one.'
-      const times = this.timesNamed({ ...call, booking })
+      const heard = this.heard({ ...call, booking })
       const other = this.otherTime({ ...call, booking }, 'staff')
       const unseen = this.unseen(booking)
       // One next step, and at the very end. With several instructions in one note, the agent missed the one that counted.
@@ -239,15 +239,17 @@ export class BookingDesk {
       if (booking.worse) {
         next = 'Do not book: staff have just changed an earlier answer for the worse. Say that the customer needs to think about it and that staff should not book the table, and call finish_booking with "answer_taken_back".'
       } else if (unseen) {
-        next = `Staff have just given a warning that the customer has not seen: ${JSON.stringify(unseen)} Only the customer can decide about that. Say that you will ask them, ask staff to hold, and call propose_change in the same turn, with the warning as the condition. Do not agree to the table before that.`
+        next = `Staff have just given a warning that the customer has not seen: ${JSON.stringify(unseen)} Only the customer can decide about that. Say that you will ask them, ask staff to hold, and call propose_change in the same turn, with the warning as the condition.${other ? ` They have also said "${other}": if that is the only time they offer, give that time in the same call.` : ''} Do not agree to the table before that.`
       } else if (other) {
         next = `Staff have just said "${other}", and the customer has said yes only to ${booking.time}. If staff offer that time, or want the table back then, the customer decides and not you: say that you will ask them, ask staff to hold, and call propose_change in the same turn. Never turn it down.`
-      } else if (times === 0) {
+      } else if (this.host.questionWaiting()) {
+        next = 'Ask staff the question that the customer has just typed, as it says above. It may be about food or access. Do not finish the booking before they have answered it.'
+      } else if (heard === 'nothing') {
         next = 'Ask staff for exactly that table, also if they suggested another day or time before. Once they agree to it, it is booked.'
       } else {
         next = `${
-          times === 1
-            ? 'You have already asked staff for this table, and they heard you, so never make the request again unless they ask you to repeat it. If they only want time, in whatever words, such as "two ticks", "bear with me" or "let me grab the book", they have not answered yet: agree in two or three words, in the language of the call, and call hold. A wait such as "two minutes" is not a time or a number of people. If they agree to the table, say the day, the time, the number of people and [NAME] yourself, once, and ask if that is right. After that yes, call finish_booking with "agreed".'
+          heard === 'request'
+            ? 'You have already asked staff for this table, and they heard you, so never make the request again unless they ask you to repeat it. If they only want time, in whatever words, such as "two ticks", "bear with me" or "let me grab the book", they have not answered yet: agree in two or three words, in the language of the call, and call hold. A wait such as "two minutes" is not a time or a number of people. If they agree to the table, say the day, the time, the number of people and [NAME] yourself, once, with the time in digits, and ask if that is right. After that yes, call finish_booking with "agreed".'
             : 'You have already asked staff for this table, and you have already read the booking back. Do not do either again, unless they ask you to repeat it or correct something. If they have just said yes without a condition, in any words, thank them, say goodbye, and call finish_booking with "agreed" and end_call with "completed" in this turn.'
         } If they offer something else, ask them to hold and call propose_change.`
       }
@@ -269,12 +271,14 @@ export class BookingDesk {
   }
 
   /**
-   * How often staff have heard the booking with its name since the diner's last yes: first when we ask for the table, then when we read it back.
+   * What staff have heard from us since the diner's last yes. An interrupted line keeps only what they heard.
    * The note above changes with it. With the same note in every turn, the agent asked for the same thing again and again.
-   * An interrupted line keeps only what staff heard. [NAME_SPELLED] alone only answers "how do you spell that?".
+   * The name alone is no read-back: "It's [NAME]" may only answer "what was the name again?".
    */
-  private timesNamed({ booking, transcript }: BookingCall & { booking: StoredBooking }): number {
-    return transcript.slice(booking.since ?? 0).filter(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]')).length
+  private heard({ booking, transcript }: BookingCall & { booking: StoredBooking }): 'nothing' | 'request' | 'read_back' {
+    const named = transcript.slice(booking.since ?? 0).filter(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]'))
+    if (!named.length) return 'nothing'
+    return named.slice(1).some(({ text }) => namesTime(text, booking.time)) ? 'read_back' : 'request'
   }
 
   /** A time that staff or we named last, and that the diner has not said yes to. Nobody may book that for them. */
