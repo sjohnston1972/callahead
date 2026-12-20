@@ -1075,7 +1075,11 @@ test.describe('Issues #1 and #5: Live call sticky bottom bar, laptop side-by-sid
 
             const inputEl = document.getElementById('follow-up-input')
             const barEl = document.querySelector<HTMLElement>('[data-testid="live-bottom-bar"]')
-            const buttons = barEl ? Array.from(barEl.querySelectorAll<HTMLButtonElement>('button')) : []
+            // The question field is its own part directly above the two buttons.
+            const fieldEl = document.querySelector<HTMLElement>('.actions-above')
+            const buttons = Array.from(
+              document.querySelectorAll<HTMLButtonElement>('.actions-above button, .actions button'),
+            )
             const sendEl = buttons.find((b) => /Send|Sending/i.test(b.textContent ?? '')) ?? null
             const endEl = buttons.find((b) => /End call|Ending/i.test(b.textContent ?? '')) ?? null
 
@@ -1094,7 +1098,7 @@ test.describe('Issues #1 and #5: Live call sticky bottom bar, laptop side-by-sid
               )
               if (capEl && barEl) {
                 const capRect = capEl.getBoundingClientRect()
-                const barRect = barEl.getBoundingClientRect()
+                const barRect = (fieldEl ?? barEl).getBoundingClientRect()
                 captionsHeight = capRect.height
                 captionsBottom = capRect.bottom
                 barTop = barRect.top
@@ -1239,5 +1243,9 @@ test.describe('Issues #1 and #5: Live call sticky bottom bar, laptop side-by-sid
     const input = page.getByLabel('Ask a follow-up question')
     await expect(input).toBeFocused()
     await expectElementInViewportAndUncovered(page, input, '320px/200% focused follow-up input')
+    // With the question field open, End call must stay in reach, also after reading further up.
+    await expectElementInViewportAndUncovered(page, endBtn, '320px/200% End call, field open')
+    await page.evaluate(() => scrollTo(0, 0))
+    await expectElementInViewportAndUncovered(page, endBtn, '320px/200% End call, scrolled up')
   })
 })

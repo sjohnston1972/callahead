@@ -82,7 +82,7 @@ export function AppShell() {
               <Link
                 to={back}
                 aria-label={back === '/' ? t('nav.backToExplore') : t('layout.back')}
-                className="inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-full text-ink hover:bg-surface-subtle md:hidden"
+                className="inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-full text-ink hover:bg-surface-subtle"
               >
                 <ArrowLeftIcon size={22} />
               </Link>

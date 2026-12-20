@@ -172,7 +172,8 @@ export function AskForm({
           ...new Set([
             ...unansweredSuggestions.map((item) => item.topic),
             ...featured,
-            ...savedNeeds.filter((topic) => draft.selectedTopics.includes(topic)),
+            // Always on top, ticked or not, so that a row never jumps away when it is used.
+            ...savedNeeds,
           ]),
         ]}
         idPrefix="ask"

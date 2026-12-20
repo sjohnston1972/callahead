@@ -33,8 +33,11 @@ export function outcome({
   questionId,
   status,
   value,
-}: Pick<Finding, 'questionId' | 'status' | 'value'>) {
+  caveats,
+}: Pick<Finding, 'questionId' | 'status' | 'value' | 'caveats'>) {
   if (status !== 'answered' || value === 'unknown' || questionId === 'custom') return null
-  if (value === 'partial') return 'partial'
+  if (questionId === 'gluten_coeliac') return null
+  // A good answer with a warning must never look like a plain yes in a quick scan.
+  if (value === 'partial' || (value === 'yes' && caveats.length > 0)) return 'details'
   return words[questionId][value === 'yes' ? 0 : 1]
 }

@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom'
 import { TopicIcon } from '../../ui'
 import { TOPICS, type BranchCard, type SearchRequest, type Topic } from '@callahead/contract'
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ApiError,
@@ -45,6 +45,9 @@ function useDebouncedValue<T>(value: T, delayMs: number): T {
 }
 
 export function ExploreScreen() {
+  // The header exists once the page is in the document, so look for its slot before the first paint.
+  const [locationSlot, setLocationSlot] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => setLocationSlot(document.getElementById('location-slot')), [])
   const { t, i18n } = useTranslation()
   const {
     state,
@@ -316,7 +319,6 @@ export function ExploreScreen() {
     ? getErrorDetails(searchQuery.error, false)
     : null
 
-  const locationSlot = document.getElementById('location-slot')
   const locationButton = (
     <button
       type="button"

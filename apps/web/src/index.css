@@ -301,8 +301,10 @@ html[data-contrast='high'] .ca-band {
     forced-color-adjust: none;
   }
 
-  :focus-visible:not(h1) {
+  :focus-visible:not(h1),
+  .peer:focus-visible + .ca-checkbox-box {
     outline: 3px solid Highlight !important;
+    outline-offset: 2px;
   }
 }
 
@@ -356,29 +358,36 @@ html[data-contrast='high'] .ca-band {
   }
   .actions nav a {
     white-space: nowrap;
-    font-size: min(0.8rem, 16px);
+    /* Grows with the text size; the width limit only stops three labels colliding at 320px. */
+    font-size: min(0.8rem, 7.5vw);
     padding-inline: 0;
   }
   #location-slot svg {
     flex: none;
   }
 }
-main .ca-card.bg-surface {
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  padding: 0;
-  box-shadow: none;
+/* Plain cards lie flat on the canvas. Warnings (2px or coloured borders) keep their box,
+   and so does every card in high contrast and forced colours. */
+@media (forced-colors: none) {
+  html:not([data-contrast='high']) main .ca-card.bg-surface.border-border-subtle {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 0;
+    box-shadow: none;
+  }
+  html:not([data-contrast='high']) main .ca-card.bg-unknown:not(.border-2) {
+    border: none;
+  }
 }
 main .ca-band {
   padding: 6px 12px;
 }
-main .ca-card.bg-unknown {
+main .ca-card.bg-unknown:not(.border-2) {
   padding: 8px 12px;
-  border: none;
   font-size: 0.875rem;
 }
-main label.topic-row {
+main label.topic-row:not(.is-disabled) {
   cursor: pointer;
 }
 .banner > div {
@@ -570,7 +579,7 @@ main details[open] > summary::after {
 }
 @media (max-height: 450px) {
   #follow-up-input {
-    max-height: 48px;
+    max-height: calc(1.5em + 24px);
   }
   .live-actions button {
     min-height: 48px;
@@ -578,13 +587,13 @@ main details[open] > summary::after {
 }
 
 @media (max-width: 359px) {
-  [data-testid='live-bottom-bar'] form > div:first-of-type {
+  .actions-above form > div:first-of-type {
     flex-wrap: wrap;
   }
   #follow-up-input {
     max-height: calc(1.5em + 24px);
   }
-  [data-testid='live-bottom-bar'] form button {
+  .actions-above form button {
     min-height: 48px;
   }
 }
@@ -725,7 +734,15 @@ details[open] .original::after {
   display: none;
 }
 .claim > div:last-child {
-  max-width: 30%;
+  flex: none;
+  max-width: 100%;
+}
+/* The page link moves under the text when large text leaves no room beside it. */
+.claim {
+  flex-wrap: wrap;
+}
+.claim > .flex-1 {
+  flex: 1 1 min(10em, calc(100% - 40px));
 }
 .live-actions button:first-child {
   background: var(--color-surface);
@@ -737,6 +754,10 @@ details[open] .original::after {
   right: 16px;
 }
 @media (forced-colors: none) {
+  .actions-above + .actions::before {
+    display: none;
+  }
+  .actions-above[style*='sticky']::before,
   .actions[style*='sticky']:not(:has(nav))::before,
   .ca-live-columns section > .relative:has(.ca-live-captions-box)::before {
     content: '';

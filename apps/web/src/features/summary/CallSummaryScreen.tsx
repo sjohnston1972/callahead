@@ -380,7 +380,6 @@ export function CallSummaryScreen() {
         <InfoIcon size={20} className="mt-0.5 shrink-0" />
         <div className="text-sm italic">
           <p className="m-0">{t('warnings.branchAndReport')}</p>
-          <p>{t('confirmWithStaff')}</p>
           {severeAllergyAsked ? <p className="m-0">{t('warnings.emergencyMedication')}</p> : null}
         </div>
       </aside>

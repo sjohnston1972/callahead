@@ -364,7 +364,7 @@ describe('Live call screen (/calls/:id/live)', () => {
     // 5. Pause announcements toggles aria-live to off while keeping captions visible
     const pauseButton = screen.getByRole('button', { name: 'Pause announcements' })
     await user.click(pauseButton)
-    expect(pauseButton).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Resume announcements' })).toBeVisible()
     expect(captionLog).toHaveAttribute('aria-live', 'off')
     expect(stateLog).toHaveAttribute('aria-live', 'off')
     expect(screen.getByText(/Screen reader announcements are paused/i)).toBeInTheDocument()

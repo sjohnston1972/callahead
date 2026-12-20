@@ -1,9 +1,8 @@
 export const enGB = {
   layout: {back:'Back',account:'Account',topics:'Topics'},
   compact: {suggested:'Suggested questions',moreEmpty:'More questions',more:'More questions ({{count}} chosen)', custom:'Add your own question',introduce:'How we introduce you',change:'Change',call:'Call in {{lang}}',read:'Read replies in {{lang}}'},
-  result: {question:'Question and source',conversation:'Read the conversation ({{count}} messages)', yes:'Yes',no:'No',step:'Step-free',steps:'Not step-free',separate:'Kept separate',shared:'Shared',available:'Available',unavailable:'Not available',avoid:'Some dishes without',cannot:'No dishes without',partial:'With conditions',clear:'Neither',obstruction:'Present'},
+  result: {question:'Question and source',conversation:'Read the conversation ({{count}} messages)', yes:'Yes',no:'No',step:'Step-free',steps:'Not step-free',separate:'Kept separate',shared:'Shared',available:'Available',unavailable:'Not available',avoid:'Some dishes without',cannot:'No dishes without',details:'See details',clear:'None',obstruction:'Present'},
   guide: {title:'Allergen guide found',pdf:'View PDF',today:'Checked today',heading:'What the guide says'},
-  confirmWithStaff: 'Confirm with staff before ordering.',
   brand: {
     name: 'CallAhead',
     demoData: 'Demo data',

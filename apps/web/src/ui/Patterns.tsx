@@ -68,17 +68,19 @@ export function TopicRow({
   slot,
   htmlFor,
   as: Tag = 'div',
+  disabled = false,
 }: {
   children: ReactNode
   icon?: ReactNode
   slot?: ReactNode
   htmlFor?: string
   as?: 'label' | 'div'
+  disabled?: boolean
 }) {
   return (
     <Tag
       htmlFor={htmlFor}
-      className="topic-row flex min-h-12 items-center gap-3 border-b border-border-subtle py-1"
+      className={`topic-row flex min-h-12 items-center gap-3 border-b border-border-subtle py-1 ${disabled ? 'is-disabled cursor-not-allowed opacity-60' : ''}`}
     >
       {icon}
       <span className="min-w-0 flex-1">{children}</span>
@@ -123,16 +125,22 @@ export function LanguageFlag({ locale }: { locale: string }) {
 }
 
 // Sticky elements stay in flow. Reserve their measured height for focus scrolling.
+// `above` is an optional part over the buttons. When both together would cover more than 40% of the
+// screen, only `above` goes back into the page: the buttons (End call) always stay in reach.
 export function StickyActions({
   children,
   nav = false,
   live = false,
+  above,
 }: {
   children: ReactNode
+  above?: ReactNode
   nav?: boolean
   live?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const aboveRef = useRef<HTMLDivElement>(null)
+  const hasAbove = Boolean(above)
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
@@ -140,21 +148,32 @@ export function StickyActions({
     const root = document.documentElement
     const measure = () => {
       const height = el.offsetHeight
-
-      const stick =
-        (live || nav || innerWidth < 768) && height <= (viewport?.height ?? innerHeight) * 0.4
+      const upper = aboveRef.current
+      const limit = (viewport?.height ?? innerHeight) * 0.4
+      const stick = (live || nav || innerWidth < 768) && height <= limit
+      const stickUpper = upper !== null && stick && height + upper.offsetHeight <= limit
       el.style.position = stick ? 'sticky' : 'static'
-      el.style.bottom =
-        Math.max(0, innerHeight - (viewport?.height ?? innerHeight) - (viewport?.offsetTop ?? 0)) +
-        'px'
-      root.style.scrollPaddingBottom = stick ? height + 16 + 'px' : ''
-      if (!stick && live && el.contains(document.activeElement)) {
+      // Height of an on-screen keyboard that covers the bottom of the page.
+      const bottom = Math.max(
+        0,
+        innerHeight - (viewport?.height ?? innerHeight) - (viewport?.offsetTop ?? 0),
+      )
+      el.style.bottom = bottom + 'px'
+      if (upper) {
+        upper.style.position = stickUpper ? 'sticky' : 'static'
+        upper.style.bottom = bottom + height + 'px'
+      }
+      const covered = height + (stickUpper && upper ? upper.offsetHeight : 0)
+      root.style.scrollPaddingBottom = stick ? bottom + covered + 16 + 'px' : ''
+      const loose = !stick ? el : !stickUpper ? upper : null
+      if (live && loose?.contains(document.activeElement)) {
         const focused = document.activeElement
         if (focused instanceof HTMLElement) focused.scrollIntoView?.({ block: 'center' })
       }
     }
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     observer?.observe(el)
+    if (aboveRef.current) observer?.observe(aboveRef.current)
     viewport?.addEventListener('resize', measure)
     viewport?.addEventListener('scroll', measure)
     window.addEventListener('resize', measure)
@@ -166,16 +185,23 @@ export function StickyActions({
       window.removeEventListener('resize', measure)
       root.style.scrollPaddingBottom = ''
     }
-  }, [nav, live])
+  }, [nav, live, hasAbove])
   return (
+    <>
+    {hasAbove ? (
+      <div ref={aboveRef} className="actions-above z-20 mt-auto bg-canvas pt-3">
+        {above}
+      </div>
+    ) : null}
     <div
       ref={ref}
       className={
         'actions z-20 bg-canvas pb-[calc(16px+env(safe-area-inset-bottom))] ' +
-        (nav ? 'md:hidden' : 'mt-auto pt-3')
+        (nav ? 'md:hidden' : hasAbove ? '' : 'mt-auto pt-3')
       }
     >
       {children}
     </div>
+    </>
   )
 }

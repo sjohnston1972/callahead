@@ -23,6 +23,7 @@ import {
   getRestaurant,
   queryKeys,
   startWebsiteCheck,
+  getSessionScope,
   useSessionQuery,
 } from '../../api'
 import { useExploreState } from '../../app/ExploreStateContext'
@@ -98,7 +99,12 @@ export function WebsiteCheckScreen() {
 
   const { savedNeeds } = usePreferences()
   const { setAskPreselect } = useCallSessionMemory()
-  const [selection, setSelection] = useState<{ id: string; topics: Topic[] } | null>(null)
+  const [selection, setSelection] = useState<{
+    id: string
+    scope: string
+    topics: Topic[]
+  } | null>(null)
+  // Ticks belong to one account: another person on this device must not see them.
   const [pdfDialogOpen, setPdfDialogOpen] = useState(false)
   const [reportErrorNoticeOpen, setReportErrorNoticeOpen] = useState(false)
   const [checkStartError, setCheckStartError] = useState<ActionErrorState | null>(null)
@@ -111,6 +117,7 @@ export function WebsiteCheckScreen() {
   const previousStatusRef = useRef<{ branchId: string; status: WebsiteStatus } | null>(null)
 
   const sessionQuery = useSessionQuery()
+  const sessionScope = getSessionScope(sessionQuery.data)
 
   const branchQueryKey = queryKeys.restaurantDetail(i18n.language, id)
   const branchQuery = useQuery({
@@ -403,7 +410,7 @@ export function WebsiteCheckScreen() {
       : exploreState.topics
   const unansweredTopics = getStillUnansweredTopics(branch, needs)
   const chosen =
-    selection?.id === id
+    selection?.id === id && selection.scope === sessionScope
       ? selection.topics
       : needs.filter((topic) => unansweredTopics.some((item) => item.topic === topic))
   const hasPdfText = branch.website.pdfTexts.length > 0
@@ -490,7 +497,11 @@ export function WebsiteCheckScreen() {
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <DocumentIcon size={28} />
+            {branch.website.status === 'guide_found' ? (
+              <DocumentIcon size={28} />
+            ) : (
+              <InfoIcon size={28} />
+            )}
             <strong>
               {branch.website.status === 'guide_found'
                 ? t('guide.title')
@@ -638,6 +649,7 @@ export function WebsiteCheckScreen() {
               onChange={(checked) =>
                 setSelection({
                   id,
+                  scope: sessionScope,
                   topics: checked ? [...chosen, topic] : chosen.filter((item) => item !== topic),
                 })
               }

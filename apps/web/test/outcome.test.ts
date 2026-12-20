@@ -14,13 +14,17 @@ describe('need met labels', () => {
         custom: [null, null],
       }
       const values = ['yes', 'no', 'partial', 'unknown'] as const
-      expect(values.map((value) => outcome({ questionId, status: 'answered', value }))).toEqual([
+      expect(values.map((value) => outcome({ questionId, status: 'answered', value, caveats: [] }))).toEqual([
         ...(expected[questionId] ?? ['avoid', 'cannot']),
-        questionId === 'custom' ? null : 'partial',
+        questionId === 'custom' || questionId === 'gluten_coeliac' ? null : 'details',
         null,
       ])
+      // With a warning, a good answer never gets a plain good word.
+      expect([null, 'details']).toContain(
+        outcome({ questionId, status: 'answered', value: 'yes', caveats: ['Ask the chef.'] }),
+      )
       for (const status of ['unsure', 'not_asked', 'no_answer'] as const)
-        for (const value of values) expect(outcome({ questionId, status, value })).toBeNull()
+        for (const value of values) expect(outcome({ questionId, status, value, caveats: [] })).toBeNull()
     })
   }
 })

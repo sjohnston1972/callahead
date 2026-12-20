@@ -565,8 +565,7 @@ export function ShareReportScreen() {
           ) : (
             <div className="preview">
               <SectionBand>
-                <TopicIcon topic="eye" />
-                {t('share.previewHeading')}
+                {t('share.eligibleHeading')}
               </SectionBand>
               <header className="space-y-1 border-b border-border-subtle pb-3">
                 <p className="m-0 text-2xl font-bold text-ink">{snapshot.branch.name}</p>
@@ -586,9 +585,6 @@ export function ShareReportScreen() {
                 <legend className="sr-only">{t('share.eligibleHeading')}</legend>
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="m-0 text-sm text-ink-secondary">{t('share.eligibleHint')}</p>
-                  {callIsOlderThan90Days ? (
-                    <StatusBadge label={t('warnings.outOfDate')} tone="unknown" icon="info" />
-                  ) : null}
                 </div>
 
                 <div className="flex flex-col gap-3">

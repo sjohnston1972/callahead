@@ -1,6 +1,7 @@
 import type { useLiveConnection } from './useLiveConnection'
 import { TopicIcon, TopicRow } from '../../ui'
 import { TOPICS } from '@callahead/contract'
+import { useEffect, useState } from 'react'
 import { formatLanguageName } from '../../lib/format'
 import { AlertIcon, Button, ErrorNotice, InfoIcon, StatusBadge } from '../../ui'
 import { type LiveFollowUpItem } from './liveCallReducer'
@@ -34,6 +35,13 @@ export function LiveTranscript({
     handleCaptionsScroll,
     handleJumpToLatest,
   } = model
+  // Open beside the captions on a wide screen, closed under them on a phone. Open for everyone at the end.
+  const [answersOpen, setAnswersOpen] = useState(
+    () => window.matchMedia?.('(min-width: 1100px)').matches ?? false,
+  )
+  useEffect(() => {
+    if (isTerminal) setAnswersOpen(true)
+  }, [isTerminal])
   if (!call) return null
   function getFollowUpStatusLabel(status: LiveFollowUpItem['status']): string {
     switch (status) {
@@ -64,12 +72,11 @@ export function LiveTranscript({
           </h2>
           <Button
             variant="secondary"
-            aria-pressed={announcementsPaused}
-            className="!size-[48px] !border-0 !bg-transparent !p-0"
+            className="!min-h-12 gap-1.5 border-transparent !bg-transparent !px-0 !text-sm !font-semibold"
             onClick={() => setAnnouncementsPaused((paused) => !paused)}
           >
             <TopicIcon topic={announcementsPaused ? 'play' : 'pause'} />
-            <span className="sr-only">
+            <span>
               {announcementsPaused ? t('live.resumeAnnouncements') : t('live.pauseAnnouncements')}
             </span>
           </Button>
@@ -230,7 +237,8 @@ export function LiveTranscript({
           </section>
         ) : hasAnswersToShow ? (
           <details
-            open={isTerminal || window.matchMedia?.('(min-width: 1100px)').matches || undefined}
+            open={answersOpen}
+            onToggle={(event) => setAnswersOpen(event.currentTarget.open)}
             className="space-y-2.5"
           >
             <summary className="rounded-xl bg-section-band pl-3">

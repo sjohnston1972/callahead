@@ -1,6 +1,6 @@
 import { TopicIcon } from '../../ui'
 import { TOPICS, type Topic } from '@callahead/contract'
-import type { RefObject } from 'react'
+import { useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { hasSevereAllergyTopic, topicsByGroup } from '../../lib/format'
 import { CheckboxRow, InfoIcon } from '../../ui'
@@ -9,6 +9,8 @@ export const CUSTOM_QUESTION_MAX = 300
 
 export interface QuestionSelectorProps {
   featured?: Topic[]
+  /** Show each question's exact wording in the top rows too, for pages without a review step. */
+  showWording?: boolean
   idPrefix: string
   selectedTopics: readonly Topic[]
   customQuestion: string
@@ -25,6 +27,7 @@ export interface QuestionSelectorProps {
  */
 export function QuestionSelector({
   featured = [],
+  showWording = false,
   idPrefix,
   selectedTopics,
   customQuestion,
@@ -35,6 +38,8 @@ export function QuestionSelector({
   onCustomQuestionChange,
 }: QuestionSelectorProps) {
   const { t } = useTranslation()
+  // Open when there is text at the start; after that the diner decides, also while emptying the field.
+  const [customOpen, setCustomOpen] = useState(customQuestion !== '')
   const groupedTopics = topicsByGroup()
   const severeAllergySelected = hasSevereAllergyTopic(selectedTopics)
 
@@ -61,6 +66,7 @@ export function QuestionSelector({
               id={idPrefix + '-topic-' + topic}
               icon={<TopicIcon topic={topic} />}
               label={TOPICS[topic].label}
+              description={showWording ? TOPICS[topic].question : undefined}
               checked={selectedTopics.includes(topic)}
               disabled={disabled}
               onChange={() => onToggleTopic(topic)}
@@ -117,7 +123,10 @@ export function QuestionSelector({
           </div>
         </section>
       </details>
-      <details open={customQuestionError || customQuestion ? true : undefined}>
+      <details
+        open={customOpen || Boolean(customQuestionError)}
+        onToggle={(event) => setCustomOpen(event.currentTarget.open)}
+      >
         <summary>{t('compact.custom')}</summary>
         <section
           aria-labelledby={customHeadingId}

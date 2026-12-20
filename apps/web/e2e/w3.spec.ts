@@ -149,7 +149,10 @@ async function signInWithMockMagicLink(page: Page, email: string) {
   await page.getByRole('button', { name: 'Send sign-in link' }).click()
   await expect(page.getByRole('heading', { level: 2, name: 'Check your email' })).toBeVisible()
   await page.getByRole('button', { name: 'Open mock sign-in link' }).click()
-  await expect(page.getByTestId('header-account').getByText(`Signed in as ${email}`)).toBeAttached()
+  // Wide screens show the account in the header. Phones show it at the top of Preferences.
+  const account = page.getByTestId('header-account').getByText(`Signed in as ${email}`)
+  if ((page.viewportSize()?.width ?? 1280) >= 768) await expect(account).toBeVisible()
+  else await expect(account).toBeAttached()
 }
 
 test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
@@ -642,7 +645,8 @@ test.describe('Out-of-page route tests: Acceptance 2 (dropped stream + duplicate
     await expect(page.locator('[data-utterance-id="u-acc2-2"]')).toHaveCount(1)
 
     // Keyboard-only follow-up entry and submit via real Tab traversal (no .focus() / .click(), Finding 19)
-    await page.getByRole('button',{name:'Type a follow-up'}).click()
+    await tabUntilFocused(page.getByRole('button', { name: 'Type a follow-up' }))
+    await page.keyboard.press('Enter')
     const input = page.getByLabel('Ask a follow-up question')
     await tabUntilFocused(input)
     await page.keyboard.type('Do you use a separate fryer?')

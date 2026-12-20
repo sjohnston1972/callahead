@@ -702,7 +702,9 @@ function DemoScreenContent({
             </div>
           ) : null}
 
-          <QuestionSelector featured={[...DEMO_SUGGESTED_TOPICS]}
+          <QuestionSelector
+            featured={[...DEMO_SUGGESTED_TOPICS]}
+            showWording
             idPrefix="demo"
             selectedTopics={selectedTopics}
             customQuestion={customQuestion}

@@ -25,6 +25,7 @@ export function CheckboxRow({
     <TopicRow
       htmlFor={id}
       as="label"
+      disabled={disabled}
       icon={icon}
       slot={
         <span className="relative flex h-6 w-6 shrink-0 items-center justify-center">

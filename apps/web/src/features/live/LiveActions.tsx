@@ -33,13 +33,11 @@ export function LiveActions({
   } = model
   if (!call) return null
   return (
-    <StickyActions live>
-      <section
-        className="ca-live-shell px-5"
-        aria-label={t('live.followUpHeading')}
-        data-testid="live-bottom-bar"
-      >
-        {composerOpen && (
+    <StickyActions
+      live
+      above={
+        composerOpen ? (
+          <section className="ca-live-shell px-5" aria-label={t('live.followUpHeading')}>
           <form onSubmit={handleSubmitFollowUp}>
             {followUpError ? (
               <p
@@ -101,14 +99,21 @@ export function LiveActions({
                   max: FOLLOW_UP_MAX_LENGTH,
                 })}
               </span>
-              <span id="follow-up-hint" className="sr-only">
+              <span id="follow-up-hint" className={canSendFollowUp ? 'sr-only' : 'ml-2 text-ink'}>
                 {canSendFollowUp
                   ? t('live.followUpHint', { max: FOLLOW_UP_MAX_LENGTH })
                   : t('live.followUpUnavailable')}
               </span>
             </div>
           </form>
-        )}
+          </section>
+        ) : null
+      }
+    >
+      <div
+        className="ca-live-shell px-5"
+        data-testid="live-bottom-bar"
+      >
         <div className="live-actions flex gap-2">
           <Button
             ref={openButton}
@@ -133,7 +138,7 @@ export function LiveActions({
               : t('live.endCallButton')}
           </Button>
         </div>
-      </section>
+      </div>
     </StickyActions>
   )
 }
