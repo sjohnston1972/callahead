@@ -15,7 +15,7 @@ import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, 
 import { RESULT_WORDS } from './phrases'
 import { type Secrets, secretsOf } from './placeholders'
 import type { BookingCheck, QuestionToCheck, TranscriptLine } from './review'
-import { localMoment } from './times'
+import { clockExists, localMoment } from './times'
 
 const OFFER_MS = 30_000
 /** New offers after the first one. */
@@ -366,7 +366,7 @@ export class BookingDesk {
     if (!input.success || Object.values(input.data).every((value) => value === undefined)) return 'Give what is different: date, time, party_size or condition.'
     const { date = booking.date, time = booking.time, party_size: partySize = booking.partySize, condition } = input.data
     const at = localMoment(call.timeZone, date, time)
-    if (!(at > Date.now() && at < Date.now() + 91 * DAY_MS)) return 'That day or time is not possible. Ask staff again what they mean.'
+    if (!(at > Date.now() && at < Date.now() + 91 * DAY_MS) || !clockExists(call.timeZone, date, time)) return 'That day or time is not possible. Ask staff again what they mean.'
     const late = this.host.timeLeft() < OFFER_NEEDS_MS
     if (late || booking.changes >= MAX_CHANGES) {
       this.close('not_booked', late ? 'call_ended' : 'too_many_changes')

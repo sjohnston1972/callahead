@@ -36,6 +36,14 @@ export function localMoment(timeZone: string, date: string, clock: string): numb
   return local - offset(guess, timeZone)
 }
 
+/** False for a day that does not exist, and for a time that the clock skips when it goes forward. */
+export function clockExists(timeZone: string, date: string, clock: string): boolean {
+  const at = localMoment(timeZone, date, clock)
+  if (Number.isNaN(at)) return false
+  const shown = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at)
+  return shown === `${date} ${clock.padStart(5, '0')}`
+}
+
 const EARLIEST = 10 * 60
 const LATEST = 21 * 60 + 30
 

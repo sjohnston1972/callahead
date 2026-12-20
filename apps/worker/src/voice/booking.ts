@@ -44,9 +44,14 @@ export function otherTimes(text: string, agreed: string): string[] {
 /** Does this sentence name the agreed time in digits? */
 export const namesTime = (text: string, agreed: string): boolean => clockTimes(text, agreed).some(({ same }) => same)
 
+/** A month after a number makes it a day: "for 8 January" is the 8th, while "for 8" is a party of 8. */
+const MONTH = '(?:\\s+(?:of\\s+|de\\s+)?(?:jan|feb|fev|fév|mar|apr|abr|avr|may|mai|maio|jun|juin|jul|juil|aug|ago|aoû|sep|set|oct|out|nov|dec|dez|déc)\\p{L}*)'
+/** Numbers of people: "for 2", "party of 2", "table of 2", "mesa de 2", "2 people". */
+const PEOPLE = new RegExp(`\\b(?:for|para|pour|party of|table of|group of|mesa de|groupe de|grupo de)\\s+\\d+\\b(?!${MONTH})|\\b\\d+\\s+(?:people|person|guests|pess|pers)`, 'giu')
+
 /** Does it name the day of the month, in digits? The 8 of "8 pm" and the 2 of "for 2" are not days. */
 export function namesDay(text: string, date: string): boolean {
-  const rest = text.replace(CLOCK, ' ').replace(/\b(for|para|pour)\s+\d+\b|\b\d+\s+(people|person|guests|pess|pers)/giu, ' ')
+  const rest = text.replace(CLOCK, ' ').replace(PEOPLE, ' ')
   return new RegExp(`(?<!\\d)0?${Number(date.slice(8))}(?!\\d)`).test(rest)
 }
 

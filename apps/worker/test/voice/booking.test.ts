@@ -1,6 +1,7 @@
 // The booking rules that need no phone call.
 import type { Finding } from '@callahead/contract'
 import { describe, expect, it } from 'vitest'
+import { clockExists } from '../../src/voice/times'
 import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, namesTime, otherTimes, tableInWords } from '../../src/voice/booking'
 import { RESULT_WORDS } from '../../src/voice/phrases'
 import { labelRemover } from '../../src/voice/agent'
@@ -49,6 +50,9 @@ it('knows if a sentence names the agreed time', () => {
 it('knows if a sentence names the day', () => {
   for (const text of ['Friday the 8th of January at 8 pm', 'dia 8 de janeiro', 'le 08 janvier à 20h']) expect(namesDay(text, '2027-01-08')).toBe(true)
   for (const text of ['The 8 pm one under [NAME].', 'a table for 8 at 8 pm', '8 people, 20:00', 'the 18th']) expect(namesDay(text, '2027-01-08')).toBe(false)
+  // Issue #31.
+  for (const text of ['Booked for 8 January at 8 pm.', 'para 8 de janeiro', 'pour le 8 janvier']) expect(namesDay(text, '2027-01-08')).toBe(true)
+  for (const text of ['a party of 2 at 8 pm', 'a table of 2', 'mesa de 2 às 20h', 'un groupe de 2']) expect(namesDay(text, '2027-01-02')).toBe(false)
 })
 
 it('tells morning from evening when the words do', () => {
@@ -168,4 +172,16 @@ describe('the name and number', () => {
     expect(hide('+44 7700 900123', secrets)).toBe('[PHONE]')
     expect(hide('At 20:00 for 2, table 12.', secrets)).toBe('At 20:00 for 2, table 12.')
   })
+})
+
+// Issue #7: on 28 March 2027 the clocks in London and Lisbon jump from 01:00 to 02:00.
+it('knows which clock times do not exist on the day the clocks change', () => {
+  for (const zone of ['Europe/London', 'Europe/Lisbon']) {
+    expect(clockExists(zone, '2027-03-28', '01:30')).toBe(false)
+    expect(clockExists(zone, '2027-03-28', '02:30')).toBe(true)
+    expect(clockExists(zone, '2027-03-27', '01:30')).toBe(true)
+  }
+  expect(clockExists('Europe/Madrid', '2027-03-28', '02:30')).toBe(false)
+  expect(clockExists('Europe/London', '2027-10-31', '01:30')).toBe(true) // twice, but it exists
+  expect(clockExists('Europe/London', '2027-02-30', '20:00')).toBe(false)
 })
