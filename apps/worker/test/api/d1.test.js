@@ -1216,6 +1216,13 @@ it('closes the booking of an abandoned call for the diner', async () => {
   expect(seen).toEqual({ ...terms, status: 'not_booked', reason: 'call_ended' })
   expect(savedBooking()).toMatchObject({ first_name: null, last_name: null, phone_number: null, note: null })
 })
+it('deletes the details when an abandoned call is ended without looking at it', async () => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  vi.advanceTimersByTime(40 * 60000)
+  await checkResponse(post('/calls/' + callId + '/end', {}, keyed(h, 'end')), 202, contract.EndCallResponseSchema)
+  expect(savedBooking()).toMatchObject({ status: 'not_booked', first_name: null, phone_number: null, note: null })
+})
 it('uses the shared email cap', async () => {
   const h = await bookingSetup()
   const { callId } = await start(h, 201, bookedPlan)

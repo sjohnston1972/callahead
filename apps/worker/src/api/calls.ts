@@ -3,7 +3,7 @@ import { CallListResponseSchema, CallSnapshotSchema, EndCallResponseSchema, Foll
 import { z } from 'zod'
 import type { Env } from '../env'
 import { retentionMs } from './cleanup'
-import { bookingDetails } from './bookings'
+import { bookingDetails, closeBooking } from './bookings'
 import { askSession, endCall, readCall, sendFollowUp, watchCall } from '../voice/session'
 import { idempotencyOwner, type Session } from './auth'
 import { ownNames } from './branch'
@@ -111,7 +111,10 @@ export async function followUp(env: Env, s: Session, c: Row, body: unknown) {
 
 export async function end(env: Env, c: Row) {
   let state: CallState | null
-  if (c.abandoned) state = 'failed'
+  if (c.abandoned) {
+    state = 'failed'
+    await closeBooking(env, c.id)
+  }
   else if (isTerminalState(c.state)) state = c.state
   else if (c.state !== 'queued') state = await endCall(env, c.id)
   else {

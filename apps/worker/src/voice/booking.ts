@@ -43,11 +43,10 @@ export function gotWorse(before: Record<string, Finding>, after: Record<string, 
   return Object.entries(after).some(([key, now]) => rank(now) < rank(before[key]))
 }
 
-/** Warnings that the diner has not seen, on answers that did not get better. On a "no", one more is no surprise. */
+/** Warnings that the diner has not seen, whatever the answer was. */
 export function newWarnings(before: Record<string, Finding>, after: Record<string, Finding>): string[] {
   return Object.entries(after).flatMap(([key, now]) => {
     const then = before[key]
-    if (rank(now) < 2 || rank(now) !== rank(then)) return []
     const known = new Set([...(then?.caveats ?? []), then?.text ?? ''].map(plain))
     return now.caveats.filter((caveat) => !known.has(plain(caveat)))
   })

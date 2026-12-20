@@ -62,14 +62,19 @@ export function restaurantPhone(...phones: (string | null | undefined)[]) {
   return phones.map(phone => PhoneNumberSchema.safeParse(phone?.replace(/[\s().-]/g, '')).data).find(Boolean)
 }
 
+/** For an abandoned call. In every other ending, the database does this itself. */
+export async function closeBooking(env: Env, id: string) {
+  await env.DB.prepare(`UPDATE bookings SET status='not_booked',reason='call_ended',first_name=NULL,last_name=NULL,
+    phone_number=NULL,note=NULL WHERE call_id=? AND status='requested'`).bind(id).run()
+}
+
 export async function bookingDetails(env: Env, call: { id: string; state: CallState; abandoned: number; google_place_id: string | null; to_number: string | null },
   live?: Booking) {
   const row = await env.DB.prepare(`SELECT ${columns} FROM bookings WHERE call_id=?`).bind(call.id).first<Stored>()
   if (!row) return
   // An abandoned call is over before the daily clean-up has closed its booking.
   if (!live && row.status === 'requested' && (call.abandoned || isTerminalState(call.state))) {
-    await env.DB.prepare(`UPDATE bookings SET status='not_booked',reason='call_ended',first_name=NULL,last_name=NULL,
-      phone_number=NULL,note=NULL WHERE call_id=? AND status='requested'`).bind(call.id).run()
+    await closeBooking(env, call.id)
     return { status: 'not_booked' as const, reason: 'call_ended' as const, date: row.date, time: row.time, partySize: row.party_size }
   }
   const phone = call.google_place_id ? restaurantPhone(cachedDetails(env, call.google_place_id)?.phone, call.to_number) : undefined
