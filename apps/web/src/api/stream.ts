@@ -18,7 +18,15 @@ export interface CallStreamAdapter {
   ) => CallStreamSubscription
 }
 
-const SSE_EVENT_NAMES = ['message', 'state', 'caption', 'finding'] as const
+// The browser only hears events that it listens to by name. A type that is missing here is a compile error.
+const EVERY_EVENT: Record<CallEvent['type'], true> = {
+  state: true,
+  caption: true,
+  message: true,
+  finding: true,
+  booking: true,
+}
+const SSE_EVENT_NAMES = Object.keys(EVERY_EVENT)
 
 /**
  * Production Server-Sent Events adapter using browser EventSource on
