@@ -1,5 +1,5 @@
 import { TOPICS, type Topic } from '@callahead/contract'
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { LocationSelection } from '../../app/ExploreStateContext'
 import { CUISINE_IDS, type Cuisine } from '../../lib/cuisines'
@@ -10,6 +10,8 @@ import { useMyLocation } from './useMyLocation'
 export interface FindChoices {
   location: LocationSelection
   cuisine: Cuisine | null
+  /** Empty unless the diner typed a restaurant's name. */
+  name: string
   topics: Topic[]
 }
 
@@ -72,13 +74,68 @@ function Choice({
   )
 }
 
-/** "Find a restaurant": four short questions, answered by tapping. */
+function TextField({
+  id,
+  inputRef,
+  label,
+  hint,
+  value,
+  maxLength,
+  autoComplete = 'off',
+  onChange,
+  error,
+}: {
+  id: string
+  inputRef: RefObject<HTMLInputElement | null>
+  label: string
+  hint?: string
+  value: string
+  maxLength: number
+  autoComplete?: string
+  onChange: (value: string) => void
+  error: string | null
+}) {
+  return (
+    <div>
+      <label htmlFor={id} className="block text-base font-bold text-ink">
+        {label}
+      </label>
+      {hint ? (
+        <p id={`${id}-hint`} className="m-0 text-sm text-ink-secondary">
+          {hint}
+        </p>
+      ) : null}
+      <input
+        ref={inputRef}
+        id={id}
+        type="text"
+        maxLength={maxLength}
+        autoComplete={autoComplete}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${id}-error` : hint ? `${id}-hint` : undefined}
+        className="mt-1.5 min-h-12 w-full rounded-xl border border-border-control bg-surface px-4 text-base text-ink"
+      />
+      {error ? (
+        <p id={`${id}-error`} role="alert" className="m-0 mt-1.5 text-sm font-semibold text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+/** "Find a restaurant": four short questions, answered by tapping, or a name for who knows it. */
 export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
   const { t } = useTranslation()
   const [step, setStep] = useState(0)
   const [location, setLocation] = useState(initial.location)
   const [cuisine, setCuisine] = useState(initial.cuisine)
   const [topics, setTopics] = useState(initial.topics)
+  const [nameOpen, setNameOpen] = useState(false)
+  const [name, setName] = useState(initial.name)
+  const [nameError, setNameError] = useState(false)
   const [otherCityOpen, setOtherCityOpen] = useState(false)
   const [cityInput, setCityInput] = useState('')
   const [cityError, setCityError] = useState(false)
@@ -89,14 +146,17 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
   const myLocation = useMyLocation(chooseLocation)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const cityInputRef = useRef<HTMLInputElement>(null)
-  const shownStepRef = useRef(0)
+  const nameInputRef = useRef<HTMLInputElement>(null)
+  const view = nameOpen ? 'name' : step
+  const shownViewRef = useRef<typeof view>(0)
 
   // Each new step starts at its question, for screen readers and for the scroll position.
   useEffect(() => {
-    if (shownStepRef.current === step) return
-    shownStepRef.current = step
-    headingRef.current?.focus()
-  }, [step])
+    if (shownViewRef.current === view) return
+    shownViewRef.current = view
+    if (view === 'name') nameInputRef.current?.focus()
+    else headingRef.current?.focus()
+  }, [view])
 
   useEffect(() => {
     if (otherCityOpen) cityInputRef.current?.focus()
@@ -117,6 +177,36 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
     setLocation(next)
     setOtherCityOpen(false)
     goTo(1)
+  }
+
+  function openName() {
+    myLocation.cancel()
+    setOtherCityOpen(false)
+    setCityInput(currentCity ?? '')
+    setCityError(false)
+    setNameError(false)
+    setNameOpen(true)
+  }
+
+  function handleNameSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const wanted = name.trim()
+    const city = cityInput.trim()
+    // "Near me" needs no city.
+    const cityMissing = !city && location.mode === 'city'
+    setNameError(!wanted)
+    setCityError(cityMissing)
+    if (!wanted || cityMissing) {
+      ;(wanted ? cityInputRef : nameInputRef).current?.focus()
+      return
+    }
+    // No other filters: they could hide the very restaurant the diner asked for.
+    onFinish({
+      location: city ? { mode: 'city', city } : location,
+      cuisine: null,
+      name: wanted,
+      topics: [],
+    })
   }
 
   function handleCitySubmit(event: FormEvent<HTMLFormElement>) {
@@ -159,20 +249,70 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
       onClose={onClose}
       footer={
         <div className="flex flex-wrap items-center gap-3">
-          {step > 0 ? (
-            <Button variant="secondary" className="min-h-14" onClick={() => goTo(step - 1)}>
+          {step > 0 || nameOpen ? (
+            <Button
+              variant="secondary"
+              className="min-h-14"
+              onClick={() => {
+                if (nameOpen) {
+                  setNameOpen(false)
+                  setCityInput('')
+                  setCityError(false)
+                } else goTo(step - 1)
+              }}
+            >
               {t('explore.find.back')}
             </Button>
           ) : null}
-          <Button
-            className="flex-1"
-            onClick={() => (isLast ? onFinish({ location, cuisine, topics }) : goTo(step + 1))}
-          >
-            {isLast ? t('explore.find.show') : t('explore.find.next')}
-          </Button>
+          {nameOpen ? (
+            <Button key="find-name" className="flex-1" type="submit" form="find-name-form">
+              {t('explore.find.findIt')}
+            </Button>
+          ) : (
+            <Button
+              key="next"
+              className="flex-1"
+              onClick={() =>
+                isLast ? onFinish({ location, cuisine, name: '', topics }) : goTo(step + 1)
+              }
+            >
+              {isLast ? t('explore.find.show') : t('explore.find.next')}
+            </Button>
+          )}
         </div>
       }
     >
+      {nameOpen ? (
+        <form id="find-name-form" onSubmit={handleNameSubmit} noValidate className="space-y-4">
+          <h3 className="m-0 text-lg font-bold text-ink">{t('explore.find.nameQuestion')}</h3>
+          <TextField
+            id="find-name"
+            inputRef={nameInputRef}
+            label={t('explore.find.nameLabel')}
+            value={name}
+            maxLength={200}
+            onChange={(value) => {
+              setName(value)
+              setNameError(false)
+            }}
+            error={nameError ? t('explore.find.nameRequired') : null}
+          />
+          <TextField
+            id="find-name-city"
+            inputRef={cityInputRef}
+            label={t('explore.cityLabel')}
+            hint={location.mode === 'coordinates' ? t('explore.find.cityOptional') : undefined}
+            value={cityInput}
+            maxLength={120}
+            autoComplete="address-level2"
+            onChange={(value) => {
+              setCityInput(value)
+              setCityError(false)
+            }}
+            error={cityError ? t('explore.cityRequired') : null}
+          />
+        </form>
+      ) : (
       <div className="space-y-4">
         <div className="space-y-1">
           <div aria-hidden="true" className="mb-3 flex gap-1.5">
@@ -263,6 +403,9 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
                 {t('explore.find.otherCity')}
               </Button>
             )}
+            <Button variant="ghost" fullWidth className="!mt-0 underline" onClick={openName}>
+              {t('explore.find.knowName')}
+            </Button>
           </>
         ) : null}
 
@@ -310,6 +453,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
 
         {stepName === 'access' ? <div>{topicRows(ACCESS_TOPICS)}</div> : null}
       </div>
+      )}
     </Dialog>
   )
 }

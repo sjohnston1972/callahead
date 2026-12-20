@@ -128,6 +128,12 @@ test('the find steps fit a phone, also a small one with double text size', async
     await page.evaluate((size) => (document.documentElement.style.fontSize = size), text)
     await page.getByRole('button', { name: 'Find a restaurant' }).click()
     const dialog = page.getByRole('dialog', { name: 'Find a restaurant' })
+    await dialog.getByRole('button', { name: 'I know the name' }).click()
+    await expect(dialog.getByLabel('Restaurant name')).toBeInViewport({ ratio: 1 })
+    expect(
+      (await new AxeBuilder({ page }).include('[role=dialog]').analyze()).violations,
+    ).toEqual([])
+    await dialog.getByRole('button', { name: 'Back' }).click()
     for (let step = 1; step <= 4; step++) {
       await expect(dialog.getByRole('heading', { level: 3 })).toContainText(`Step ${step} of 4`)
       const forward = dialog.getByRole('button', { name: step === 4 ? 'Show restaurants' : 'Next' })
@@ -155,4 +161,15 @@ test('the find steps fit a phone, also a small one with double text size', async
     }
     await expect(dialog).toBeHidden()
   }
+})
+
+test('a restaurant can be found by name with the keyboard', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Find a restaurant' }).click()
+  await page.getByRole('button', { name: 'I know the name' }).click()
+  await page.keyboard.type('Oliveira')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('link', { name: /Taberna Oliveira/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /Casa Lima/ })).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Find a restaurant' })).toBeFocused()
 })

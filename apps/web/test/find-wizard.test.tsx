@@ -137,6 +137,65 @@ describe('Find a restaurant', () => {
     )
   })
 
+  it('finds one restaurant by name, without filters that could hide it', async () => {
+    const { user, button, dialog, tap } = await openWizard()
+    // Filters from an earlier search must not stay behind.
+    for (const name of ['Lisbon', 'Seafood']) await tap(name)
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Peanuts' }))
+    for (const name of ['Next', 'Show restaurants']) await tap(name)
+    await waitFor(() => expect(requests).toHaveLength(2))
+
+    await user.click(button)
+    const again = within(screen.getByRole('dialog', { name: 'Find a restaurant' }))
+    await user.click(again.getByRole('button', { name: 'I know the name' }))
+    const field = again.getByLabelText('Restaurant name')
+    expect(field).toHaveFocus()
+    expect(again.getByLabelText('City')).toHaveValue('Lisbon')
+    await user.click(again.getByRole('button', { name: 'Find it' }))
+    expect(again.getByRole('alert')).toHaveTextContent('Enter the name')
+    expect(requests).toHaveLength(2)
+    await user.type(field, 'Oliveira')
+    await user.click(again.getByRole('button', { name: 'Find it' }))
+
+    await waitFor(() => expect(requests).toHaveLength(3))
+    expect(requests[2]).toEqual({ city: 'Lisbon', query: 'Oliveira', topics: [] })
+    expect(await screen.findByRole('link', { name: /Taberna Oliveira/ })).toBeVisible()
+    await waitFor(() =>
+      expect(screen.queryByRole('link', { name: /Casa Lima/ })).not.toBeInTheDocument(),
+    )
+    expect(screen.queryByRole('button', { name: 'Remove Seafood filter' })).not.toBeInTheDocument()
+
+    // The four steps replace the name again, and removing the tag shows everything.
+    await user.click(screen.getByRole('button', { name: 'Remove Oliveira filter' }))
+    expect(button).toHaveFocus()
+    expect(await screen.findByRole('link', { name: /Casa Lima/ })).toBeVisible()
+  })
+
+  it('goes back from the name to the first step, and needs no city near me', async () => {
+    setGeolocation((ok) =>
+      ok({ coords: { latitude: 38.71, longitude: -9.13 } } as GeolocationPosition),
+    )
+    const { user, dialog, tap } = await openWizard()
+    await tap('I know the name')
+    await user.clear(within(dialog).getByLabelText('City'))
+    await user.type(within(dialog).getByLabelText('Restaurant name'), 'Tejo')
+    await tap('Find it')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Enter a city name')
+    await tap('Back')
+    expect(within(dialog).getByRole('heading', { name: /Step 1 of 4/ })).toHaveFocus()
+    await tap('Near me')
+    await tap('Back')
+    await tap('I know the name')
+    expect(within(dialog).getByText('Leave this empty to look near you.')).toBeVisible()
+    await tap('Find it')
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests[1]).toEqual({
+      coordinates: { latitude: 38.71, longitude: -9.13 },
+      query: 'Tejo',
+      topics: [],
+    })
+  })
+
   it('shows the rarer allergies only when asked', async () => {
     const { dialog, tap } = await openWizard()
     await tap('Next')

@@ -18,6 +18,8 @@ export interface ExploreState {
   location: LocationSelection
   /** Chosen in the "Find a restaurant" steps. null means any food. */
   cuisine: Cuisine | null
+  /** Set only when the diner looks for one restaurant by name. Empty otherwise. */
+  name: string
   topics: Topic[]
   /** True once the user explicitly changed topics on Explore (changes stay temporary). */
   topicsCustomised: boolean
@@ -27,12 +29,13 @@ interface ExploreStateContextValue {
   state: ExploreState
   setLocation: (location: LocationSelection) => void
   setCuisine: (cuisine: Cuisine | null) => void
+  setName: (name: string) => void
   setTopics: (topics: Topic[]) => void
   /** Applies saved preference needs as a starting point without marking them customised. */
   seedTopicsFromPreferences: (topics: readonly Topic[]) => void
   removeTopic: (topic: Topic) => void
   clearFilters: () => void
-  /** Clears private filters (topics and kind of food) on sign out. */
+  /** Clears private filters (topics, kind of food and restaurant name) on sign out. */
   resetPrivateExploreState: () => void
   scrollYRef: MutableRefObject<number>
 }
@@ -40,6 +43,7 @@ interface ExploreStateContextValue {
 const INITIAL_STATE: ExploreState = {
   location: { mode: 'city', city: 'Lisbon' },
   cuisine: null,
+  name: '',
   topics: [],
   topicsCustomised: false,
 }
@@ -59,6 +63,8 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
     (cuisine: Cuisine | null) => setState((prev) => ({ ...prev, cuisine })),
     [],
   )
+
+  const setName = useCallback((name: string) => setState((prev) => ({ ...prev, name })), [])
 
   const setTopics = useCallback(
     (topics: Topic[]) =>
@@ -89,6 +95,7 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
       setState((prev) => ({
         ...prev,
         cuisine: null,
+        name: '',
         topics: [],
         topicsCustomised: true,
       })),
@@ -106,6 +113,7 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
         state,
         setLocation,
         setCuisine,
+        setName,
         setTopics,
         seedTopicsFromPreferences,
         removeTopic,

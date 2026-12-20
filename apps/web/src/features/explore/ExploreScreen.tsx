@@ -44,6 +44,7 @@ export function ExploreScreen() {
     state,
     setLocation,
     setCuisine,
+    setName,
     setTopics,
     seedTopicsFromPreferences,
     removeTopic,
@@ -71,6 +72,7 @@ export function ExploreScreen() {
   const chipRemoveRefs = useRef<Map<Topic, HTMLButtonElement>>(new Map())
 
   const searchRequest: SearchRequest = useMemo(() => {
+    const query = state.name || (state.cuisine ? CUISINES[state.cuisine] : '')
     return {
       ...(state.location.mode === 'city'
         ? { city: state.location.city }
@@ -80,10 +82,10 @@ export function ExploreScreen() {
               longitude: state.location.longitude,
             },
           }),
-      ...(state.cuisine ? { query: CUISINES[state.cuisine] } : {}),
+      ...(query ? { query } : {}),
       topics: state.topics,
     }
-  }, [state.cuisine, state.location, state.topics])
+  }, [state.cuisine, state.location, state.name, state.topics])
 
   const searchRequestKey = useMemo(() => JSON.stringify(searchRequest), [searchRequest])
 
@@ -178,7 +180,9 @@ export function ExploreScreen() {
 
   const locationLabel = state.location.mode === 'city' ? state.location.city : t('explore.nearMe')
 
-  const hasActiveFilters = state.cuisine !== null || state.topics.length > 0
+  const hasActiveFilters = state.cuisine !== null || state.name !== '' || state.topics.length > 0
+  // One tag shows what was looked for: a restaurant name or a kind of food.
+  const foodLabel = state.name || (state.cuisine ? t(`cuisines.${state.cuisine}`) : '')
   const showMedicationWarning = hasSevereAllergyTopic(state.topics)
 
   const results = useMemo(() => {
@@ -263,14 +267,16 @@ export function ExploreScreen() {
     void searchQuery.fetchNextPage()
   }
 
-  function handleRemoveCuisine() {
+  function handleRemoveFood() {
     findButtonRef.current?.focus()
     setCuisine(null)
+    setName('')
   }
 
   function handleFindFinished(choices: FindChoices) {
     setLocation(choices.location)
     setCuisine(choices.cuisine)
+    setName(choices.name)
     // Untouched saved needs stay "saved needs" instead of becoming a temporary change.
     if (choices.topics.join() !== state.topics.join()) setTopics(choices.topics)
     setFindOpen(false)
@@ -368,13 +374,13 @@ export function ExploreScreen() {
             <span>{t('layout.topics')}</span>
           </Button>
 
-          {state.cuisine ? (
+          {foodLabel ? (
             <span className="ca-chip ca-selected inline-flex min-h-12 items-center gap-1 rounded-full border border-selected-text/35 bg-selected pl-4 pr-1 text-sm font-bold text-selected-text">
-              <span>{t(`cuisines.${state.cuisine}`)}</span>
+              <span>{foodLabel}</span>
               <button
                 type="button"
-                onClick={handleRemoveCuisine}
-                aria-label={t('explore.removeTopic', { label: t(`cuisines.${state.cuisine}`) })}
+                onClick={handleRemoveFood}
+                aria-label={t('explore.removeTopic', { label: foodLabel })}
                 className="inline-flex min-h-12 min-w-12 cursor-pointer items-center justify-center rounded-full text-selected-text hover:bg-selected-text/10"
               >
                 <CloseIcon size={16} />
@@ -677,7 +683,7 @@ export function ExploreScreen() {
 
       {findOpen ? (
         <FindWizard
-          initial={{ location: state.location, cuisine: state.cuisine, topics: state.topics }}
+          initial={{ location: state.location, cuisine: state.cuisine, name: state.name, topics: state.topics }}
           onFinish={handleFindFinished}
           onClose={() => setFindOpen(false)}
         />
