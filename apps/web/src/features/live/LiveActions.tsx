@@ -32,6 +32,25 @@ export function LiveActions({
     setEndDialogOpen,
   } = model
   if (!call) return null
+
+  const latestFollowUp = call.followUps.at(-1) ?? null
+  const showInlineStatus =
+    latestFollowUp !== null &&
+    !followUpError &&
+    (latestFollowUp.status === 'sending' ||
+      latestFollowUp.status === 'accepted' ||
+      latestFollowUp.status === 'failed' ||
+      (latestFollowUp.status === 'spoken' && followUpText.trim().length === 0))
+  const inlineStatusText = showInlineStatus
+    ? latestFollowUp.status === 'sending'
+      ? t('live.followUpInlineSending')
+      : latestFollowUp.status === 'accepted'
+        ? t('live.followUpInlineAccepted')
+        : latestFollowUp.status === 'spoken'
+          ? t('live.followUpInlineSpoken')
+          : t('live.followUpInlineFailed')
+    : null
+
   return (
     <StickyActions
       live
@@ -92,18 +111,30 @@ export function LiveActions({
                 {sending ? t('live.followUpSending') : t('live.followUpSend')}
               </Button>
             </div>
-            <div className="py-[12px] text-xs leading-4">
-              <span id="follow-up-count" className="font-semibold tabular-nums">
-                {t('live.followUpCountShort', {
-                  count: followUpText.length,
-                  max: FOLLOW_UP_MAX_LENGTH,
-                })}
-              </span>
-              <span id="follow-up-hint" className={canSendFollowUp ? 'sr-only' : 'ml-2 text-ink'}>
-                {canSendFollowUp
-                  ? t('live.followUpHint', { max: FOLLOW_UP_MAX_LENGTH })
-                  : t('live.followUpUnavailable')}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-[12px] text-xs leading-4">
+              <div>
+                <span id="follow-up-count" className="font-semibold tabular-nums">
+                  {t('live.followUpCountShort', {
+                    count: followUpText.length,
+                    max: FOLLOW_UP_MAX_LENGTH,
+                  })}
+                </span>
+                <span id="follow-up-hint" className={canSendFollowUp ? 'sr-only' : 'ml-2 text-ink'}>
+                  {canSendFollowUp
+                    ? t('live.followUpHint', { max: FOLLOW_UP_MAX_LENGTH })
+                    : t('live.followUpUnavailable')}
+                </span>
+              </div>
+              {inlineStatusText ? (
+                <span
+                  data-testid="follow-up-inline-status"
+                  className={`font-semibold ${
+                    latestFollowUp?.status === 'failed' ? 'text-destructive' : 'text-action'
+                  }`}
+                >
+                  {inlineStatusText}
+                </span>
+              ) : null}
             </div>
           </form>
           </section>

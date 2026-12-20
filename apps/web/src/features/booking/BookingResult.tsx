@@ -6,6 +6,7 @@ import { formatBookingDateInWords, formatVenueTimeZoneShort } from './bookingFor
 export interface BookingResultProps {
   booking: BookingDetails
   timeZone: string
+  isDemo?: boolean
 }
 
 /**
@@ -13,7 +14,7 @@ export interface BookingResultProps {
  * handling every BookingStatus, all 11 BookingReason values, late warnings
  * (always first, with tel: link), note confirmation, and confirmation email status.
  */
-export function BookingResult({ booking, timeZone }: BookingResultProps) {
+export function BookingResult({ booking, timeZone, isDemo = false }: BookingResultProps) {
   const { t } = useTranslation()
   const formattedDate = formatBookingDateInWords(booking.date)
   const zoneShort = formatVenueTimeZoneShort(timeZone, booking.date, booking.time)
@@ -131,7 +132,9 @@ export function BookingResult({ booking, timeZone }: BookingResultProps) {
                   ? t('booking.result.emailSent')
                   : booking.emailStatus === 'failed'
                     ? t('booking.result.emailFailed')
-                    : t('booking.result.emailNoAddress')}
+                    : isDemo
+                      ? t('booking.result.emailNoAddressDemo')
+                      : t('booking.result.emailNoAddress')}
             </p>
           ) : null}
 

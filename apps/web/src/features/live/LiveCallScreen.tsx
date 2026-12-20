@@ -3,6 +3,7 @@ import { LiveTranscript } from './LiveTranscript'
 import { useLiveConnection } from './useLiveConnection'
 import { LanguageFlag } from '../../ui'
 import { useMutation } from '@tanstack/react-query'
+import type { TFunction } from 'i18next'
 import { useCallback, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
@@ -25,6 +26,7 @@ import {
   formatElapsedSeconds,
   formatLanguageName,
   formatLocalDateTime,
+  formatWait,
   generateClientId,
 } from '../../lib/format'
 import {
@@ -33,6 +35,7 @@ import {
   Dialog,
   EmptyState,
   ErrorNotice,
+  getLoadErrorMessage,
   LinkButton,
   PhoneIcon,
   StatusBadge,
@@ -56,6 +59,33 @@ function isDefiniteFollowUpRejection(error: unknown): boolean {
     return true
   }
   return false
+}
+
+function getFollowUpRejectionMessage(error: unknown, t: TFunction): string {
+  if (error instanceof ApiError) {
+    if (error.code === 'rate_limited') {
+      return error.retryAfterSeconds
+        ? t('live.followUpRateLimited', { wait: formatWait(error.retryAfterSeconds) })
+        : t('live.followUpRateLimitedGeneric')
+    }
+    if (error.status === 409 || error.code === 'conflict') {
+      return t('live.followUpNotConnectedError')
+    }
+    if (error.status === 401 || error.code === 'sign_in_required') {
+      return t('errors.signInRequired')
+    }
+    if (error.status === 403) {
+      return error.sessionRefreshed ? t('errors.sessionRefreshedRetry') : t('errors.forbidden')
+    }
+    const trimmed = error.message.trim()
+    if (trimmed && !/^Request failed with status \d+$/.test(trimmed)) {
+      return trimmed
+    }
+    if (error.status === 400 || error.code === 'invalid_request') {
+      return t('live.followUpInvalidError')
+    }
+  }
+  return t('live.followUpStatusNotSent')
 }
 
 /**
@@ -102,6 +132,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
     announcementsPaused,
     captionAnnouncements,
     stateAnnouncement,
+    followUpAnnouncement,
     elapsedSeconds,
     followUpText,
     setFollowUpText,
@@ -206,12 +237,13 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
       }
 
       if (isDefiniteFollowUpRejection(error)) {
-        dispatch({ type: 'follow_up_not_sent', clientMessageId: vars.clientMessageId })
-        if (error instanceof ApiError && error.status === 403 && error.sessionRefreshed) {
-          setFollowUpError(t('errors.sessionRefreshedRetry'))
-          return
-        }
-        setFollowUpError(t('live.followUpStatusNotSent'))
+        const reason = getFollowUpRejectionMessage(error, t)
+        dispatch({
+          type: 'follow_up_not_sent',
+          clientMessageId: vars.clientMessageId,
+          reason,
+        })
+        setFollowUpError(reason)
         return
       }
 
@@ -507,7 +539,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
 
               <ErrorNotice
                 title={t('live.errorTitle')}
-                message={isUnauthorized ? t('errors.signInRequired') : t('live.errorTitle')}
+                message={getLoadErrorMessage(snapshotQuery.error, t)}
                 action={
                   isUnauthorized ? (
                     <LinkButton to={buildSignInPath(`/calls/${callId}/live`)} variant="primary">
@@ -587,6 +619,18 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
         className="sr-only"
       >
         {stateAnnouncement}
+      </div>
+
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="live-followup-announcements"
+        className="sr-only"
+      >
+        {followUpAnnouncement ? (
+          <span key={followUpAnnouncement.id}>{followUpAnnouncement.text}</span>
+        ) : null}
       </div>
 
       <div className={'ca-live-shell flex-1 px-5 ' + (composerOpen ? 'composing' : '')}>

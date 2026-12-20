@@ -1,7 +1,7 @@
 import type { useLiveConnection } from './useLiveConnection'
 import { TopicIcon, TopicRow } from '../../ui'
 import { TOPICS } from '@callahead/contract'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { formatLanguageName } from '../../lib/format'
 import { AlertIcon, Button, ErrorNotice, InfoIcon, StatusBadge } from '../../ui'
 import { type LiveFollowUpItem } from './liveCallReducer'
@@ -29,6 +29,8 @@ export function LiveTranscript({
     userScrolledUp,
     hasUnreadCaptions,
     captionsScrollRef,
+    composerOpen,
+    followUpError,
     isTerminal,
     terminalSnapshotLoaded,
     fetchTerminalSnapshot,
@@ -39,9 +41,40 @@ export function LiveTranscript({
   const [answersOpen, setAnswersOpen] = useState(
     () => window.matchMedia?.('(min-width: 1100px)').matches ?? false,
   )
+  const answersColumnRef = useRef<HTMLDivElement>(null)
+  const [answersScrollable, setAnswersScrollable] = useState(false)
+
   useEffect(() => {
     if (isTerminal) setAnswersOpen(true)
   }, [isTerminal])
+
+  const findingsCount = call?.findings.length ?? 0
+  const followUpsCount = call?.followUps.length ?? 0
+
+  // Allow keyboard focus on the answers column ONLY when it actually scrolls (#18).
+  useLayoutEffect(() => {
+    const el = answersColumnRef.current
+    if (!el) return
+
+    const updateScrollable = () => {
+      const style = window.getComputedStyle(el)
+      const overflowY = style.overflowY
+      const canScrollY = overflowY === 'auto' || overflowY === 'scroll'
+      const overflows = el.scrollHeight > el.clientHeight + 1
+      setAnswersScrollable(canScrollY && overflows)
+    }
+
+    updateScrollable()
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateScrollable)
+    observer?.observe(el)
+    window.addEventListener('resize', updateScrollable)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', updateScrollable)
+    }
+  }, [answersOpen, findingsCount, followUpsCount, isTerminal, terminalSnapshotLoaded, terminalRefreshStatus])
+
   if (!call) return null
   function getFollowUpStatusLabel(status: LiveFollowUpItem['status']): string {
     switch (status) {
@@ -65,7 +98,7 @@ export function LiveTranscript({
   return (
     <div className="ca-live-columns">
       {/* Left column: Live captions */}
-      <section aria-labelledby="live-captions-heading" className="min-w-0 space-y-1.5 sm:space-y-2">
+      <section className="min-w-0 space-y-1.5 sm:space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="live-captions-heading" className="m-0 text-base font-bold text-ink sm:text-lg">
             {t('live.captionsHeading')}
@@ -93,8 +126,9 @@ export function LiveTranscript({
             ref={captionsScrollRef}
             onScroll={handleCaptionsScroll}
             data-testid="captions-scroll-region"
+            role="region"
             tabIndex={0}
-            aria-label={t('live.captionsHeading')}
+            aria-labelledby="live-captions-heading"
             className="ca-card ca-live-captions-box relative space-y-2.5 overflow-y-auto rounded-2xl border border-border-subtle bg-surface p-3 sm:space-y-3 sm:p-4"
           >
             {call.captions.length === 0 ? (
@@ -208,9 +242,16 @@ export function LiveTranscript({
       </section>
 
       {/* Right column (side-by-side on 1100px+): Answers so far / Checked answers + sent follow-up questions */}
-      <div tabIndex={0} className="ca-live-answers-column min-w-0 space-y-4 rounded-2xl">
+      <div
+        ref={answersColumnRef}
+        data-testid="live-answers-column"
+        role="region"
+        aria-label={isTerminal ? t('live.findingsCheckedHeading') : t('live.findingsSoFarHeading')}
+        tabIndex={answersScrollable ? 0 : undefined}
+        className="ca-live-answers-column min-w-0 space-y-4 rounded-2xl"
+      >
         {isTerminal && !terminalSnapshotLoaded ? (
-          <section aria-labelledby="findings-terminal-status-heading" className="space-y-2.5">
+          <div className="space-y-2.5">
             <div className="ca-band rounded-xl bg-section-band px-4 py-2">
               <h2
                 id="findings-terminal-status-heading"
@@ -234,7 +275,7 @@ export function LiveTranscript({
                 </p>
               </div>
             )}
-          </section>
+          </div>
         ) : hasAnswersToShow ? (
           <details
             open={answersOpen}
@@ -342,7 +383,13 @@ export function LiveTranscript({
                       ) : (
                         <InfoIcon size={14} className="text-action" />
                       )}
-                      <span>{getFollowUpStatusLabel(item.status)}</span>
+                      <span>
+                        {item.status === 'not_sent' &&
+                        item.reason &&
+                        (!composerOpen || followUpError !== item.reason)
+                          ? item.reason
+                          : getFollowUpStatusLabel(item.status)}
+                      </span>
                     </span>
 
                     {item.status === 'uncertain' && canSendFollowUp && item.text ? (

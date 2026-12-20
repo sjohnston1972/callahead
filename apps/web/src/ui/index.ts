@@ -2,7 +2,7 @@ export { Button, LinkButton, type ButtonProps, type ButtonVariant, type LinkButt
 export { CheckboxRow, type CheckboxRowProps } from './CheckboxRow'
 export { Dialog, type DialogProps } from './Dialog'
 export { EmptyState, type EmptyStateProps } from './EmptyState'
-export { ErrorNotice, type ErrorNoticeProps } from './ErrorNotice'
+export { ErrorNotice, getLoadErrorMessage, type ErrorNoticeProps } from './ErrorNotice'
 export { EvidenceRow, type EvidenceRowProps } from './EvidenceRow'
 export { RestaurantPhoto, type RestaurantPhotoProps } from './RestaurantPhoto'
 export { SourceLink, type SourceLinkProps } from './SourceLink'

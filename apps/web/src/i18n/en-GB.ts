@@ -10,6 +10,8 @@ export const enGB = {
     findBody: 'See places near you and what their websites say about allergies.',
     callTitle: 'Our assistant phones them',
     callBody:
+      'You pick the questions. A computer assistant asks the staff, in their own language.',
+    callBodyWithBooking:
       'You pick the questions. A computer assistant asks the staff, in their own language. It can ask for a table too.',
     readTitle: 'Read the answers',
     readBody: 'Follow the call as it happens, in your language. Then keep a short summary.',
@@ -249,7 +251,8 @@ export const enGB = {
     googleYes: 'Listed as available',
     googleNo: 'Listed as not available',
     googleUnknown: 'Not listed on Google',
-    stillUnansweredHeading: 'Still unanswered',
+    stillUnansweredHeading: 'Still to check',
+    stillToCheckHint: 'Tick what you want us to ask.',
     stillUnansweredDescription: 'Topics without a confirmed, up-to-date staff answer yet.',
     mentionedOnWebsiteNotConfirmed: 'Mentioned on the website. Not confirmed by staff.',
     callAhead: 'Call Ahead',
@@ -280,6 +283,10 @@ export const enGB = {
     sessionInitFailed: 'Could not start a session with CallAhead. Please try again.',
     sessionRefreshedRetry:
       'Your session expired and has been refreshed. Press the button again to continue.',
+    offlineBody: 'You appear to be offline. Check your internet connection and try again.',
+    connectionFailedBody:
+      'Could not connect to CallAhead. Check your internet connection and try again.',
+    loadFailedGeneric: 'Something went wrong while loading this page. Try again.',
   },
   activeCall: {
     banner: 'A call is in progress.',
@@ -341,7 +348,7 @@ export const enGB = {
       'Confirm that you have seen the recent phone report before starting another call.',
     viewBranchReportLink: 'View full website check and reports',
     viewSavedDetailsLink: 'See saved details on the restaurant page',
-    suggestedHeading: 'Still unanswered at {{name}}',
+    suggestedHeading: 'Still to check at {{name}}',
     suggestedDescription:
       'Choose any suggested topic below to include it in this call.',
     suggestedAddAll: 'Select all suggested',
@@ -362,7 +369,9 @@ export const enGB = {
       'Do not include your name, phone number or other personal details. Up to {{max}} characters.',
     characterCount: '{{count}} / {{max}} characters',
     introduceHeading: 'How should we introduce you?',
-    introduceHint: 'The agent never shares your name or contact details.',
+    introduceHint: 'The assistant never shares your name or contact details.',
+    introduceHintWithBooking:
+      'The assistant never shares your name or contact details while asking your questions. They are shared only if you say yes to a table that the restaurant offers.',
     introduceJustCustomer: 'Just "a customer"',
     introduceCannotPhone: 'A customer who cannot make phone calls',
     introduceLanguageBarrier: 'A customer who does not speak the language',
@@ -461,6 +470,18 @@ export const enGB = {
     typeQuestionButton: 'Type a question',
     followUpSend: 'Send',
     followUpSending: 'Sending...',
+    followUpInlineSending: 'Sending your question...',
+    followUpInlineAccepted: 'Sent. Waiting for a pause.',
+    followUpInlineSpoken: 'Asked staff.',
+    followUpInlineFailed: 'Could not be asked on the call.',
+    followUpAnnouncementAccepted: 'Question sent. Waiting for a pause to ask.',
+    followUpAnnouncementSpoken: 'Question asked on the call.',
+    followUpAnnouncementFailed: 'Question could not be asked on the call.',
+    followUpRateLimited: 'Too many questions. Wait {{wait}} and try again.',
+    followUpRateLimitedGeneric: 'Too many questions. Wait a moment and try again.',
+    followUpNotConnectedError:
+      'The call is no longer connected, so this question was not sent.',
+    followUpInvalidError: 'Change your question and try again.',
     followUpSentHeading: 'Your follow-up questions',
     followUpStatusSending: 'Sending...',
     followUpStatusAccepted: 'Accepted. Waiting for a pause to ask.',
@@ -696,6 +717,9 @@ export const enGB = {
     howItWorksHeading: 'How this demo works',
     howItWorksBody:
       'When a demo call starts, your phone will ring in a few seconds. Answer as staff at Casa Lima (demo). Follow live translated captions on screen and type a follow-up question during the call.',
+    phoneInHeading: 'Or ring us and play the restaurant.',
+    phoneInBody:
+      'The assistant asks its questions. Stay on the line after its goodbye to hear what the diner would see.',
     ideasHeading: 'Ideas for what to answer',
     idea1:
       'Say peanuts are used in one dessert, grilled dishes can be made without them, and you are not sure about the fryer.',
@@ -928,7 +952,9 @@ export const enGB = {
       emailSending: 'We will email you a confirmation shortly.',
       emailSent: 'We have emailed your confirmation to your account address.',
       emailFailed: 'We could not send the email. Keep a note of these booking details.',
-      emailNoAddress: 'No confirmation email is sent for demo calls.',
+      emailNoAddressDemo: 'No confirmation email is sent for demo calls.',
+      emailNoAddress:
+        'No confirmation email was sent because there is no email address on this account. Keep a note of these booking details.',
       captionsDeletedNotice: 'We deleted this part of the call to protect your details.',
       reasons: {
         full: 'The restaurant said they have no tables free for that time.',

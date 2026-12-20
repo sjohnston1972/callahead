@@ -221,7 +221,7 @@ export function SavedScreen() {
           <div className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-4">
             <p className="m-0 text-sm text-ink-secondary">{t('saved.pastSummariesGuestBody')}</p>
             <div className="flex flex-wrap gap-2.5">
-              <LinkButton to={buildSignInPath('/saved')} variant="ghost">
+              <LinkButton to={buildSignInPath('/saved')} variant="primary">
                 {t('common.signIn')}
               </LinkButton>
               <LinkButton to="/calls" variant="secondary">

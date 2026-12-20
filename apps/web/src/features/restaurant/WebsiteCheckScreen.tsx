@@ -43,6 +43,7 @@ import {
   EmptyState,
   ErrorNotice,
   EvidenceRow,
+  getLoadErrorMessage,
   InfoIcon,
   LinkButton,
   PhoneIcon,
@@ -287,18 +288,13 @@ export function WebsiteCheckScreen() {
   const handleClosePdfDialog = useCallback(() => setPdfDialogOpen(false), [])
 
   function getBranchErrorDetails(error: unknown): ActionErrorState {
-    if (error instanceof ApiError) {
-      if (error.status === 401 || error.code === 'sign_in_required') {
-        return { message: t('errors.signInRequired'), requiresSignIn: true }
-      }
-      if (error.status === 403 || error.code === 'not_allowed') {
-        return { message: t('errors.forbidden'), requiresSignIn: false }
-      }
-      if (error.message) {
-        return { message: error.message, requiresSignIn: false }
-      }
+    const requiresSignIn =
+      error instanceof ApiError &&
+      (error.status === 401 || error.code === 'sign_in_required')
+    return {
+      message: getLoadErrorMessage(error, t),
+      requiresSignIn,
     }
-    return { message: t('restaurant.errorTitle'), requiresSignIn: false }
   }
 
   const isCheckingActive =
@@ -668,13 +664,18 @@ export function WebsiteCheckScreen() {
       </section>
       ) : null}
 
-      {/* Still unanswered summary */}
+      {/* Still to check summary */}
       {unansweredTopics.length > 0 ? (
         <section aria-labelledby="still-unanswered-heading" className="mt-6">
-          <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+          <div className="ca-band flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 rounded-xl bg-section-band px-4 py-2.5">
             <h2 id="still-unanswered-heading" className="m-0">
               {t('restaurant.stillUnansweredHeading')}
             </h2>
+            {!isDemoSessionOrBranch ? (
+              <p className="m-0 text-sm text-ink-secondary">
+                {t('restaurant.stillToCheckHint')}
+              </p>
+            ) : null}
           </div>
           {isDemoSessionOrBranch ? (
             <>

@@ -42,7 +42,7 @@ test('phone shell on every route and a compact five-topic call', async ({ page }
     await checkShell(page)
   }
   await page.evaluate(() => scrollTo(0, 0))
-  const unanswered = page.getByRole('region', { name: 'Still unanswered' })
+  const unanswered = page.getByRole('region', { name: 'Still to check' })
   await expect(unanswered.getByRole('heading')).toBeInViewport({ ratio: 1 })
   const first = unanswered.locator('label.topic-row').first()
   await expect(first).toBeInViewport({ ratio: 1 })

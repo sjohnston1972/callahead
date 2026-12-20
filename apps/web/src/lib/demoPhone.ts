@@ -1,5 +1,14 @@
 import { PhoneNumberSchema } from '@callahead/contract'
 
+/**
+ * Inbound Twilio numbers for the phone-in demo (SPEC section 12.1a).
+ * Judges can ring either number directly and play the restaurant without a demo code.
+ */
+export const DEMO_PHONE_IN_NUMBERS = [
+  { label: '+44 141 673 6572 (UK)', href: 'tel:+441416736572' },
+  { label: '+1 656 219 4594 (US)', href: 'tel:+16562194594' },
+] as const
+
 export type DemoCountryKey =
   | 'GB'
   | 'US_CA'

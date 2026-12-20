@@ -264,6 +264,30 @@ export function checkBookingDateTime(
   return 'ok'
 }
 
+/**
+ * Decides whether a server booking date/time rejection belongs to the date or time input (#22).
+ * Prefers explicit server wording when it names only date or only time; otherwise checks whether
+ * the submitted date itself is outside [today, +90 days] in the restaurant's local time zone.
+ */
+export function resolveBookingDateTimeErrorField(
+  booking: { date: string; time: string },
+  timeZone: string,
+  message: string,
+  nowMs: number = Date.now(),
+): 'date' | 'time' {
+  const mentionsDate = /\bdate\b|\b90\b/i.test(message)
+  const mentionsTime = /\btime\b|\bsoon\b|\blater\b/i.test(message)
+
+  if (mentionsDate && !mentionsTime) return 'date'
+  if (mentionsTime && !mentionsDate) return 'time'
+
+  const dateCheck = checkBookingDateTime(booking.date, '12:00', timeZone, nowMs)
+  if (dateCheck === 'invalid_date' || dateCheck === 'too_far') return 'date'
+  const { minDate, maxDate } = getBookingDateBounds(timeZone, nowMs)
+  if (booking.date < minDate || booking.date > maxDate) return 'date'
+  return 'time'
+}
+
 /** Suggests a valid future default date and time (19:00) in the restaurant's local time zone. */
 export function getDefaultBookingDateTime(
   timeZone: string,

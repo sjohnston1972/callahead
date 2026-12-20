@@ -30,6 +30,7 @@ import {
   CheckIcon,
   EmptyState,
   ErrorNotice,
+  getLoadErrorMessage,
   InfoIcon,
   LinkButton,
   StatusBadge,
@@ -318,7 +319,7 @@ export function ShareReportScreen() {
           ) : (
             <ErrorNotice
               title={t('share.errorTitle')}
-              message={isUnauthorized ? t('errors.signInRequired') : t('share.errorTitle')}
+              message={getLoadErrorMessage(snapshotQuery.error, t)}
               action={
                 isUnauthorized ? (
                   <LinkButton to={buildSignInPath(`/calls/${callId}/share`)} variant="primary">
