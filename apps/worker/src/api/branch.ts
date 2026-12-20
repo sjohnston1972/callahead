@@ -99,7 +99,8 @@ export async function correct(env: Env, id: string, ip: string, user: string | n
     : targetId === undefined || targetId === id
   if (!valid) throw new Failure('invalid_request')
   const correction = CorrectionSchema.parse({ ...data, id: crypto.randomUUID(), createdAt: iso() })
-  await env.DB.prepare(`INSERT INTO community_corrections(id,venue_id,user_id,target_type,target_id,topic,text,created_at)
-    VALUES(?,?,?,?,?,?,?,?)`).bind(correction.id,id,user,targetType,targetId ?? null,topic ?? null,text,correction.createdAt).run()
+  // Anybody can send one, without an account. It stays hidden until we have read it: a false "peanut free" could hurt someone.
+  await env.DB.prepare(`INSERT INTO community_corrections(id,venue_id,user_id,target_type,target_id,topic,text,created_at,hidden)
+    VALUES(?,?,?,?,?,?,?,?,1)`).bind(correction.id,id,user,targetType,targetId ?? null,topic ?? null,text,correction.createdAt).run()
   return Response.json(correction, { status: 201 })
 }

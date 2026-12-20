@@ -712,9 +712,9 @@ it('honours do_not_call, excludes demos, withdrawn and private fields, and accep
   await Promise.all(pending)
   expect(detail.calling).toEqual({ reason:'do_not_call', available:false, lastPhoneCheckAt:date })
   expect(detail.reports.map(r=>r.id)).toEqual(['public'])
-  expect(detail.corrections).toMatchObject([data])
-  sql.exec('UPDATE community_corrections SET hidden=1')
-  expect((await (await request(path)).json()).corrections).toEqual([])
+  expect(detail.corrections).toEqual([]) // nobody sees a message before we have read it
+  sql.exec('UPDATE community_corrections SET hidden=0')
+  expect((await (await request(path)).json()).corrections).toMatchObject([data])
 })
 
 it('says partly checked when something was read but not everything, and does not check again for a month', async () => {

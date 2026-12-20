@@ -456,7 +456,7 @@ The confirmation before "Start call" shows quota use, for example "Uses 1 of you
 | Method and path | Purpose |
 |---|---|
 | GET /api/v1/photos/:ref | Photo proxy with attribution in headers |
-| POST /api/v1/restaurants/:id/corrections | Community error report |
+| POST /api/v1/restaurants/:id/corrections | Community error report. Stays hidden until we have read it |
 | POST /api/v1/demo/calls | Demo call (same body as POST /calls plus phone number and answer language) |
 | POST /api/v1/auth/magic-link, GET /api/v1/auth/verify, POST /api/v1/auth/logout | Sign-in |
 | POST /api/v1/auth/demo-code | Exchange the demo access code for a demo session |
