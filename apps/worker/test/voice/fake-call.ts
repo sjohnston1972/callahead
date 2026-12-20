@@ -69,6 +69,7 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
     DB: database,
     ANTHROPIC_API_KEY: 'test',
     CALL_MODEL: 'claude-haiku-5-5',
+    BOOKING_MODEL: 'claude-sonnet-5-5',
     OFFLINE_MODEL: 'claude-sonnet-5-5',
     MAX_CALL_SECONDS: '300',
     CAPTION_RETENTION_DAYS: '30',

@@ -3,7 +3,6 @@ import {
   DemoBookingRequestSchema,
   PersonNameSchema,
   PhoneNumberSchema,
-  TOPICS,
   type BookingRequest,
   type DemoBookingRequest,
   type Topic,
@@ -278,57 +277,15 @@ export function getDefaultBookingDateTime(
 }
 
 /**
- * Generates neutral, factual wording for the restaurant note from the chosen topics.
- * Never adds medical diagnoses, severity, or food-safety claims.
+ * The first words of the note for the restaurant: only what the diner needs at the table.
+ * What they want to know is asked in the call, so it is not a message for staff. An allergy
+ * is health information that would stand beside their name, so only they can add it.
  */
 export function generateDefaultBookingNote(selectedTopics: readonly Topic[]): string {
-  if (selectedTopics.length === 0) return ''
-
-  const questionLabels: string[] = []
-  let needsStepFree = false
-  let needsToilet = false
-  let asksDoors = false
-
-  for (const topic of selectedTopics) {
-    if (topic === 'step_free_route') {
-      needsStepFree = true
-    } else if (topic === 'accessible_toilet') {
-      needsToilet = true
-    } else if (topic === 'doors_and_steps') {
-      asksDoors = true
-    } else {
-      const label = TOPICS[topic].label
-        .replace(/\s*\(any\)/i, '')
-        .replace(/\s*\([^)]+\)/g, '')
-        .trim()
-        .toLowerCase()
-      if (label && !questionLabels.includes(label)) {
-        questionLabels.push(label)
-      }
-    }
-  }
-
-  const sentences: string[] = []
-  if (questionLabels.length > 0) {
-    const formattedList =
-      questionLabels.length === 1
-        ? questionLabels[0]
-        : `${questionLabels.slice(0, -1).join(', ')} and ${questionLabels[questionLabels.length - 1]}`
-    sentences.push(`Questions about ${formattedList}.`)
-  }
-  if (needsStepFree) {
-    sentences.push('Needs a step-free route to the table.')
-  }
-  if (needsToilet) {
-    sentences.push('Needs an accessible toilet.')
-  }
-  if (asksDoors) {
-    sentences.push('Questions about doors and steps.')
-  }
-
-  const combined = sentences.join(' ').trim()
-  if (combined.length <= BOOKING_NOTE_MAX) return combined
-  return `${combined.slice(0, BOOKING_NOTE_MAX - 1).trimEnd()}.`
+  const needs: string[] = []
+  if (selectedTopics.includes('step_free_route')) needs.push('Needs a step-free route to the table.')
+  if (selectedTopics.includes('accessible_toilet')) needs.push('Needs an accessible toilet.')
+  return needs.join(' ')
 }
 
 export function createInitialBookingDraft(

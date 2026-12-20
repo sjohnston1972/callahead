@@ -190,9 +190,9 @@ describe('bookingForm helpers (restaurant timezone, dates, names, neutral note)'
     }
   })
 
-  it('generates neutral default restaurant notes without medical claims or the word safe', () => {
+  it('generates neutral default restaurant notes without allergies, medical claims or the word safe', () => {
     const note = generateDefaultBookingNote(['peanuts', 'step_free_route', 'accessible_toilet'])
-    expect(note).toContain('peanuts')
+    expect(note.toLowerCase()).not.toContain('peanut')
     expect(note.toLowerCase()).toContain('step-free')
     expect(note.toLowerCase()).toContain('accessible toilet')
     expect(note.toLowerCase()).not.toContain('safe')
@@ -245,13 +245,12 @@ describe('Booking fields on Ask and Demo screens', () => {
 
     // Auto-generated note synced with selected topics
     const noteField = screen.getByLabelText('Note for the restaurant (optional)')
-    expect(noteField).toHaveValue('Questions about peanuts.')
+    // Questions are asked in the call, so they are not a message for the restaurant.
+    expect(noteField).toHaveValue('')
 
     // Adding step-free updates auto-note until diner edits it
     await user.click(screen.getByLabelText(/^Step-free route to a table/i))
-    expect(noteField).toHaveValue(
-      'Questions about peanuts. Needs a step-free route to the table.',
-    )
+    expect(noteField).toHaveValue('Needs a step-free route to the table.')
 
     // Fill booking details with an unfit note that the server will reject
     await user.type(screen.getByLabelText('First name'), 'Sam')

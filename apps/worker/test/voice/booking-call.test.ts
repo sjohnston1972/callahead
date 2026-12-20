@@ -14,7 +14,7 @@ vi.mock('../../src/api/call-store', async (original) => ({
 // ---------- A pretend Claude and Twilio ----------
 
 type Tool = { tool: string; input?: object }
-type Turn = { text?: string; tools?: Tool[] }
+type Turn = { text?: string; tools?: Tool[]; thinking?: string }
 type Request = { stream?: boolean; system: unknown; messages: unknown[]; model: string }
 
 let turns: Turn[]
@@ -28,8 +28,9 @@ let checks: string[]
 let review: object
 let twilioCalls: URLSearchParams[]
 
-function speak({ text, tools = [] }: Turn): Response {
+function speak({ text, tools = [], thinking }: Turn): Response {
   const blocks = [
+    ...(thinking ? [{ start: { type: 'thinking', thinking: '', signature: '' }, delta: { type: 'thinking_delta', thinking } }] : []),
     ...(text ? [{ start: { type: 'text', text: '' }, delta: { type: 'text_delta', text } }] : []),
     ...tools.map(({ tool, input = {} }) => ({
       start: { type: 'tool_use', id: `t${Math.random()}`, name: tool, input: {} },
@@ -330,6 +331,60 @@ describe('the tap', () => {
 })
 
 describe('after the tap', () => {
+  it('asks for the table once, and does not ask again when staff say "just a moment"', async () => {
+    const { call } = await booked()
+    expect(lastNote()).toContain('Ask staff for exactly that table')
+    turns.push({ text: 'Of course.', tools: [{ tool: 'hold' }] })
+    await call.staffSay('Just a moment please')
+    expect(lastNote()).toContain('You have already asked staff for this table')
+    expect(lastNote()).not.toContain('Ask staff for exactly that table')
+  })
+
+  it('reads the booking back once, and then only needs a yes', async () => {
+    const { call } = await booked()
+    turns.push({ text: 'So Friday at eight, two people, [NAME]. Is that right?' })
+    await call.staffSay('Yes, that works.')
+    expect(lastNote()).toContain('say the day, the time, the number of people and [NAME] yourself')
+    turns.push(AGREED)
+    await call.staffSay('Yes, that is right.')
+    expect(lastNote()).toContain('you have already read the booking back')
+    expect(lastNote()).not.toContain('say the day, the time')
+    expect(lastNote()).toContain('in this turn')
+  })
+
+  it('changes to the more careful model at the yes, and keeps none of its thinking', async () => {
+    const { call, offerId } = await offered()
+    expect(requests.at(-1)?.model).toBe('claude-haiku-5-5')
+    turns.push({ ...ASK, thinking: 'A private thought.' })
+    await tap(call, offerId)
+    await turnsDone(2)
+    expect(requests.at(-1)).toMatchObject({ model: 'claude-sonnet-5-5', thinking: { type: 'between_tools' } })
+    await vi.waitFor(() => expect(call.spoken()).toContain(LAST))
+    turns.push({ text: 'Of course.', tools: [{ tool: 'hold' }] })
+    await call.staffSay('Two ticks.')
+    expect(requests.at(-1)?.model).toBe('claude-sonnet-5-5')
+    expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain('private thought')
+    expect(call.spoken()).not.toContain('private thought')
+  })
+
+  it('asks again when staff cut the request off before the name', async () => {
+    const { call } = await booked()
+    await call.voice('on')
+    await call.relay({ type: 'interrupt', utteranceUntilInterrupt: 'They say yes' })
+    turns.push({ text: 'Of course.' })
+    await call.staffSay('Just a moment please')
+    expect(lastNote()).toContain('Ask staff for exactly that table')
+    expect(lastNote()).not.toContain('You have already asked')
+  })
+
+  it('treats the message as something to pass on, not as a question', async () => {
+    const { call } = await booked()
+    expect(lastNote()).toContain('It is not a question')
+    turns.push({ text: 'Of course.', tools: [{ tool: 'hold' }] })
+    await call.staffSay('Just a moment please')
+    expect(lastNote()).toContain('A quiet corner, please.')
+  })
+
   it('never accepts a change alone', async () => {
     const { call, offerId } = await booked()
     turns.push(

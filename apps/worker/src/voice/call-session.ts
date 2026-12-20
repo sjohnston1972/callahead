@@ -74,7 +74,7 @@ const AFTER_INTRO_MS = 1_500
 const AFTER_HELLO_MS = 4_000
 const FILLER_AFTER_MS = 1_500
 /** While we book, a reply waits for the notes. That should not make us say "one moment" every time. */
-const FILLER_WHILE_BOOKING_MS = 2_500
+const FILLER_WHILE_BOOKING_MS = 3_500
 const GIVE_UP_AFTER_MS = 6_000
 /** Staff may need time to ask the kitchen. After this we ask if they are still there. */
 const CHECK_SILENCE_MS = 30_000
@@ -1417,6 +1417,7 @@ export class CallSession implements DurableObject {
 
     // Claude writes a label such as [F1] where it asks a typed question. That is how we know it was asked.
     const removeLabels = labelRemover()
+    const model = call.booking?.tapped ? this.env.BOOKING_MODEL : this.env.CALL_MODEL
 
     try {
       await this.desk.beforeReply()
@@ -1426,10 +1427,11 @@ export class CallSession implements DurableObject {
         let newRound = true
         const stream = claude.messages.stream(
           {
-            model: this.env.CALL_MODEL,
+            model,
             max_tokens: 1000,
             // Measured on 19 Dec 2026: the first words take about 0.4 s like this, and over 1 s with thinking on.
-            thinking: { type: 'disabled' },
+            // Sonnet 5.5 refuses 'disabled'. This is its name for no thinking before the answer.
+            thinking: { type: model.includes('sonnet-5-5') ? 'between_tools' : 'disabled' },
             output_config: { effort: 'low' },
             system: [{ type: 'text', text: this.instructions(call), cache_control: { type: 'ephemeral' } }],
             tools: call.booking ? [...TOOLS, ...BOOKING_TOOLS] : TOOLS,
@@ -1460,8 +1462,10 @@ export class CallSession implements DurableObject {
         progress()
 
         this.interruptedAfter = undefined
-        if (reply.content.length === 0) throw new Error('empty reply')
-        call.history.push({ role: 'assistant', content: reply.content })
+        // Thinking may only be sent back if nothing before it has changed, but our notes change with every turn. So it is not kept.
+        const content = reply.content.filter(({ type }) => type !== 'thinking' && type !== 'redacted_thinking')
+        if (content.length === 0) throw new Error('empty reply')
+        call.history.push({ role: 'assistant', content })
         if (!newRound) speech.historyIndex = call.history.length - 1
         const refused = this.useTools(call, reply.content)
         const done = call.outcome !== undefined || this.staySilent || ((speech.text || held) !== '' && !refused)

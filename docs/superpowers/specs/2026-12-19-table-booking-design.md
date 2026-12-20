@@ -40,7 +40,7 @@ A diner with allergies or access needs has just heard that a restaurant can look
 - A tick box, "Book a table if this goes well". It is off by default and opens the booking fields.
 - Date and time are in the restaurant's time zone, in the future, at most 90 days ahead. 1 to 12 people. The phone number is in international format.
 - Text beside the fields: "We give your name and number to the restaurant only if you choose to book." and "We'll email your confirmation to (the account's address)."
-- **Note for the restaurant** (Claude Code's call): a short text that the agent passes on with the booking. It starts with neutral words from the chosen questions, such as "Questions about peanuts. Needs a step-free route to the table." The diner can change or empty it. The agent never adds a need, an allergy or how serious it is. The note is screened like a typed question.
+- **Note for the restaurant** (Claude Code's call): a short text that the agent passes on with the booking. It starts with what the diner needs at the table, such as "Needs a step-free route to the table.", and is otherwise empty. Questions are not put in it: they have been answered in the call, and on 20 December 2026 the agent asked them again because of the note. The diner can change or empty it. The agent never adds a need, an allergy or how serious it is. The note is screened like a typed question.
 - Text: "Keep this page open during the call. We can only book if you are here to say yes."
 - The confirmation step before "Start call" lists the booking details too.
 

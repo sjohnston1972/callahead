@@ -132,6 +132,7 @@ Payments, native apps, restaurant owner portal, storing call audio.
 | Database | Cloudflare D1 | Section 9 |
 | Telephony | Twilio Programmable Voice + ConversationRelay | Section 11 |
 | LLM in call | Anthropic `claude-haiku-5-5` | Lowest latency; name in config |
+| LLM while booking | Anthropic `claude-sonnet-5-5` | From the diner's yes onwards. In rehearsals on 20 December 2026, Haiku sometimes refused or accepted staff's offer without asking the diner; name in config |
 | LLM offline | Anthropic `claude-sonnet-5-5` | Website extraction, summaries, answer verification; name in config |
 | Places | Google Places API (New) | Search, details, photos, `accessibilityOptions` |
 | Website fetch | Worker `fetch`, fallback Cloudflare Browser Rendering | |

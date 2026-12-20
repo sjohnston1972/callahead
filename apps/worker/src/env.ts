@@ -8,6 +8,8 @@ export interface Env {
   BOOKINGS_ENABLED: string
   DEV_TOOLS_ENABLED: string
   CALL_MODEL: string
+  /** Talks to staff from the diner's yes onwards. Slower than CALL_MODEL, but it does not decide for the diner. */
+  BOOKING_MODEL: string
   OFFLINE_MODEL: string
   SUPPORTED_LANGUAGES: string
   USER_CALLS_PER_DAY: string

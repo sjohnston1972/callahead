@@ -229,17 +229,30 @@ export class BookingDesk {
     }
     if (booking.status === 'booking' && !booking.told) {
       const note = booking.note
-        ? ` Their message for the restaurant: ${JSON.stringify(booking.note)}. Pass on that, and nothing else about them.`
-        : ' They have no message for the restaurant.'
+        ? ` Their message for the restaurant: ${JSON.stringify(booking.note)}. It is not a question: staff only need to note it. Say it once in the whole call, and say nothing else about them.`
+        : ' They have no message for the restaurant, so do not mention one.'
+      const times = this.timesNamed({ ...call, booking })
       const other = this.otherTime({ ...call, booking }, 'staff')
-      const worse = booking.worse
-        ? ' But staff have just changed an earlier answer for the worse. So do not book: say that the customer needs to think about it and that staff should not book the table, and call finish_booking with "answer_taken_back".'
-        : this.unseen(booking)
-          ? ` But staff have just given a warning that the customer has not seen: ${JSON.stringify(this.unseen(booking))} Only the customer can decide about that. Say that you will ask them, ask staff to hold, and call propose_change in the same turn, with the warning as the condition. Do not agree to the table before that.`
-          : other
-            ? ` Staff have just said "${other}", and the customer has said yes only to ${booking.time}. If staff offer that time, or want the table back then, do not ask for it and do not agree: ask staff to hold, and call propose_change in the same turn.`
-            : ' No earlier answer has become worse. Once staff agree to this table, it is booked: thank them and call finish_booking with "agreed". Never say then that it is not booked, or that you cannot confirm it.'
-      return `BOOKING: the customer has said YES to exactly this: ${tableInWords(booking)}.${note} Ask for that, also if staff suggested another day or time before. If staff now offer something different, do not refuse it and do not accept it: the customer may well want it, and you do not know. So never say what the customer needs or would rather have, such as "a table, not stools". Ask staff to hold and call propose_change. The booking is under [NAME], so from now on say nothing about an allergy, an illness, a wheelchair or steps, except what is in their message: the customer has not agreed to have that written beside their name. You do have a phone number and the spelling of the name now. If staff ask, give them: write [PHONE] or [NAME_SPELLED].${worse}`
+      const unseen = this.unseen(booking)
+      // One next step, and at the very end. With several instructions in one note, the agent missed the one that counted.
+      let next: string
+      if (booking.worse) {
+        next = 'Do not book: staff have just changed an earlier answer for the worse. Say that the customer needs to think about it and that staff should not book the table, and call finish_booking with "answer_taken_back".'
+      } else if (unseen) {
+        next = `Staff have just given a warning that the customer has not seen: ${JSON.stringify(unseen)} Only the customer can decide about that. Say that you will ask them, ask staff to hold, and call propose_change in the same turn, with the warning as the condition. Do not agree to the table before that.`
+      } else if (other) {
+        next = `Staff have just said "${other}", and the customer has said yes only to ${booking.time}. If staff offer that time, or want the table back then, the customer decides and not you: say that you will ask them, ask staff to hold, and call propose_change in the same turn. Never turn it down.`
+      } else if (times === 0) {
+        next = 'Ask staff for exactly that table, also if they suggested another day or time before. Once they agree to it, it is booked.'
+      } else {
+        next = `${
+          times === 1
+            ? 'You have already asked staff for this table, and they heard you, so never make the request again unless they ask you to repeat it. If they only want time, in whatever words, such as "two ticks", "bear with me" or "let me grab the book", they have not answered yet: agree in two or three words, in the language of the call, and call hold. A wait such as "two minutes" is not a time or a number of people. If they agree to the table, say the day, the time, the number of people and [NAME] yourself, once, and ask if that is right. After that yes, call finish_booking with "agreed".'
+            : 'You have already asked staff for this table, and you have already read the booking back. Do not do either again, unless they ask you to repeat it or correct something. If they have just said yes without a condition, in any words, thank them, say goodbye, and call finish_booking with "agreed" and end_call with "completed" in this turn.'
+        } If they offer something else, ask them to hold and call propose_change.`
+      }
+      const clean = booking.worse || unseen || other ? '' : ' No earlier answer has become worse. Once staff have agreed, never say that it is not booked, or that you cannot confirm it.'
+      return `BOOKING: the customer has said YES to exactly this: ${tableInWords(booking)}.${note} If staff offer something different, do not refuse it and do not accept it: the customer may well want it, and you do not know. So never say what the customer needs or would rather have, such as "a table, not stools". The booking is under [NAME], so from now on say nothing about an allergy, an illness, a wheelchair or steps, except what is in their message: the customer has not agreed to have that written beside their name. You do have a phone number and the spelling of the name now. If staff ask, give them: write [PHONE] or [NAME_SPELLED].${clean}\nYOUR NEXT STEP: ${next}`
     }
     return booking.told === 'agreed' ? `BOOKING: done. ${GOODBYE}` : `BOOKING: there will be no booking. If staff may think that there is one, say clearly that there is none. ${GOODBYE}`
   }
@@ -253,6 +266,15 @@ export class BookingDesk {
   /** Did staff say this while the diner was deciding? Then neither the offer nor the yes took it into account. */
   private missing({ seen = 0, since = 0 }: StoredBooking, lines: number): boolean {
     return lines > seen && lines <= since
+  }
+
+  /**
+   * How often staff have heard the booking with its name since the diner's last yes: first when we ask for the table, then when we read it back.
+   * The note above changes with it. With the same note in every turn, the agent asked for the same thing again and again.
+   * An interrupted line keeps only what staff heard. [NAME_SPELLED] alone only answers "how do you spell that?".
+   */
+  private timesNamed({ booking, transcript }: BookingCall & { booking: StoredBooking }): number {
+    return transcript.slice(booking.since ?? 0).filter(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]')).length
   }
 
   /** A time that staff or we named last, and that the diner has not said yes to. Nobody may book that for them. */

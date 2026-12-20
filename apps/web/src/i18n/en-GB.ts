@@ -844,7 +844,7 @@ export const enGB = {
       'Demo calls use fictional contact details that cannot be edited: {{name}}, {{phone}}. No confirmation email is sent for demo calls.',
     noteLabel: 'Note for the restaurant (optional)',
     noteHint:
-      'Starts from your chosen questions. You can edit or clear it. Do not include names or contact details. Up to {{max}} characters.',
+      'We ask your questions in the call, so only add what staff should note with the booking. Do not include names or contact details. Up to {{max}} characters.',
     keepPageOpenNotice:
       'Keep this page open during the call. We can only book if you are here to say yes.',
     reviewHeading: 'Table booking (only if you say yes during the call)',

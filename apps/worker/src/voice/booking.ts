@@ -7,13 +7,17 @@ import { localMoment } from './times'
 /** What we ask the restaurant for. Staff can offer something else. */
 export type Terms = { date: string; time: string; partySize: number; condition?: string }
 
+const bare = (text: string) => text.toLowerCase().replace(/[.!\s]+$/, '')
+/** Is this warning already in the answer, word for word? A very short one always stays, because "no" may stand before it there. */
+const repeats = (answer: string, warning: string) => warning.trim().split(/\s+/).length > 3 && bare(answer).includes(bare(warning))
+
 /** What stands between the diner and an easy yes. Empty means a popup. */
 export function concerns(questions: QuestionToCheck[], reading: Language): BookingOffer['concerns'] {
   const words = RESULT_WORDS[reading]
   return questions.flatMap(({ questionId, question, draft }) => {
     const met = draft?.status === 'answered' && draft.value === 'yes'
     if (met && draft.caveats.length === 0) return []
-    const said = draft ? [...(met ? [] : [draft.text]), ...draft.caveats].join(' ') : words.unconfirmed
+    const said = !draft ? words.unconfirmed : met ? draft.caveats.join(' ') : [draft.text, ...draft.caveats.filter((caveat) => !repeats(draft.text, caveat))].join(' ')
     return [{ questionId, text: questionId === 'custom' ? `${words.youAsked(question)} ${said}` : said }]
   })
 }

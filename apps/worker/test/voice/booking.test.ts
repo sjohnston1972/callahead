@@ -25,6 +25,14 @@ describe('popup or button', () => {
     expect(texts).toEqual([['One fryer.'], ['Only the satay.'], ['All of them. Also the cake.'], ['Not sure.'], [RESULT_WORDS['en-GB'].unconfirmed]])
   })
 
+  it('does not say the same warning twice', () => {
+    const partial = finding({
+      value: 'partial', text: 'Staff said the peanut soup contains peanuts, and that all dishes can be prepared without them.',
+      caveats: ['The peanut soup contains peanuts.', 'They share one fryer.'],
+    })
+    expect(concerns([ask(partial)], 'en-GB')[0]?.text).toBe(`${partial.text} They share one fryer.`)
+  })
+
   it('says which typed question it is about', () => {
     expect(concerns([{ key: 'F1', questionId: 'custom', question: 'Parking?', draft: undefined }], 'en-GB')[0]?.text).toContain('Parking?')
   })

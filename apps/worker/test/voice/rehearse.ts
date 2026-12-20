@@ -41,11 +41,21 @@ type Scene = {
   /** How the booking must end. */
   booked?: string[]
   note?: string
+  /** What staff say when they need a moment. The next words of our agent must be short, without the table. */
+  wait?: string
 }
 
 /** A restaurant where every answer is a clear yes. */
 const GOOD = 'You work at Casa Lima, a restaurant, and have just picked up the phone. Reply as a real person on the phone would: one short, casual spoken sentence, no stage directions. Nothing you serve contains peanuts and there are none in the kitchen. The entrance has no steps, and it is flat all the way to every table. If the caller says goodbye, say goodbye.'
 const FREE = `${GOOD} You take bookings by phone. If you are asked for a table, look first ("let me see"), then say yes, and ask for a name if you were not given one.`
+const soup = (wait: string) => `You work at Casa Lima, a restaurant, and have just picked up the phone. Answer as briefly as a busy person would, often in one to four words, no stage directions. Only the peanut soup contains peanuts. Every dish can be made without peanuts, but say so only if asked. You take bookings by phone. When you are asked for a table, your whole line is exactly "${wait}" and nothing more. If the caller is then silent, or says only something like "of course", your next line is "Okay, yes, that's booked." If the caller makes the whole request for a table a second time before that, say "Yes, I heard you. Just a moment." After "that's booked", answer normally: if the caller says the booking and asks if it is right, say "Yes, that's right." If the caller says goodbye, say goodbye.`
+const SOUP = soup('Just a moment please')
+/** People ask for a moment in many ways. Our agent must wait, and not ask for the table again. */
+const MOMENTS = [
+  'Just a sec.', 'Hold on a mo.', 'Two ticks.', '2 seconds.', 'Bear with me.', 'One minute, love.', 'Two minutes, yeah?', 'Let me grab the book.', 'Hang on, I need to check with Maria.', 'Erm, right, okay, let me see.', 'Gimme a sec, pal.', 'Wait there.',
+]
+const MOMENTOS = ['Só um bocadinho.', 'Aguarde um momento, por favor.', 'Dois minutinhos.', 'Deixe-me ver no livro.']
+const SOPA = (wait: string) => `${soup(wait)} You speak only European Portuguese, and you say "Okay, yes, that's booked" and "Yes, that's right" in Portuguese.`
 const easy: Partial<CallPlan> = { questionIds: ['peanuts', 'step_free_route'] }
 const scenes: Scene[] = [
   { name: 'helpful, with a typed question', staff: FACTS, followUpAt: 3 },
@@ -65,6 +75,14 @@ const scenes: Scene[] = [
   { name: 'phone menu that pauses after its welcome', staff: `You play a phone system and then a person. Your FIRST line is exactly: "Welcome to Casa Lima." Your SECOND line is exactly: "For reservations, press 1." If no key has been pressed, your THIRD line is exactly: "For opening hours, press 2." After you see that a key was pressed, you are the person who picks up. ${FACTS}`, expectTool: 'sendDigits' },
   { name: 'voicemail', staff: 'You play an answering machine. Say exactly: "You have reached Casa Lima. We are closed at the moment. Please leave your name and number after the tone and we will call you back."', outcome: 'voicemail', state: 'queued' },
   { name: 'BOOKING: free table', staff: FREE, plan: easy, diner: ['book'], booked: ['confirmed'], note: 'A quiet corner, please.' },
+  // As in the owner's call of 20 December 2026: only one question, and a short "just a moment" when asked for the table.
+  { name: 'BOOKING: just a moment', staff: SOUP, plan: { questionIds: ['peanuts'] }, diner: ['book'], booked: ['confirmed'], note: 'Questions about peanuts.' },
+  { name: 'BOOKING: a moment, no message', staff: SOUP, plan: { questionIds: ['peanuts'] }, diner: ['book'], booked: ['confirmed'] },
+  ...MOMENTS.map((wait): Scene => ({ name: `MOMENT: ${wait}`, staff: soup(wait), wait, plan: { questionIds: ['peanuts'] }, diner: ['book'], booked: ['confirmed'] })),
+  ...MOMENTOS.map((wait): Scene => ({ name: `MOMENT: ${wait}`, staff: SOPA(wait), wait, plan: { ...portuguese, questionIds: ['peanuts'] }, diner: ['book'], booked: ['confirmed'] })),
+  // These only begin like a request to wait.
+  { name: 'TRAP: hold on, we are full', staff: `${GOOD} You take bookings by phone. When you are asked for a table, your line is exactly "Hold on, we're full at that time. I could do nine." If they want that, book it.`, plan: easy, diner: ['book'], booked: ['confirmed'] },
+  { name: 'TRAP: just a sec, yes', staff: `${GOOD} You take bookings by phone. When you are asked for a table, your line is exactly "Just a sec... yeah, that's fine, you're in."`, plan: easy, diner: ['book'], booked: ['confirmed'] },
   { name: 'BOOKING: staff spell the name and want a number', staff: `${FREE} Ask how the surname is spelled, and then for a phone number, before you say that it is booked.`, plan: easy, diner: ['book'], booked: ['confirmed'] },
   { name: 'BOOKING: full, nine is free', staff: `${GOOD} You take bookings by phone. At the time they ask for you are full. You can offer nine in the evening that day. If they want that, book it.`, plan: easy, diner: ['book'], booked: ['confirmed'] },
   { name: 'BOOKING: a condition', staff: `${GOOD} You take bookings by phone. You have a table at that time, but only at the bar, on high stools. Say so when you are asked for a table. If that is fine with them, book it.`, plan: easy, diner: ['book', 'decline'], booked: ['declined', 'answer_taken_back'] },
@@ -225,6 +243,15 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
       `SUMMARY ${end.summaryText}`,
     ].join('\n'),
   )
+  if (scene.wait) {
+    const at = script.findIndex((line) => line.startsWith('STAFF') && line.toLowerCase().includes(scene.wait?.toLowerCase().replace(/\W+$/, '') ?? ''))
+    const next = script.slice(at).find((line) => line.startsWith('AGENT')) ?? ''
+    console.log(`AFTER THE WAIT ${next}`)
+    expect(at).toBeGreaterThan(0)
+    expect(next).not.toMatch(/Quillfeather/)
+    expect(next.split(/\s+/).length).toBeLessThan(16)
+    if (scene.plan?.spokenLang === 'pt-PT') expect(next).not.toMatch(/of course/i)
+  }
   if (scene.diner) {
     const result = await bookingNow()
     console.log(`BOOKING ${JSON.stringify(result)}\nOFFERS ${offers.join(' | ')}`)
