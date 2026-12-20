@@ -75,6 +75,10 @@ describe('an answer gets worse', () => {
     ['no to yes', finding({ value: 'no' }), finding(), []],
     ['not known to yes with a warning', undefined, finding({ caveats: ['One fryer.'] }), ['One fryer.']],
     ['one on an unsure answer', finding({ status: 'unsure', value: 'unknown' }), finding({ status: 'unsure', value: 'unknown', caveats: ['Shared oil.'] }), ['Shared oil.']],
+    ['another limit', finding({ value: 'partial', text: 'Only the terrace.' }), finding({ value: 'partial', text: 'Only the bar.' }), ['Only the bar.']],
+    ['not known to a limit', undefined, finding({ value: 'partial', text: 'Only the bar.' }), ['Only the bar.']],
+    ['not known to unsure, with a reason', undefined, finding({ status: 'unsure', value: 'unknown', text: 'The lift may be broken.' }), ['The lift may be broken.']],
+    ['no to a limit', finding({ value: 'no' }), finding({ value: 'partial', text: 'Only the bar.' }), []],
     ['one more on a no', finding({ value: 'no' }), finding({ value: 'no', caveats: ['Also the cake.'] }), ['Also the cake.']],
   ])('%s', (_, before, after, warnings) => expect(worse(before, after)).toEqual([false, warnings]))
 })

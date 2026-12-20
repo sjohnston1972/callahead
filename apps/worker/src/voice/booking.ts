@@ -52,12 +52,17 @@ export function gotWorse(before: Record<string, Finding>, after: Record<string, 
   return Object.entries(after).some(([key, now]) => rank(now) < rank(before[key]))
 }
 
-/** Warnings that the diner has not seen, whatever the answer was. */
-export function newWarnings(before: Record<string, Finding>, after: Record<string, Finding>): string[] {
+/**
+ * Warnings that the diner has not seen, whatever the answer was. Another limit counts too: "only the bar" instead of
+ * "only the terrace", or staff who are not sure and say why. `isNews`: did staff say something new for this answer, or are only our words for it different?
+ */
+export function newWarnings(before: Record<string, Finding>, after: Record<string, Finding>, isNews: (key: string) => boolean = () => true): string[] {
   return Object.entries(after).flatMap(([key, now]) => {
     const then = before[key]
     const known = new Set([...(then?.caveats ?? []), then?.text ?? ''].map(plain))
-    return now.caveats.filter((caveat) => !known.has(plain(caveat)))
+    const limited = now.status === 'unsure' || (now.status === 'answered' && now.value === 'partial')
+    const limit = limited && rank(then) > 0 && rank(then) <= rank(now) && isNews(key)
+    return [...(limit ? [now.text] : []), ...now.caveats].filter((words) => !known.has(plain(words)))
   })
 }
 

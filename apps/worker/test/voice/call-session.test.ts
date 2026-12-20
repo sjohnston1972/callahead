@@ -724,6 +724,19 @@ describe('answers', () => {
     expect(finding?.caveats).toContain('Staff said the fryer is shared.')
   })
 
+  it.each([
+    ['there is no note', []],
+    ['the note says no', [answer({ value: 'no', text: 'The fryer is shared.' })]],
+  ])('keeps a warning that only the check found when %s', async (_, noted) => {
+    const partly = answer({ text: 'Only the salad is fine.', caveats: ['The frying oil is shared with fish.'] })
+    const call = await afterCall({ answers: [partly], summary: 'x' }, undefined, noted)
+    await call.alarm()
+    const [finding] = (await call.state()).findings
+    expect(finding).toMatchObject({ status: 'unsure', value: 'unknown', eligibleForSharing: false })
+    expect(finding?.caveats).toContain('The frying oil is shared with fish.')
+    expect(JSON.stringify(finding)).not.toContain('Only the salad')
+  })
+
   it('shows a warning once when both agree on its words', async () => {
     const reviewed = { answers: [answer({ caveats: ['the frying oil is shared'] })], summary: 'x' }
     const call = await afterCall(reviewed, undefined, [answer({ caveats: ['The frying oil is shared.'] })])

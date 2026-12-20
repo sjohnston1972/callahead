@@ -774,6 +774,337 @@ describe('what the second review found', () => {
   })
 })
 
+describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
+  const FAILS = async () => ({ wrong: true })
+  const terrace = noted('step_free_route', { value: 'partial', text: 'Only the terrace is step-free.', staff_quote: 'Only the terrace is step-free.' })
+  const bar = noted('step_free_route', { value: 'partial', text: 'Only the bar is step-free.', staff_quote: 'Sorry, only the bar is step-free.' })
+
+  it('takes the popup away when the note about new words of staff fails', async () => {
+    const { call, offerId } = await offered()
+    notes = FAILS
+    turns.push({ text: 'One more moment.' })
+    await call.staffSay('Sorry, the fryer is not separate.')
+    const now = await until(call, 'offered')
+    expect(now.offer?.id).not.toBe(offerId)
+    expect(now.offer).toMatchObject({ kind: 'not_all_met' })
+    expect(now.offer?.concerns).toHaveLength(2)
+    expect((await tap(call, offerId)).status).toBe(409)
+    // More failures change nothing on the screen, so the diner keeps this offer.
+    turns.push({ text: 'One more moment.' })
+    await call.staffSay('Are you there?')
+    expect((await booking(call)).offer?.id).toBe(now.offer?.id)
+  })
+
+  it('also after a restart that lost the note', async () => {
+    const { call, offerId } = await offered()
+    notes = () => new Promise(() => undefined)
+    turns.push({ text: 'One more moment.' })
+    void call.staffSay('Sorry, the fryer is not separate.')
+    await turnsDone(2)
+    await vi.advanceTimersByTimeAsync(100)
+    await call.restart()
+    await vi.waitFor(async () => expect((await booking(call)).offer).toMatchObject({ kind: 'not_all_met' }))
+    expect((await tap(call, offerId)).status).toBe(409)
+  })
+
+  it('asks the diner again when the tap came before that note failed', async () => {
+    const { call, offerId } = await offered()
+    let late: (value: object) => void = () => undefined
+    notes = () => new Promise((resolve) => (late = resolve))
+    turns.push({ text: 'One more moment.' }, ASK)
+    void call.staffSay('Sorry, the fryer is not separate.')
+    await turnsDone(2)
+    expect((await tap(call, offerId)).status).toBe(200)
+    late({ wrong: true })
+    await turnsDone(3)
+    expect(lastNote()).toContain('we could not check')
+    await vi.advanceTimersByTimeAsync(100)
+    notes = async () => ({ answers: [] })
+    turns.push(
+      { text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] },
+      { text: 'One moment.', tools: [{ tool: 'propose_change', input: { condition: 'an answer may have changed' } }] },
+    )
+    await call.staffSay('Yes, that is booked.')
+    const now = await until(call, 'offered')
+    expect(now.offer).toMatchObject({ kind: 'not_all_met', change: true })
+    turns.push(ASK)
+    await tap(call, now.offer?.id ?? '')
+    await turnsDone(6)
+    expect(lastNote()).toContain('No earlier answer has become worse')
+  })
+
+  it('waits for every note before it shows a popup, also for words said in between', async () => {
+    const call = await connected()
+    const waiting: ((value: object) => void)[] = []
+    notes = () => new Promise((resolve) => waiting.push(resolve))
+    turns.push(HOLD, { text: 'One more moment.' })
+    void call.staffSay('Yes, no problem.')
+    await vi.waitFor(() => expect(call.spoken()).toContain('One moment'))
+    void call.staffSay('Sorry, the fryer is not separate.')
+    await turnsDone(2)
+    waiting[0]?.(ALL_YES)
+    await vi.advanceTimersByTimeAsync(100)
+    expect((await booking(call)).offer).toBeUndefined()
+    await vi.waitFor(() => expect(waiting).toHaveLength(2))
+    waiting[1]?.({ answers: [noted('peanuts', { value: 'no', text: 'One fryer.', staff_quote: 'Sorry, the fryer is not separate.' })] })
+    expect((await until(call, 'offered')).offer).toMatchObject({ kind: 'not_all_met', concerns: [{ text: 'One fryer.' }] })
+  })
+
+  it('cannot book while a note from before the tap is still being written', async () => {
+    const { call, offerId } = await offered()
+    notes = () => new Promise(() => undefined)
+    turns.push({ text: 'One more moment.' }, ASK)
+    void call.staffSay('Sorry, the fryer is not separate.')
+    await turnsDone(2)
+    await tap(call, offerId)
+    await vi.advanceTimersByTimeAsync(4_000)
+    await turnsDone(3)
+    turns.push(
+      { text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] },
+      { text: 'One moment.', tools: [{ tool: 'propose_change', input: { condition: 'an answer may have changed' } }] },
+    )
+    void call.staffSay('Yes, that is booked.')
+    await vi.advanceTimersByTimeAsync(4_000)
+    await turnsDone(5)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect((await until(call, 'offered')).offer).toMatchObject({ kind: 'not_all_met', change: true })
+  })
+
+  it('does not ask again about what the diner has already accepted as not confirmed', async () => {
+    const call = await connected()
+    turns.push(HOLD, ASK)
+    let late: (value: object) => void = () => undefined
+    notes = () => new Promise((resolve) => (late = resolve))
+    void call.staffSay('Yes, no problem.')
+    await vi.waitFor(() => expect(call.spoken()).toContain('One moment'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    const { offer } = await until(call, 'offered')
+    await tap(call, offer?.id ?? '')
+    late({ wrong: true })
+    await turnsDone(2)
+    expect(lastNote()).toContain('No earlier answer has become worse')
+  })
+
+  it('does not trust a limit on the screen either when a note fails', async () => {
+    notes = async () => ({ answers: [terrace] })
+    const { call, offerId } = await offered()
+    notes = FAILS
+    turns.push({ text: 'One more moment.' })
+    await call.staffSay('Sorry, only the bar is step-free.')
+    const { offer } = await until(call, 'offered')
+    expect(offer?.id).not.toBe(offerId)
+    const text = offer?.concerns.find(({ questionId }) => questionId === 'step_free_route')?.text
+    expect(text).toContain('Only the terrace is step-free.')
+    expect(text).toContain('could not confirm')
+  })
+
+  it('lets the agent stop when it heard bad news that we could not note', async () => {
+    bookingCheck = { agreed: 'not_agreed', staff_quote: '', note_acknowledged: false }
+    const { call } = await booked()
+    notes = FAILS
+    turns.push({ text: 'Then please do not book it. Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'answer_taken_back' } }, { tool: 'end_call', input: { outcome: 'completed' } }] })
+    await call.staffSay('Sorry, we do have peanuts in everything.')
+    await over(call)
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'answer_taken_back' })
+  })
+
+  it('warns afterwards about a limit that was said before the offer but not shown in it', async () => {
+    notes = async () => ({ answers: [noted('peanuts'), terrace] })
+    const call = await connected()
+    turns.push({ text: 'Anything else?' }, HOLD, ASK)
+    await call.staffSay('Yes, no problem. Only the terrace is step-free.')
+    let late: (value: object) => void = () => undefined
+    notes = () => new Promise((resolve) => (late = resolve))
+    void call.staffSay('Sorry, only the bar is step-free.')
+    await vi.waitFor(() => expect(call.spoken()).toContain('One moment'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    const { offer } = await until(call, 'offered')
+    await tap(call, offer?.id ?? '')
+    await vi.advanceTimersByTimeAsync(4_000)
+    await turnsDone(3)
+    turns.push(AGREED)
+    void call.staffSay('Yes, that is booked.')
+    await vi.advanceTimersByTimeAsync(4_000)
+    await turnsDone(4)
+    notes = async () => ({ answers: [] })
+    late({ answers: [bar] })
+    review = { answers: [noted('peanuts'), bar], summary: 'Fine.' }
+    await over(call)
+    expect((await booking(call)).lateWarning).toBe(true)
+  })
+
+  it('gives a new offer twenty seconds at least, but no new half minute', async () => {
+    const { call } = await offered()
+    const first = Date.parse((await booking(call)).offer?.expiresAt ?? '')
+    await vi.advanceTimersByTimeAsync(25_000)
+    notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'In everything.', staff_quote: 'In everything.' })] })
+    turns.push({ text: 'One more moment.' })
+    await call.staffSay('In everything.')
+    await vi.waitFor(async () => expect((await booking(call)).offer?.kind).toBe('not_all_met'))
+    const second = Date.parse((await booking(call)).offer?.expiresAt ?? '')
+    expect(second - first).toBeGreaterThan(14_000)
+    expect(second - first).toBeLessThan(17_000)
+  })
+
+  it('tells two typed questions apart', async () => {
+    const call = await connected()
+    turns.push({ text: 'One more thing. [F1] Is there parking?' })
+    await call.followUp('Is there parking?', 'm1')
+    notes = async () => ({ answers: [] })
+    await call.staffSay('Go on.')
+    await turnsDone(1)
+    notes = async () => ({ answers: [noted('F1', { value: 'partial', text: 'Only for small cars.' }), ...ALL_YES.answers] })
+    turns.push({ text: 'Thank you.' })
+    await call.staffSay('Yes, but only for small cars.')
+    await turnsDone(2)
+    notes = async () => ({ answers: [] })
+    turns.push({ text: 'And [F2] is there a lift?' })
+    await call.followUp('Is there a lift?', 'm2')
+    await call.staffSay('You are welcome.')
+    await turnsDone(3)
+    turns.push(HOLD)
+    await call.staffSay('One second, I will ask.')
+    const { offer } = await until(call, 'offered')
+    expect(offer?.concerns).toHaveLength(2)
+    notes = async () => ({ answers: [noted('F2', { status: 'unsure', value: 'unknown', text: 'They think the lift is broken.', staff_quote: 'I think the lift is broken.' })] })
+    turns.push({ text: 'One more moment.' })
+    await call.staffSay('I think the lift is broken.')
+    const now = await until(call, 'offered')
+    expect(now.offer?.id).not.toBe(offer?.id)
+    expect(now.offer?.concerns[1]?.text).toContain('They think the lift is broken.')
+  })
+
+  it.each(['before', 'after'])('asks the diner when staff turn out to be unsure %s the tap', async (when) => {
+    notes = async () => ({ answers: [noted('peanuts')] }) // nothing about the entrance yet
+    const { call, offerId } = await offered()
+    let late: (value: object) => void = () => undefined
+    notes = () => new Promise((resolve) => (late = resolve))
+    const words = 'I think the lift is broken.'
+    const unsure = { answers: [noted('step_free_route', { status: 'unsure', value: 'unknown', text: 'The lift may be broken.', staff_quote: words })] }
+    turns.push(...(when === 'before' ? [{ text: 'One more moment.' }, ASK] : [ASK, { text: 'Oh.' }]))
+    if (when === 'before') void call.staffSay(words)
+    else await tap(call, offerId)
+    await turnsDone(2)
+    if (when === 'before') await tap(call, offerId)
+    else void call.staffSay(words)
+    await vi.advanceTimersByTimeAsync(100)
+    late(unsure)
+    await turnsDone(3)
+    notes = async () => ({ answers: [] })
+    turns.push(
+      { text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] },
+      { text: 'One moment.', tools: [{ tool: 'propose_change', input: { condition: 'the lift may be broken' } }] },
+    )
+    await call.staffSay('Yes, that is booked.')
+    const { offer } = await until(call, 'offered')
+    expect(offer?.concerns).toContainEqual({ questionId: 'step_free_route', text: 'The lift may be broken.' })
+  })
+
+  it('says which typed question a new warning is about', async () => {
+    const call = await connected()
+    turns.push({ text: 'One more thing. [F1] Is there parking?' }, HOLD, ASK)
+    await call.followUp('Is there parking?', 'm1')
+    await call.staffSay('Go on.')
+    notes = async () => ({ answers: [noted('F1')] })
+    await call.staffSay('Yes, there is.')
+    const { offer } = await until(call, 'offered')
+    await tap(call, offer?.id ?? '')
+    await turnsDone(3)
+    notes = async () => ({ answers: [noted('F1', { caveats: ['Only for small cars.'], staff_quote: 'Only for small cars.' })] })
+    turns.push({ text: 'One moment.' })
+    await call.staffSay('Only for small cars.')
+    expect(lastNote()).toMatch(/Is there parking\?.{0,20}Only for small cars/)
+  })
+
+  it('still changes an offer near the end of the call', async () => {
+    const call = await connected()
+    await vi.advanceTimersByTimeAsync(1_000)
+    turns.push(HOLD)
+    const { offer } = await (async () => {
+      await call.staffSay('Yes, no problem.')
+      return until(call, 'offered')
+    })()
+    const limit = Date.parse('2027-01-10T12:05:00Z')
+    vi.setSystemTime(limit - 26_000)
+    notes = FAILS
+    turns.push({ text: 'One more moment.' })
+    // The old offer has passed on this clock, so the new one gets twenty seconds.
+    await call.staffSay('Sorry, the fryer is not separate.')
+    const now = await until(call, 'offered')
+    expect(now.offer?.id).not.toBe(offer?.id)
+    expect(Date.parse(now.offer?.expiresAt ?? '') - Date.now()).toBeLessThanOrEqual(20_000)
+  })
+
+  it('keeps a booking when a note fails after staff have agreed', async () => {
+    const { call } = await booked()
+    notes = FAILS
+    turns.push(AGREED)
+    await call.staffSay('Yes, that is booked.')
+    await over(call)
+    expect((await booking(call)).status).toBe('confirmed')
+  })
+
+  it('shows a known warning when the last notes are late', async () => {
+    const call = await connected()
+    notes = async () => ({ answers: [noted('peanuts'), noted('step_free_route', { caveats: ['The lift is broken.'] })] })
+    turns.push({ text: 'Anything else?' })
+    await call.staffSay('Yes, no problem. But the lift is broken.')
+    turns.push(HOLD)
+    notes = () => new Promise(() => undefined)
+    void call.staffSay('That is all.')
+    await vi.waitFor(() => expect(call.spoken()).toContain('One moment'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    const { offer } = await until(call, 'offered')
+    const lift = offer?.concerns.find(({ questionId }) => questionId === 'step_free_route')?.text
+    expect(lift).toContain('could not confirm')
+    expect(lift).toContain('The lift is broken.')
+  })
+
+  it('makes a new offer when staff change a limit that the diner is looking at', async () => {
+    notes = async () => ({ answers: [noted('peanuts'), terrace] })
+    const { call, offerId } = await offered()
+    notes = async () => ({ answers: [bar] })
+    turns.push({ text: 'One more moment.' })
+    await call.staffSay('Sorry, only the bar is step-free.')
+    const now = await until(call, 'offered')
+    expect(now.offer?.id).not.toBe(offerId)
+    expect(now.offer?.concerns).toEqual([{ questionId: 'step_free_route', text: 'Only the bar is step-free.' }])
+  })
+
+  it('asks the diner when staff change a limit after the tap', async () => {
+    notes = async () => ({ answers: [noted('peanuts'), terrace] })
+    const { call } = await booked()
+    notes = async () => ({ answers: [bar] })
+    turns.push({ text: 'One moment.' })
+    await call.staffSay('Sorry, only the bar is step-free.')
+    expect(lastNote()).toContain('Only the bar is step-free.')
+    expect(lastNote()).toContain('a warning that the customer has not seen')
+  })
+
+  it.each([
+    ['warns afterwards when staff changed a limit at the very end', bar, true],
+    ['does not warn when the check only uses other words for it', { ...terrace, text: 'There are no steps to the terrace only.' }, undefined],
+  ])('%s', async (_, last, lateWarning) => {
+    notes = async () => ({ answers: [noted('peanuts'), terrace] })
+    const call = await connected()
+    turns.push(HOLD)
+    await call.staffSay('Yes, no problem. Only the terrace is step-free.')
+    const { offer } = await until(call, 'offered')
+    turns.push(ASK)
+    await tap(call, offer?.id ?? '')
+    await turnsDone(2)
+    notes = async () => ({ answers: [] })
+    turns.push(AGREED)
+    await call.staffSay('Yes, that is booked.')
+    if (lateWarning) await call.staffSay('Sorry, only the bar is step-free.')
+    review = { answers: [noted('peanuts'), last], summary: 'Fine.' }
+    await over(call)
+    const end = await booking(call)
+    expect(end.status).toBe('confirmed')
+    expect(end.lateWarning).toBe(lateWarning)
+  })
+})
+
 it('fits the snapshot of the contract', () => {
   expect(CallSnapshotSchema.shape.booking).toBeDefined()
 })

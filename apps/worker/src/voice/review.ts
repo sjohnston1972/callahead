@@ -302,7 +302,8 @@ export function finalFindings(
         status = 'unsure'
         value = 'unknown'
         said = words.disagree
-        caveats = finding.caveats
+        // Its warnings stay: they rest on words that staff really said.
+        caveats = answer.caveats.filter((caveat) => !hasPersonalDetails(caveat))
       } else if (RANK[noted] < RANK[value]) {
         agreed = false
         value = noted

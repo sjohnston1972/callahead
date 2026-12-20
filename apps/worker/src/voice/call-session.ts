@@ -181,8 +181,8 @@ type StoredCall = {
   followUps: TypedQuestion[]
   /** Notes failed once, so something staff said may be missing from the answers until the check after the call. */
   missedNotes?: boolean
-  /** Notes that are being written now. */
-  openNotes?: number
+  /** Notes that are being written now: how many lines the call had for each. */
+  openNotes?: number[]
   /** The check of the answers is done, but perhaps not yet the check of the booking. */
   checkedAnswers?: Review
   /** Both checks are done, so after a restart only the last steps are left. */
@@ -285,7 +285,8 @@ export class CallSession implements DurableObject {
     this.desk = new BookingDesk({
       call: () => this.call,
       questions: () => (this.call ? this.questions(this.call) : []),
-      notesReady: () => this.notes.then(() => !this.call?.missedNotes),
+      notesReady: () => this.notesReady(),
+      openNotes: () => this.call?.openNotes ?? [],
       watching: () => this.events.watching,
       timeLeft: () => (this.call ? this.limit(this.call) - Date.now() : 0),
       questionWaiting: () => this.call?.followUps.some(({ status }) => status === 'accepted') === true,
@@ -296,16 +297,18 @@ export class CallSession implements DurableObject {
     void ctx.blockConcurrencyWhile(async () => {
       this.call = await ctx.storage.get<StoredCall>('call')
       this.socket = ctx.getWebSockets().find((socket) => this.isCurrent(socket))
-      if (this.call?.openNotes) {
+      const lostNotes = this.call?.openNotes ?? []
+      if (this.call && lostNotes.length) {
         // These notes were lost with the memory.
         this.call.missedNotes = true
-        this.call.openNotes = 0
+        this.call.openNotes = []
       }
       // After a restart in the middle of a call, the timers are gone. Start them again.
       if (this.call?.state === 'connected') {
         this.watchSilence(this.call)
         this.introTimer = setTimeout(() => this.pickUp(), 0)
         this.desk.startClock()
+        for (const lines of lostNotes) this.desk.notesFailed(lines)
         this.watchLimit(this.call)
       }
       if (this.call?.state === 'ending') this.hangUpIn(GIVE_UP_AFTER_MS)
@@ -683,6 +686,14 @@ export class CallSession implements DurableObject {
     ].map((question) => ({ ...question, draft: call.findings[question.key] }))
   }
 
+  /** Waits for every note, also those about words that staff said in the meantime. */
+  private async notesReady(): Promise<boolean> {
+    let last
+    do await (last = this.notes)
+    while (last !== this.notes)
+    return !this.call?.missedNotes
+  }
+
   /** Writes down what staff just said, beside the conversation, so it never delays our reply. */
   private async writeNotes(call: StoredCall, transcript: TranscriptLine[]): Promise<void> {
     const { attempt } = call
@@ -726,8 +737,9 @@ export class CallSession implements DurableObject {
       // Not serious: every answer is worked out again after the call.
       call.missedNotes = true
       this.note(`notes failed: ${errorName(error)}`)
+      this.desk.notesFailed(transcript.length)
     } finally {
-      call.openNotes = Math.max((call.openNotes ?? 1) - 1, 0)
+      call.openNotes = call.openNotes?.slice(1) ?? []
       this.save()
     }
   }
@@ -772,6 +784,11 @@ export class CallSession implements DurableObject {
     // Only checked answers are left.
     call.findings = Object.fromEntries(findings.map((finding, index) => [questions[index]?.key, finding]))
     call.summaryText = summary
+    if (booking) {
+      const isNews = (quote: string) => !isOldNews(call.transcript, quote, booking.shownAt ?? 0)
+      // Where the status differs, the text is ours ("we could not confirm this") and not news from staff.
+      booking.news = review?.answers.filter(({ key, status, staff_quote }) => isNews(staff_quote) && call.findings[key]?.status === status).map(({ key }) => key)
+    }
     call.revision += 1
     call.reviewed = true
     delete call.checkedAnswers
@@ -1084,7 +1101,7 @@ export class CallSession implements DurableObject {
     this.stopTurn()
     this.confirmAsked(call)
     const heardSoFar = structuredClone(call.transcript)
-    call.openNotes = (call.openNotes ?? 0) + 1
+    call.openNotes = [...(call.openNotes ?? []), heardSoFar.length]
     this.save()
     this.notes = this.notes.then(() => this.writeNotes(call, heardSoFar))
     // Last words during our goodbye are still noted, but not answered.
