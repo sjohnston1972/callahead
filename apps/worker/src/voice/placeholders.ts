@@ -60,11 +60,11 @@ export function heardOf(text: string, heard: string, secrets: Secrets | undefine
   return result.trim()
 }
 
-/** When Twilio's words match nothing that we said: the part of our text that surely holds no name. */
+/** When Twilio's words match nothing that we said: about as much of our own text, up to a name. Never Twilio's words. */
 export function beforeSecrets(text: string, heard: string, secrets: Secrets | undefined): string {
   if (!secrets) return heard
   const at = text.search(PLACEHOLDER)
-  return at < 0 ? hide(heard, secrets) : text.slice(0, at).trim()
+  return text.slice(0, at < 0 ? heard.length : at).trim()
 }
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

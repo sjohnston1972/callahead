@@ -1,7 +1,7 @@
 // The booking rules that need no phone call.
 import type { Finding } from '@callahead/contract'
 import { describe, expect, it } from 'vitest'
-import { bookingResult, cannotOffer, concerns, gotWorse, tableInWords } from '../../src/voice/booking'
+import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, tableInWords } from '../../src/voice/booking'
 import { RESULT_WORDS } from '../../src/voice/phrases'
 import { labelRemover } from '../../src/voice/agent'
 import { beforeSecrets, fill, heardOf, hide, secretsOf } from '../../src/voice/placeholders'
@@ -46,32 +46,28 @@ it('gives the model a date with its weekday, so that it never works one out', ()
   expect(tableInWords({ date: '2027-01-15', time: '20:00', partySize: 2, condition: 'only high tables' })).toBe('Friday 15 January 2027, 20:00, 2 people, condition: "only high tables"')
 })
 
-describe('a late warning', () => {
+describe('an answer gets worse', () => {
+  const worse = (before: Finding | undefined, after: Finding) => [
+    gotWorse(before ? { peanuts: before } : {}, { peanuts: after }),
+    newWarnings(before ? { peanuts: before } : {}, { peanuts: after }),
+  ]
   it.each([
-    ['yes to no', finding(), finding({ value: 'no' }), true],
-    ['yes to partial', finding(), finding({ value: 'partial' }), true],
-    ['answered to unsure', finding({ value: 'partial' }), finding({ status: 'unsure', value: 'unknown' }), true],
-    ['not known to no', undefined, finding({ value: 'no' }), true],
-    ['a new warning on a yes', finding(), finding({ caveats: ['One fryer.'] }), true],
-    ['the same again in other words', finding({ caveats: ['One fryer.'] }), finding({ caveats: ['They share a fryer.'] }), false],
-    ['a second warning on a yes', finding({ caveats: ['One fryer.'] }), finding({ caveats: ['One fryer.', 'Also the oil.'] }), true],
-    ['not known to yes with a warning', undefined, finding({ caveats: ['One fryer.'] }), false],
-    ['a new warning on a partly', finding({ value: 'partial' }), finding({ value: 'partial', caveats: ['Not on Fridays.'] }), true],
-    ['no to yes', finding({ value: 'no' }), finding(), false],
-    ['another warning on a no', finding({ value: 'no' }), finding({ value: 'no', caveats: ['Also the cake.'] }), false],
-  ])('%s', (_, before, after, worse) => {
-    expect(gotWorse(before ? { peanuts: before } : {}, { peanuts: after })).toBe(worse)
-  })
-})
+    ['yes to no', finding(), finding({ value: 'no' })],
+    ['yes to partial', finding(), finding({ value: 'partial' })],
+    ['answered to unsure', finding({ value: 'partial' }), finding({ status: 'unsure', value: 'unknown' })],
+    ['yes to nothing known', finding(), finding({ value: 'unknown' })],
+    ['not known to no', undefined, finding({ value: 'no' })],
+  ])('%s', (_, before, after) => expect(worse(before, after)[0]).toBe(true))
 
-it('takes only a clear change seriously during the call', () => {
-  const before = { peanuts: finding() }
-  const worse = (change: Partial<Finding>) => gotWorse(before, { peanuts: finding(change) }, true)
-  expect(worse({ value: 'unknown' })).toBe(false) // a muddled note once cancelled a good booking
-  expect(worse({ caveats: ['One fryer.'] })).toBe(false)
-  expect(worse({ value: 'no' })).toBe(true)
-  expect(worse({ value: 'partial' })).toBe(true)
-  expect(worse({ status: 'unsure', value: 'unknown' })).toBe(true)
+  it.each([
+    ['a warning on a yes', finding(), finding({ caveats: ['One fryer.'] }), ['One fryer.']],
+    ['a second one', finding({ caveats: ['One fryer.'] }), finding({ caveats: ['One fryer!', 'Also the oil.'] }), ['Also the oil.']],
+    ['another one instead', finding({ value: 'partial', caveats: ['Tell us.'] }), finding({ value: 'partial', caveats: ['One fryer.'] }), ['One fryer.']],
+    ['the same', finding({ caveats: ['One fryer.'] }), finding({ caveats: ['One fryer!'] }), []],
+    ['no to yes', finding({ value: 'no' }), finding(), []],
+    ['not known to yes with a warning', undefined, finding({ caveats: ['One fryer.'] }), []],
+    ['one more on a no', finding({ value: 'no' }), finding({ value: 'no', caveats: ['Also the cake.'] }), []],
+  ])('%s', (_, before, after, warnings) => expect(worse(before, after)).toEqual([false, warnings]))
 })
 
 describe('what became of the booking', () => {
@@ -120,7 +116,7 @@ describe('the name and number', () => {
     expect(heardOf(text, "a table for ZOË O NEILL NÚÑEZ. Please", secrets)).toBe('A table for [NAME], please')
     expect(heardOf(text, 'Something else', secrets)).toBeUndefined()
     expect(beforeSecrets(text, 'A desk for Zo', secrets)).toBe('A table for')
-    expect(beforeSecrets('Something else.', "Yes, Zoë O'Neill-Núñez", secrets)).toBe('Yes, [NAME]')
+    expect(beforeSecrets('Something else.', 'four four', secrets)).toBe('Something')
     expect(heardOf(text, '', secrets)).toBe('')
   })
 

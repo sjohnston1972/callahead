@@ -68,6 +68,8 @@ export async function bookingDetails(env: Env, call: { id: string; state: CallSt
   if (!row) return
   // An abandoned call is over before the daily clean-up has closed its booking.
   if (!live && row.status === 'requested' && (call.abandoned || isTerminalState(call.state))) {
+    await env.DB.prepare(`UPDATE bookings SET status='not_booked',reason='call_ended',first_name=NULL,last_name=NULL,
+      phone_number=NULL,note=NULL WHERE call_id=? AND status='requested'`).bind(call.id).run()
     return { status: 'not_booked' as const, reason: 'call_ended' as const, date: row.date, time: row.time, partySize: row.party_size }
   }
   const phone = call.google_place_id ? restaurantPhone(cachedDetails(env, call.google_place_id)?.phone, call.to_number) : undefined
@@ -147,8 +149,8 @@ async function deliver(env: Env, id: string, b: Stored) {
       })
       await response.body?.cancel()
       if (response.ok) return 'sent'
-      // The same wrong request stays wrong. Only "busy" may get better.
-      if (response.status < 500 && response.status !== 429) return 'failed'
+      // The same wrong request stays wrong. Only "too slow" and "too busy" may get better.
+      if (response.status < 500 && ![408, 429].includes(response.status)) return 'failed'
     } catch { /* Retry with the same key and body, without logging provider data. */ }
   }
   return 'failed'
@@ -161,8 +163,15 @@ export async function sendConfirmation(env: Env, id: string, seq: number) {
     .bind(iso(), id, id, seq).first<Stored>()
   if (!claimed) return
   const status = await deliver(env, id, claimed).catch(() => 'failed')
-  await env.DB.prepare("UPDATE bookings SET email_status=? WHERE call_id=? AND email_status='sending'")
-    .bind(status, id).run()
+  // Tried three times: otherwise an email that has arrived would be shown as failed a day later.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await env.DB.prepare("UPDATE bookings SET email_status=? WHERE call_id=? AND email_status='sending'").bind(status, id).run()
+      return
+    } catch (error) {
+      if (attempt === 3) throw error
+    }
+  }
 }
 
 export async function cleanupBookings(env: Env, now: number) {

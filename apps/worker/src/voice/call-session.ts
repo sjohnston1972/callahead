@@ -43,7 +43,7 @@ import { LiveEvents } from './live-events'
 import { PHRASES, RESULT_WORDS } from './phrases'
 import { beforeSecrets, fill, heardOf, hide } from './placeholders'
 import { describe, parseRelayMessage, type RelayMessage, type RelayReply, spokenText } from './relay-messages'
-import { finalFindings, isFitToAsk, type QuestionToCheck, type Review, reviewBooking, reviewCall, takeNotes, type TranscriptLine } from './review'
+import { finalFindings, isFitToAsk, isOldNews, type QuestionToCheck, type Review, reviewBooking, reviewCall, takeNotes, type TranscriptLine } from './review'
 import { atGoodHour, atLocalClock, isNight, localTime, minutesLater } from './times'
 import { sameLanguage, translate } from './translate'
 import { createCall, hangUp, HINTS, relayTwiml, TwilioRefusal } from './twilio'
@@ -73,6 +73,8 @@ const AFTER_INTRO_MS = 1_500
 /** "Hello?" is not an answer. Staff heard our question at the end, so give them time to answer it. */
 const AFTER_HELLO_MS = 4_000
 const FILLER_AFTER_MS = 1_500
+/** While we book, a reply waits for the notes. That should not make us say "one moment" every time. */
+const FILLER_WHILE_BOOKING_MS = 2_500
 const GIVE_UP_AFTER_MS = 6_000
 /** Staff may need time to ask the kitchen. After this we ask if they are still there. */
 const CHECK_SILENCE_MS = 30_000
@@ -686,13 +688,22 @@ export class CallSession implements DurableObject {
     const { attempt } = call
     try {
       const questions = this.questions(call)
-      const notes = await takeNotes(this.claude(15_000), this.env.CALL_MODEL, questions, transcript, call.plan.readingLang)
+      const take = () => takeNotes(this.claude(15_000), this.env.CALL_MODEL, questions, transcript, call.plan.readingLang)
+      let notes = await take()
+      // "Answered, but unknown" makes no sense, so ask once more. Such a note once cancelled a good booking.
+      if (notes.some(({ status, value }) => status === 'answered' && value === 'unknown')) notes = await take()
       for (const note of this.recordings.has(attempt) ? [] : notes) {
         const question = questions.find(({ key }) => key === note.key)
         // Once the check after the call has started, its answers are the ones that count.
         if (!question || call.revision > 0) continue
         // Staff may have cut a typed question off since then, so this cannot be its answer.
         if (call.followUps.some(({ label, status }) => label === note.key && status !== 'spoken')) continue
+        // The diner has seen this answer, and staff have said nothing new about it. A second opinion of the model is no change.
+        const { shownAt } = call.booking ?? {}
+        if (shownAt !== undefined && call.findings[note.key] && isOldNews(transcript, note.staff_quote, shownAt)) {
+          this.note(`old news about ${note.key}: ignored`)
+          continue
+        }
         const finding: Finding = {
           id: call.findings[note.key]?.id ?? crypto.randomUUID(),
           questionId: question.questionId,
@@ -1371,7 +1382,7 @@ export class CallSession implements DurableObject {
       this.sendToTwilio({ type: 'text', token: `${PHRASES[call.speaking].wait} `, last: false, lang: call.speaking })
       saidWait = true
       this.note('slow reply: said one moment')
-    }, FILLER_AFTER_MS)
+    }, this.desk.secrets() ? FILLER_WHILE_BOOKING_MS : FILLER_AFTER_MS)
     let giveUp: Timer
     const progress = () => {
       clearTimeout(giveUp)
@@ -1506,7 +1517,10 @@ export class CallSession implements DurableObject {
     // Until our voice has started again, staff can only have cut off the older one.
     if (!this.heardOurVoice) speeches.reverse()
     const speech = heardWords
-      ? (speeches.find(({ text }) => heardOf(text, heardWords, secrets) !== undefined) ?? speeches[0])
+      ? (speeches.find(({ text }) => heardOf(text, heardWords, secrets) !== undefined) ??
+        // No match. If one of them has a name in it, these words may be that name.
+        (secrets && speeches.find(({ text }) => fill(text, undefined) !== text)) ??
+        speeches[0])
       : (speeches.find(({ voiced }) => !voiced) ?? newest) // they heard nothing, so our voice had not started on it
     if (!speech) return
     if (speech === this.speech) this.stopTurn()

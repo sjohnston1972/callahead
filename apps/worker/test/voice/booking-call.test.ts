@@ -382,7 +382,7 @@ describe('after the tap', () => {
     turns.push({ text: 'They must think about it.', tools: [{ tool: 'finish_booking', input: { result: 'answer_taken_back' } }] }, { text: 'Thank you, that is booked.' })
     await call.staffSay('Yes, that is booked.')
     expect((await booking(call)).status).toBe('booking')
-    notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'In everything.' })] })
+    notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'In everything.', staff_quote: 'In everything.' })] })
     turns.push({ text: 'They must think about it.', tools: [{ tool: 'finish_booking', input: { result: 'answer_taken_back' } }] }, { text: 'Goodbye.' })
     await call.staffSay('Oh, sorry, we do have peanuts in everything.')
     expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'answer_taken_back' })
@@ -390,7 +390,7 @@ describe('after the tap', () => {
 
   it('tells the agent to stop when an answer gets worse', async () => {
     const { call } = await booked()
-    notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'Peanuts are in everything.' })] })
+    notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'Peanuts are in everything.', staff_quote: 'We do have peanuts in everything.' })] })
     turns.push({ text: 'I see.' }, { text: 'They must think about it.' })
     await call.staffSay('Oh, sorry, we do have peanuts in everything.')
     await vi.advanceTimersByTimeAsync(10)
@@ -482,7 +482,7 @@ describe('after the call', () => {
   })
 
   it('warns when an answer is worse after the check', async () => {
-    review = { answers: [noted('peanuts', { value: 'no', text: 'In everything.' }), noted('step_free_route')], summary: 'Careful.' }
+    review = { answers: [noted('peanuts', { value: 'no', text: 'In everything.', staff_quote: 'In everything.' }), noted('step_free_route')], summary: 'Careful.' }
     expect(await booking(await finished())).toMatchObject({ lateWarning: true })
   })
 
@@ -534,7 +534,7 @@ describe('after the call', () => {
 describe('what the review by Codex found', () => {
   it('takes the offer away when staff take an answer back while it is open', async () => {
     const { call, offerId } = await offered()
-    notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'In everything.' })] })
+    notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'In everything.', staff_quote: 'In everything.' })] })
     turns.push({ text: 'One more moment.' })
     await call.staffSay('Sorry, we do have peanuts in everything.')
     const now = await until(call, 'offered')
@@ -551,7 +551,7 @@ describe('what the review by Codex found', () => {
     void call.staffSay('Sorry, we do have peanuts in everything.')
     await turnsDone(2)
     expect((await tap(call, offerId)).status).toBe(200)
-    late({ answers: [noted('peanuts', { value: 'no', text: 'In everything.' })] })
+    late({ answers: [noted('peanuts', { value: 'no', text: 'In everything.', staff_quote: 'In everything.' })] })
     await turnsDone(3)
     await vi.advanceTimersByTimeAsync(100)
     notes = async () => ({ answers: [] })
@@ -662,6 +662,89 @@ describe('what the review by Codex found', () => {
     await call.staffSay('Yes, behind the house.')
     const { offer } = await until(call, 'offered')
     expect(offer?.concerns.map(({ questionId }) => questionId)).toEqual(['custom'])
+  })
+})
+
+describe('what the second review found', () => {
+  it('asks the diner about a warning that staff give while we book', async () => {
+    const { call } = await booked()
+    notes = async () => ({ answers: [noted('peanuts', { caveats: ['We share the fryer.'], staff_quote: 'But we share the fryer.' })] })
+    turns.push({ text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] }, { text: 'One moment.', tools: [{ tool: 'propose_change', input: { condition: 'shared fryer' } }] })
+    await call.staffSay('That is booked. But we share the fryer.')
+    expect(JSON.stringify(requests[2]?.messages.at(-1))).toContain('We share the fryer.')
+    const now = await until(call, 'offered')
+    expect(now.offer).toMatchObject({ kind: 'not_all_met', change: true, concerns: [{ text: 'We share the fryer.' }] })
+    turns.push({ text: 'They say yes. For [NAME], please.' })
+    await tap(call, now.offer?.id ?? '')
+    await turnsDone(5)
+    expect(lastNote()).toContain('No earlier answer has become worse')
+  })
+
+  it('ignores a second opinion about an old answer', async () => {
+    const { call } = await booked()
+    notes = async () => ({ answers: [noted('peanuts', { value: 'partial', caveats: ['They did not promise it.'], staff_quote: 'Yes, no problem.' })] })
+    turns.push({ text: 'Thank you.' })
+    await call.staffSay('Yes, that is booked.')
+    expect(lastNote()).toContain('No earlier answer has become worse')
+    notes = async () => ({ answers: [noted('peanuts', { value: 'partial', staff_quote: 'But the cake has peanuts.' })] })
+    turns.push({ text: 'Oh.' })
+    await call.staffSay('But the cake has peanuts.')
+    expect(lastNote()).toContain('staff have just changed an earlier answer')
+  })
+
+  it('takes a note again that makes no sense', async () => {
+    const { call } = await booked()
+    let muddled = true
+    notes = async () => {
+      const value = muddled ? 'unknown' : 'yes'
+      muddled = false
+      return { answers: [noted('peanuts', { value })] }
+    }
+    turns.push({ text: 'Thank you.' })
+    await call.staffSay('Yes, that is booked.')
+    expect(lastNote()).toContain('No earlier answer has become worse')
+  })
+
+  it('does not confirm with a "yes" from before staff have heard the name', async () => {
+    bookingCheck = { agreed: 'agreed', staff_quote: 'Yes, one moment.', note_acknowledged: false }
+    const { call, offerId } = await offered()
+    turns.push({ text: 'Thank you for waiting.' })
+    await tap(call, offerId)
+    await turnsDone(2)
+    turns.push(ASK)
+    await call.staffSay('Yes, one moment.')
+    turns.push({ text: 'Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }, { tool: 'end_call', input: { outcome: 'completed' } }] })
+    await call.staffSay('Hm.')
+    await over(call)
+    expect((await booking(call)).status).toBe('unconfirmed')
+  })
+
+  it('asks again about the change after a question that was typed in between', async () => {
+    const { call } = await booked()
+    turns.push({ text: 'One moment.', tools: [{ tool: 'propose_change', input: { time: '21:00' } }] })
+    await call.staffSay('Only at nine.')
+    await until(call, 'offered')
+    turns.push({ text: 'One more thing. [F1] Is there parking?' })
+    await call.followUp('Is there parking?')
+    await turnsDone(4)
+    expect(await booking(call)).toMatchObject({ status: 'booking', time: '20:00' })
+    expect(lastNote()).toContain('21:00')
+    turns.push({ text: 'Booked.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] }, HOLD)
+    await call.staffSay('Yes, behind the house.')
+    expect((await until(call, 'offered')).offer).toMatchObject({ change: true, previous: { time: '20:00' } })
+    expect((await booking(call)).time).toBe('21:00')
+  })
+
+  it('never keeps spoken digits of the number when staff interrupt', async () => {
+    const { call } = await booked()
+    turns.push({ text: 'The number is [PHONE].' }, { text: 'Sorry?' })
+    await call.staffSay('Your number?')
+    await call.voice('on')
+    await call.staffSay('Wait.')
+    await call.relay({ type: 'interrupt', utteranceUntilInterrupt: 'The number is plus four four seven' })
+    turns.push({ text: 'Yes?' })
+    await call.staffSay('Go on.')
+    expect(sentToClaude.join() + JSON.stringify(call.events())).not.toContain('four four')
   })
 })
 

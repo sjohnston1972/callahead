@@ -254,7 +254,7 @@ describe('machines', () => {
 
   it('does not count a note about a recording that arrives late', async () => {
     const call = await connected(testPlan, {}, { tool: 'end_call', input: { outcome: 'voicemail' } })
-    notes = [{ answers: [{ key: 'peanuts', status: 'answered', value: 'yes', text: 'No peanuts.', caveats: [] }] }]
+    notes = [{ answers: [{ key: 'peanuts', status: 'answered', value: 'yes', text: 'No peanuts.', caveats: [], staff_quote: '' }] }]
     let release: () => void = () => undefined
     noteGate = new Promise((resolve) => (release = resolve))
     const said = call.staffSay('Please leave a message after the tone.')
@@ -639,7 +639,7 @@ describe('ringing back', () => {
 
   it('agrees a time, rings again then, and asks only what is still open', async () => {
     const call = await connected(testPlan, {}, { text: 'Is there a step?' }, { text: 'Of course. Goodbye.', tool: 'schedule_callback', input: tomorrow })
-    notes = [{ answers: [{ key: 'peanuts', status: 'answered', value: 'no', text: 'In the dessert.', caveats: [] }] }]
+    notes = [{ answers: [{ key: 'peanuts', status: 'answered', value: 'no', text: 'In the dessert.', caveats: [], staff_quote: '' }] }]
     await call.staffSay('There are peanuts in the dessert.')
     await call.staffSay('We are busy, ring tomorrow after four.')
     await call.followUp('Is there a garden?')

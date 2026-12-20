@@ -1180,6 +1180,22 @@ it('does not repeat a request that the email service calls wrong, and counts one
   expect(remote.mock.calls.filter(([url]) => url.includes('resend'))).toHaveLength(1)
   expect(savedBooking().email_status).toBe('failed')
 })
+it('tries again after a timeout, and after a failure to store that the email was sent', async () => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  let calls = 0
+  remote.mockReset().mockImplementation(async url => new Response(null, { status: !url.includes('resend') ? 503 : ++calls === 1 ? 408 : 200 }))
+  const prepare = env.DB.prepare.bind(env.DB)
+  let failures = 2
+  const spy = vi.spyOn(env.DB, 'prepare').mockImplementation(text => {
+    if (text.startsWith('UPDATE bookings SET email_status=?') && failures-- > 0) throw new Error('D1 is busy')
+    return prepare(text)
+  })
+  await checked(callId)
+  spy.mockRestore()
+  expect(calls).toBe(2)
+  expect(savedBooking().email_status).toBe('sent')
+})
 it('says that an email is on its way, and says so when it never left', async () => {
   const h = await bookingSetup()
   const { callId } = await start(h, 201, bookedPlan)
@@ -1198,6 +1214,7 @@ it('closes the booking of an abandoned call for the diner', async () => {
   const { state, booking: seen } = await snapshot(h, callId)
   expect(state).toBe('failed')
   expect(seen).toEqual({ ...terms, status: 'not_booked', reason: 'call_ended' })
+  expect(savedBooking()).toMatchObject({ first_name: null, last_name: null, phone_number: null, note: null })
 })
 it('uses the shared email cap', async () => {
   const h = await bookingSetup()
