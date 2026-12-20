@@ -211,7 +211,7 @@ export function AccountLine({ mobile = false }: { mobile?: boolean }) {
       {sessionQuery.isSuccess ? (
         <div
           data-testid={mobile ? 'mobile-account' : 'header-account'}
-          className="flex flex-wrap items-center justify-between gap-2"
+          className={`flex flex-wrap items-center justify-between gap-2 ${mobile ? '' : 'ml-auto'}`}
         >
           <span className="text-sm font-semibold">{accountStatusText}</span>
           {user ? (
