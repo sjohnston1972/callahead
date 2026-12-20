@@ -19,6 +19,7 @@ const errors = {
   recent_check_exists: [409, 'Confirm another call to this branch'],
   stale_preview: [409, 'Please make a new preview'],
   invalid_request: [400, 'Invalid request'],
+  do_not_call: [403, 'This number asked us never to ring it again.'],
   not_allowed: [403, 'Action not allowed'],
   not_found: [404, 'Not found'],
   conflict: [409, 'Request in progress'],
@@ -46,6 +47,17 @@ export function input<T>(schema: z.ZodType<T>, value: unknown): T {
   return result.data
 }
 
+export async function numberKey(env: Env, number: string) {
+  if (!env.SESSION_SECRET) throw new Failure('internal')
+  const digits = number.replace(/\D/g, '').replace(/^00/, '')
+  return hash(JSON.stringify([env.SESSION_SECRET, 'do-not-call', '+' + digits]))
+}
+
+export async function refused(env: Env, number: string) {
+  return !!await env.DB.prepare('SELECT 1 FROM do_not_call_numbers WHERE number_hash=?')
+    .bind(await numberKey(env, number)).first()
+}
+
 export async function limit(env: Env, scope: string, identity: string, max: number, seconds: number) {
   if (!env.SESSION_SECRET) throw new Failure('internal')
   const key = await hash(JSON.stringify([env.SESSION_SECRET, scope, identity]))
@@ -66,9 +78,11 @@ const DAILY = {
   // Google gives 5,000 of these searches free each month: 150 a day stays below that.
   searches: { visitor: 80, site: 150 },
   names: { visitor: 60, site: 150 },
-  details: { visitor: 80, site: 200 },
+  details: { visitor: 60, site: 160 },
+  callDetails: { visitor: 8, site: 40 },
   photos: { visitor: 400, site: 800 },
   checks: { visitor: 20, site: 50 },
+  bookingEmails: { visitor: 10, site: 30 },
   emails: { visitor: 10, site: 60 },
 }
 export async function dailyLimit(env: Env, work: keyof typeof DAILY, ip: string) {

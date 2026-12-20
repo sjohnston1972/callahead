@@ -5,7 +5,7 @@ import { SessionResponseSchema, SearchResponseSchema, ErrorResponseSchema } from
 import { handleApi } from '../../src/api/handler'
 import { cleanupExpired } from '../../src/api/cleanup'
 import { current, idempotencyOwner } from '../../src/api/auth'
-import { Failure, idempotent } from '../../src/api/common'
+import { Failure, idempotent, dailyLimit, limit } from '../../src/api/common'
 
 // Only adapt D1's calling convention. All statements run on SQLite.
 function adapter(sql) {
@@ -701,7 +701,7 @@ it('handles unknown branches and Google outages', async () => {
   restaurant()
   expect((await request('/restaurants/missing')).status).toBe(404)
   remote.mockResolvedValueOnce(new Response(null,{ status: 503 }))
-  expect((await request(path)).status).toBe(500)
+  expect(await (await request(path)).json()).toMatchObject({ detailsMissing: true, name: 'Cafe', address: 'Address' })
 })
 
 it('honours do_not_call, excludes demos, withdrawn and private fields, and accepts guest corrections', async () => {
@@ -769,12 +769,12 @@ it('reads Latin-1 HTML with a declared charset and normalizes citation text', as
   expect((await runCheck()).status).toBe('guide_found')
 })
 
-it('requires a known time zone and handles a local venue without Google', async () => {
-  restaurant()
+it('shows UTC without a known time zone and handles a local venue without Google', async () => {
+  restaurant({ place: { ...listing, websiteUri: undefined } })
   sql.exec("UPDATE venues SET country_code='US'")
-  expect((await request(path)).status).toBe(500)
-  sql.exec("UPDATE venues SET google_place_id=NULL, timezone='America/Chicago'")
-  expect(await (await request(path)).json()).toMatchObject({ isDemo:true, timeZone:'America/Chicago',
+  expect(await (await request(path)).json()).toMatchObject({ timeZone: 'UTC', calling: { reason: 'details_unavailable' } })
+  sql.exec("UPDATE venues SET google_place_id=NULL, timezone='America/Chicago' WHERE id='other'")
+  expect(await (await request('/restaurants/other')).json()).toMatchObject({ isDemo:true, timeZone:'America/Chicago',
     website:{ status:'not_checked' } })
   expect(remote).toHaveBeenCalledTimes(1)
 })
@@ -923,6 +923,8 @@ it('resolves blank sites immediately and respects language configuration',async 
   restaurant({place:{...listing,websiteUri:' '}})
   env.SUPPORTED_LANGUAGES='pt-PT'
   expect(await (await request(path)).json()).toMatchObject({website:{status:'no_website'},calling:{reason:'unsupported_country'}})
+  // Stored too, because search shows it.
+  expect(sql.prepare('SELECT status FROM website_checks ORDER BY rowid DESC').get().status).toBe('no_website')
   expect(pending).toHaveLength(0)
 })
 
@@ -1070,7 +1072,7 @@ it('overlaps candidate requests and applies the text limit in link order',async 
 })
 
 import * as contract from '@callahead/contract'
-import { recordCall } from '../../src/api/call-store'
+import { recordCall, mayRing } from '../../src/api/call-store'
 import * as voice from '../../src/voice/session'
 vi.mock('../../src/voice/session', () => ({
   answerOffer: vi.fn(), askSession: vi.fn(), startCall: vi.fn(), readCall: vi.fn(), watchCall: vi.fn(), sendFollowUp: vi.fn(), endCall: vi.fn()
@@ -1351,11 +1353,11 @@ it('deletes the details when an abandoned call is ended without looking at it', 
   await checkResponse(post('/calls/' + callId + '/end', {}, keyed(h, 'end')), 202, contract.EndCallResponseSchema)
   expect(savedBooking()).toMatchObject({ status: 'not_booked', first_name: null, phone_number: null, note: null })
 })
-it('uses the shared email cap', async () => {
+it('uses the booking email cap', async () => {
   const h = await bookingSetup()
   const { callId } = await start(h, 201, bookedPlan)
   const { dailyLimit } = await import('../../src/api/common')
-  for (let i = 0; i < 60; i++) await dailyLimit(env, 'emails', String(i))
+  for (let i = 0; i < 30; i++) await dailyLimit(env, 'bookingEmails', String(i))
   remote.mockClear()
   await checked(callId)
   expect(remote).not.toHaveBeenCalled()
@@ -1668,6 +1670,7 @@ it('rings only our own phone from the test restaurant, while restaurants stay sw
   expect((await snapshot(h, callId)).branch).toMatchObject({ name: 'Casa Lima (test)' })
   // "Never ring again" from our own phone must not end the testing.
   await recordCall(env, { callId, lastSeq: 9, attempt: 1, state: 'declined', revision: 1, doNotCall: true })
+  expect(await mayRing(env, callId)).toBe(true)
   expect((await request('/restaurants/casa-lima-test', h).then(r => r.json())).calling.available).toBe(true)
 
   const robot = await actor('robot')
@@ -1789,4 +1792,263 @@ it('screens preview fields independently and permits dates', async () => {
     sql.prepare('UPDATE findings SET text=?,caveats_json=?').run(fields[0], JSON.stringify(fields.slice(1)))
     await checkResponse(post('/calls/'+callId+'/preview', { revision: 1, findingIds: ['f'+callId] }, h), 200, contract.PreviewResponseSchema)
   }
+})
+
+const decline = callId => recordCall(env, { callId, state: 'declined', lastSeq: 2, revision: 1, attempt: 1, doNotCall: true })
+it('handles a late repeated refusal across listings and before a retry', async () => {
+  const h = await setupCalls()
+  const { callId } = await start(h)
+  const other = { ...plan, branchId: 'other' }
+  const retry = await start(await actor('second'), 201, other)
+  expect(await mayRing(env, retry.callId)).toBe(true)
+  await finish(callId)
+  sql.prepare('UPDATE calls SET to_number=? WHERE id=?').run('+44 1234 567890', callId)
+  await decline(callId)
+  sql.exec("UPDATE do_not_call_numbers SET created_at='2001-01-01'")
+  await decline(callId)
+  expect(sql.prepare('SELECT created_at FROM do_not_call_numbers').get().created_at).toBe('2001-01-01')
+  await start(await actor('demo'), 403, { ...demoPlan, phoneNumber: listing.internationalPhoneNumber })
+  expect(await mayRing(env, retry.callId)).toBe(false)
+  expect((await (await request('/restaurants/other')).json()).calling.reason).toBe('do_not_call')
+  expect((await start(h, 403, other)).error).toEqual({
+    code: 'do_not_call', message: 'This number asked us never to ring it again.'
+  })
+  expect((await start(h, 403)).error.code).toBe('do_not_call')
+  expect(sql.prepare('SELECT count(*) AS n FROM do_not_call_numbers').get().n).toBe(1)
+})
+
+it('keeps demo refusals through cleanup and allows another destination', async () => {
+  const h = await setupCalls('demo')
+  const { callId } = await start(h, 201, demoPlan)
+  await decline(callId)
+  expect(await mayRing(env, callId)).toBe(false)
+  sql.exec("UPDATE calls SET created_at='2000-01-01'")
+  await cleanupExpired(env)
+  expect(await mayRing(env, callId)).toBe(false)
+  expect((await start(h, 403, demoPlan)).error.code).toBe('do_not_call')
+  await start(h, 201, { ...demoPlan, phoneNumber: '+351912345678' })
+})
+
+it('shows saved evidence at the daily page limit and keeps calls separate', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  restaurant()
+  const website = await runCheck()
+  expect(website.claims).toHaveLength(1)
+  const h = await actor()
+  const date = '2026-01-01T00:00:00Z'
+  sql.exec("INSERT INTO calls(id,user_id,venue_id,state,ended_at) VALUES('c','u','v','complete','" + date + "')")
+  sql.prepare("INSERT INTO reports(id,venue_id,call_id,user_id,published_json,observed_at,published_at) VALUES('r','v','c','u',?,?,?)")
+    .run(JSON.stringify([{ topic:'milk', status:'answered', value:'no', text:soup, caveats:[] }]), date, date)
+  for (let i = 1; i < 60; i++) await dailyLimit(env, 'details', 'local')
+  vi.setSystemTime(Date.now() + 61000)
+  const page = await checkResponse(request(path), 200, contract.BranchDetailSchema)
+  expect(page).toMatchObject({ detailsMissing: true, website, reports: [{ id: 'r' }],
+    calling: { available: false, reason: 'details_unavailable', lastPhoneCheckAt: date } })
+  env.REAL_CALLS_ENABLED = 'true'
+  voice.startCall.mockResolvedValue({ ok: true, state: 'queued' })
+  await start(h)
+})
+
+it.each([['details', 60, 160], ['callDetails', 8, 40], ['bookingEmails', 10, 30], ['emails', 10, 60]])('limits %s by visitor and site', async (scope, visitor, site) => {
+  for (let i = 0; i < visitor; i++) await dailyLimit(env, scope, 'one')
+  await expect(dailyLimit(env, scope, 'one')).rejects.toMatchObject({ code: 'rate_limited' })
+  for (let i = visitor; i < site; i++) await dailyLimit(env, scope, String(i))
+  await expect(dailyLimit(env, scope, 'next')).rejects.toMatchObject({ code: 'rate_limited' })
+})
+
+it('preserves saved settings during an outage and cannot start a call', async () => {
+  const h = await setupCalls()
+  sql.exec("UPDATE venues SET timezone='Europe/London',default_spoken_lang='en-GB'")
+  remote.mockRejectedValue(new Error('offline'))
+  const page = await checkResponse(request(path), 200, contract.BranchDetailSchema)
+  expect(page).toMatchObject({ detailsMissing: true, name: 'Restaurant (name not available)', address: '',
+    timeZone: 'Europe/London', defaultSpokenLang: 'en-GB', websiteUrl: null, googleListing: null })
+  expect(pending).toHaveLength(0)
+  await start(h, 500)
+  expect(voice.startCall).not.toHaveBeenCalled()
+  sql.exec('UPDATE venues SET do_not_call=1')
+  expect((await (await request(path)).json()).calling.reason).toBe('do_not_call')
+})
+
+it('bounds slow details and falls back to names', async () => {
+  restaurant()
+  vi.useFakeTimers()
+  remote.mockImplementationOnce(() => new Promise(() => {}))
+  const page = request(path)
+  await vi.waitFor(() => expect(remote).toHaveBeenCalledTimes(1))
+  await vi.advanceTimersByTimeAsync(3000)
+  await vi.waitFor(() => expect(remote).toHaveBeenCalledTimes(2))
+  expect(await (await page).json()).toMatchObject({ detailsMissing: true, name: 'Cafe' })
+})
+
+it('keeps a missing place and the minute limit as errors', async () => {
+  restaurant()
+  remote.mockResolvedValueOnce(new Response(null, { status: 404 }))
+  expect((await request(path)).status).toBe(404)
+  for (let i = 1; i < 60; i++) await limit(env, 'details', 'local', 60, 60)
+  expect((await request(path)).status).toBe(429)
+})
+
+it('uses the same account allowance for starts and booking lookups', async () => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  vi.setSystemTime(Date.now() + 61000)
+  for (let i = 1; i < 8; i++) await dailyLimit(env, 'callDetails', 'u')
+  await checked(callId)
+  sql.exec('UPDATE calls SET to_number=NULL')
+  expect((await snapshot(h, callId)).booking.restaurantPhone).toBeUndefined()
+  await start(h, 429, { ...plan, branchId: 'other' })
+  await start(await actor('other'), 201, { ...plan, branchId: 'other' })
+})
+
+// Only our assistant may not ring again. The diner still needs the number to cancel or ask.
+it('still gives the diner the number of a restaurant that wants no more automated calls', async () => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  await checked(callId)
+  await decline(callId)
+  expect((await snapshot(h, callId)).booking.restaurantPhone).toBe('+441234567890')
+})
+
+it('limits call lookups across accounts on one internet address', async () => {
+  const h = await setupCalls()
+  remote.mockImplementation(async () => new Response(null, { status: 503 }))
+  for (let i = 0; i < 8; i++) await start(h, 500)
+  const other = await actor('other')
+  await start(other, 429)
+  await start({ ...other, 'CF-Connecting-IP': '192.0.2.1' }, 500)
+})
+
+it('keeps a missing place as an error when only the name lookup returns 404', async () => {
+  restaurant()
+  remote.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+  expect((await request(path)).status).toBe(404)
+})
+
+
+it('accepts a late demo refusal until the call retention cutoff', async () => {
+  const h = await setupCalls('demo')
+  const { callId } = await start(h, 201, { ...demoPlan, phoneNumber: listing.internationalPhoneNumber })
+  sql.exec("UPDATE calls SET created_at='2000-01-01',state='declined'")
+  await cleanupExpired(env)
+  expect(sql.prepare('SELECT to_number FROM calls').get().to_number).toBeNull()
+  await decline(callId)
+  expect(await mayRing(env, callId)).toBe(false)
+  remote.mockResolvedValueOnce(Response.json({ ...listing, internationalPhoneNumber: '0044 (1234)-567.890' }))
+  expect((await (await request(path)).json()).calling.reason).toBe('do_not_call')
+  expect((await start(await actor(), 403, { ...plan, branchId: 'other' })).error.code).toBe('do_not_call')
+  sql.exec("UPDATE calls SET ended_at='2000-01-01'")
+  await cleanupExpired(env)
+  expect(sql.prepare('SELECT number_hash FROM calls').get().number_hash).toBeNull()
+  await start(h, 403, { ...demoPlan, phoneNumber: listing.internationalPhoneNumber })
+})
+
+it('allows only the test restaurant to dial without a hash', async () => {
+  const h = await setupCalls('demo')
+  const { callId } = await start(h, 201, demoPlan)
+  await decline(callId)
+  Object.assign(env, { TEST_USER_ID: 'u', DEV_CALL_NUMBER: demoPlan.phoneNumber })
+  const test = await start(await actor(), 201, testPlan)
+  expect(await mayRing(env, test.callId)).toBe(true)
+  sql.exec("UPDATE calls SET venue_id='v' WHERE is_demo=0")
+  expect(await mayRing(env, test.callId)).toBe(false)
+})
+
+it('rechecks a refusal arriving during a lookup', async () => {
+  const h = await setupCalls('demo')
+  const { callId } = await start(h, 201, { ...demoPlan, phoneNumber: listing.internationalPhoneNumber })
+  remote.mockImplementationOnce(async () => {
+    await decline(callId)
+    return Response.json(listing)
+  })
+  expect((await start(await actor(), 403)).error.code).toBe('do_not_call')
+  expect(voice.startCall).toHaveBeenCalledTimes(1)
+})
+
+it.each([undefined, { id: 'Not/A_Real_Zone' }])('uses UTC only for display with zone %j', async timeZone => {
+  const h = await setupCalls()
+  sql.exec('UPDATE venues SET country_code=NULL')
+  remote.mockResolvedValueOnce(Response.json({ ...listing, websiteUri: undefined, timeZone }))
+  const page = await checkResponse(request(path), 200, contract.BranchDetailSchema)
+  expect(page).toMatchObject({ timeZone: 'UTC', calling: { reason: 'details_unavailable' } })
+  expect(sql.prepare("SELECT timezone FROM venues WHERE id='v'").get().timezone).toBeNull()
+  await start(h, 403)
+})
+
+it.each(['{}', '<html>', 'offline'])('keeps unchecked pages open on malformed details %s', async body => {
+  const h = await setupCalls()
+  sql.exec('UPDATE venues SET country_code=NULL')
+  if (body === 'offline') remote.mockRejectedValueOnce(new Error('offline'))
+  else remote.mockImplementationOnce(() => new Response(body))
+  const page = await checkResponse(request(path), 200, contract.BranchDetailSchema)
+  expect(page).toMatchObject({ name: 'Cafe', timeZone: 'UTC', website: { status: 'not_checked' },
+    calling: { reason: 'details_unavailable' } })
+  expect(sql.prepare("SELECT timezone FROM venues WHERE id='v'").get().timezone).toBeNull()
+  remote.mockRejectedValue(new Error('offline'))
+  await start(h, 500)
+  expect(voice.startCall).not.toHaveBeenCalled()
+})
+
+it('preserves stored settings with partial details', async () => {
+  await setupCalls()
+  sql.exec("UPDATE venues SET timezone='Europe/London',default_spoken_lang='en-GB'")
+  remote.mockResolvedValueOnce(Response.json({ displayName: listing.displayName, formattedAddress: 'Address' }))
+  await checkResponse(request(path), 200, contract.BranchDetailSchema)
+  expect(sql.prepare("SELECT * FROM venues WHERE id='v'").get()).toMatchObject({
+    country_code: 'GB', timezone: 'Europe/London', default_spoken_lang: 'en-GB' })
+})
+
+it.each([['REAL_CALLS_ENABLED','false',503], ['USER_CALLS_PER_DAY','0',429],
+  ['USER_CALLS_PER_MONTH','0',429], ['GLOBAL_CALLS_PER_DAY','0',429]])('checks %s before lookup', async (key,value,status) => {
+  const h = await setupCalls()
+  env[key] = value
+  await start(h, status)
+  expect(remote).not.toHaveBeenCalled()
+})
+
+it('checks running and recent calls before lookup', async () => {
+  const h = await setupCalls()
+  const { callId } = await start(h)
+  remote.mockClear()
+  const other = { ...plan, branchId: 'other' }
+  await start(h, 409, other)
+  await finish(callId)
+  sql.exec("UPDATE calls SET venue_id='other'")
+  expect((await start(h, 409, other)).error.code).toBe('recent_check_exists')
+  expect(remote).not.toHaveBeenCalled()
+})
+
+it.each([['emails',60], ['callDetails',39]])('sends named confirmations after exhausting %s', async (scope,n) => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  vi.setSystemTime(Date.now() + 61000)
+  for (let i = 0; i < n; i++) await dailyLimit(env, scope, String(i))
+  remote.mockClear()
+  await checked(callId)
+  expect(savedBooking().email_status).toBe('sent')
+  expect(new Headers(remote.mock.calls[0][1].headers).get('X-Goog-FieldMask')).toBe('displayName,formattedAddress')
+  for (const part of ['Cafe','Address',listing.internationalPhoneNumber]) expect(remote.mock.lastCall[1].body).toContain(part)
+})
+
+it('returns the venue refusal code if marked during lookup', async () => {
+  const h = await setupCalls()
+  remote.mockImplementationOnce(async () => {
+    sql.exec("UPDATE venues SET do_not_call=1 WHERE id='v'")
+    return Response.json(listing)
+  })
+  expect((await start(h, 403)).error.code).toBe('do_not_call')
+  expect(voice.startCall).not.toHaveBeenCalled()
+})
+
+it.each(['name', 'phone'])('uses full details for a missing confirmation %s', async missing => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, bookedPlan)
+  vi.setSystemTime(Date.now() + 61000)
+  remote.mockClear()
+  if (missing === 'phone') sql.exec('UPDATE calls SET to_number=NULL')
+  else remote.mockRejectedValueOnce(new Error('offline'))
+  await checked(callId)
+  expect(remote).toHaveBeenCalledTimes(3)
+  for (const part of ['Cafe', 'Address', listing.internationalPhoneNumber]) expect(remote.mock.lastCall[1].body).toContain(part)
 })

@@ -10,9 +10,10 @@ import { ownNames } from './branch'
 import { testAddress, testId } from '../test-restaurant'
 import { abandoned, cutoffs } from './admission'
 import { Failure, idempotent, input, iso } from './common'
-import { placeNames } from './places'
+import { placeNames, missingName } from './places'
 
 export type Row = {
+  user_id: string
   to_number: string | null
   id: string; venue_id: string; is_demo: number; timezone: string; google_place_id: string | null; abandoned: number
   created_at: string; started_at: string | null; ended_at: string | null; scheduled_for: string | null
@@ -43,7 +44,7 @@ function header(c: Row, names: Awaited<ReturnType<typeof placeNames>>) {
   const p = c.google_place_id ? names.get(c.google_place_id) : undefined
   return {
     id: c.id, kind: c.is_demo ? 'demo' : 'real', state: c.abandoned ? 'failed' : c.state,
-    branch: { id: c.venue_id, name: ownNames.get(c.venue_id) ?? p?.name ?? 'Restaurant (name not available)',
+    branch: { id: c.venue_id, name: ownNames.get(c.venue_id) ?? p?.name ?? missingName,
       address: c.venue_id === testId ? testAddress : p?.address ?? '', timeZone: c.timezone ?? p?.zone ?? 'UTC' },
     createdAt: c.created_at, startedAt: c.started_at ?? undefined, endedAt: c.ended_at ?? undefined,
     scheduledFor: c.abandoned ? undefined : c.scheduled_for ?? undefined,

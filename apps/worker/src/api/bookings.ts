@@ -9,7 +9,7 @@ import { atLocalClock } from '../voice/times'
 import { ownNames, zone } from './branch'
 import { retentionMs } from './cleanup'
 import { dailyLimit, Failure, input, iso } from './common'
-import { cachedDetails, details } from './places'
+import { cachedDetails, details, placeNames } from './places'
 
 const day = 86400000
 const localDate = (at: number, timeZone: string) =>
@@ -68,7 +68,7 @@ export async function closeBooking(env: Env, id: string) {
     phone_number=NULL,note=NULL WHERE call_id=? AND status='requested'`).bind(id).run()
 }
 
-export async function bookingDetails(env: Env, call: { id: string; state: CallState; abandoned: number; google_place_id: string | null; to_number: string | null },
+export async function bookingDetails(env: Env, call: { id: string; user_id: string; state: CallState; abandoned: number; google_place_id: string | null; to_number: string | null },
   ip: string, live?: Booking) {
   const row = await env.DB.prepare(`SELECT ${columns} FROM bookings WHERE call_id=?`).bind(call.id).first<Stored>()
   if (!row) return
@@ -81,7 +81,7 @@ export async function bookingDetails(env: Env, call: { id: string; state: CallSt
   let phone = place ? restaurantPhone(cachedDetails(env, place)?.phone, call.to_number) : undefined
   // The clean-up deletes the number after 30 days, but a table can be booked 90 days ahead. Then ask Google again.
   if (place && !phone && row.status !== 'not_booked' && Date.parse(row.date) + 2 * 86400000 > Date.now())
-    phone = restaurantPhone(await details(env, place, ip).then(p => p.phone, () => undefined), null)
+    phone = restaurantPhone(await details(env, place, { account: call.user_id, ip }).then(p => p.phone, () => undefined), null)
   const terms = live ? BookingSchema.parse(live) : {
     status: row.status, reason: row.reason ?? undefined, date: row.date, time: row.time, partySize: row.party_size,
     condition: row.condition ?? undefined, noteConfirmed: row.note_confirmed === null ? undefined : !!row.note_confirmed,
@@ -139,16 +139,20 @@ async function deliver(env: Env, id: string, b: Stored) {
   // Background work has no browser IP. Keep the shared site limit and
   // use the account for the individual bucket.
   const visitor = 'booking/' + c.user_id
-  const place = c.google_place_id ? await details(env, c.google_place_id, visitor).catch(() => undefined) : undefined
+  const google = c.google_place_id
+  const name = google ? (await placeNames(env, [google], visitor)).get(google) : undefined
+  const full = google && (!name || !c.to_number)
+    ? await details(env, google, { account: c.user_id }).catch(() => undefined) : undefined
+  const place = name ?? full
   const mail = bookingEmail({
     restaurant: ownNames.get(c.venue_id) ?? place?.name ?? 'the restaurant',
-    address: place?.address, phone: c.venue_id === testId ? undefined : restaurantPhone(place?.phone, c.to_number),
+    address: place?.address, phone: c.venue_id === testId ? undefined : restaurantPhone(full?.phone, c.to_number),
     date: b.date, time: b.time, partySize: b.party_size, name: b.name ?? undefined,
     hasCondition: !!b.condition, noteConfirmed: b.note_confirmed === 0 ? false : undefined,
     lateWarning: !!b.late_warning, link: `https://${env.APP_HOST}/calls/${id}`,
   })
   const body = JSON.stringify({ from: env.MAIL_FROM, to: [c.email], ...mail })
-  await dailyLimit(env, 'emails', visitor)
+  await dailyLimit(env, 'bookingEmails', visitor)
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const response = await fetch('https://api.resend.com/emails', {
