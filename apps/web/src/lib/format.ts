@@ -1,7 +1,6 @@
-import { TOPICS, type Language, type Topic, type TopicGroup } from '@callahead/contract'
+import { isOlderThan90Days, TOPICS, type Language, type Topic, type TopicGroup } from '@callahead/contract'
 
 const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000
-const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000
 
 export function isWithin14Days(isoDate: string | null | undefined, nowMs: number = Date.now()): boolean {
   if (!isoDate) return false
@@ -10,11 +9,7 @@ export function isWithin14Days(isoDate: string | null | undefined, nowMs: number
   return nowMs - parsed <= FOURTEEN_DAYS_MS && nowMs - parsed >= 0
 }
 
-export function isOlderThan90Days(isoDate: string, nowMs: number = Date.now()): boolean {
-  const parsed = Date.parse(isoDate)
-  if (Number.isNaN(parsed)) return false
-  return nowMs - parsed > NINETY_DAYS_MS
-}
+export { isOlderThan90Days }
 
 export function isInPast(isoDate: string | null | undefined, nowMs: number = Date.now()): boolean {
   if (!isoDate) return false

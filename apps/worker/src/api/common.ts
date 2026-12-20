@@ -65,6 +65,7 @@ export async function limit(env: Env, scope: string, identity: string, max: numb
 const DAILY = {
   // Google gives 5,000 of these searches free each month: 150 a day stays below that.
   searches: { visitor: 80, site: 150 },
+  names: { visitor: 60, site: 150 },
   details: { visitor: 80, site: 200 },
   photos: { visitor: 400, site: 800 },
   checks: { visitor: 20, site: 50 },

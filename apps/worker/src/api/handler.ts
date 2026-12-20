@@ -30,7 +30,7 @@ async function privateRoute(request: Request, env: Env, path: string, ip: string
   }
   if (path === '/preferences' && (method === 'GET' || method === 'PUT'))
     return preferences(env, user, s.is_demo ? s.id_hash : null, method === 'PUT' ? await readBody(request, path) : undefined)
-  if (method === 'GET' && path === '/calls') return history(env, s, url.searchParams.get('cursor'))
+  if (method === 'GET' && path === '/calls') return history(env, s, url.searchParams.get('cursor'), ip)
   if (method === 'POST') {
     if (path === '/calls' || path === '/demo/calls')
       return run(async key => admit(env, s, ip, path === '/demo/calls', key, await readBody(request, path)))
