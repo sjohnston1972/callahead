@@ -287,19 +287,19 @@ describe('Explore screen', () => {
     await user.click(screen.getByRole('button', { name: 'Remove Sesame filter' }))
     expect(screen.getByRole('button', { name: 'Topics' })).toHaveFocus()
 
-    // Verify Peanuts filter separates Matching reports and Not yet checked groups.
+    // Verify Accessible toilet filter separates Recent matches and Needs checking groups.
     await user.click(screen.getByRole('button', { name: 'Topics' }))
     const dialog2 = screen.getByRole('dialog', { name: 'Choose topics of interest' })
-    await user.click(within(dialog2).getByLabelText('Peanuts'))
+    await user.click(within(dialog2).getByLabelText('Accessible toilet'))
     await user.click(within(dialog2).getByRole('button', { name: 'Apply' }))
 
-    const matchingSection = await screen.findByRole('region', { name: 'Matching reports' })
+    const matchingSection = await screen.findByRole('region', { name: 'Recent matches' })
     expect(
-      within(matchingSection).getByRole('link', { name: /Taberna Oliveira/i }),
+      within(matchingSection).getByRole('link', { name: /Bistro Chiado/i }),
     ).toBeInTheDocument()
 
     const unknownSection = screen.getByRole('region', {
-      name: 'Not yet checked for all selected topics',
+      name: 'Needs checking',
     })
     expect(within(unknownSection).getByRole('link', { name: /Casa Lima/i })).toBeInTheDocument()
 
@@ -308,7 +308,7 @@ describe('Explore screen', () => {
     expect(screen.getByRole('button', { name: 'Topics' })).toHaveFocus()
     await waitFor(() => {
       expect(
-        screen.queryByRole('region', { name: 'Not yet checked for all selected topics' }),
+        screen.queryByRole('region', { name: 'Needs checking' }),
       ).not.toBeInTheDocument()
     })
   })

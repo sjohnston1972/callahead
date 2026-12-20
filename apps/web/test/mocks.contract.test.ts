@@ -207,11 +207,16 @@ describe('Lisbon mock fixtures and contract validation', () => {
     expect(checkCalls).toBe(2)
   })
 
-  it('matches Worker classify() rule: refusal plus unknown excludes the restaurant', async () => {
+  it('matches Worker classify() rule: refusal plus unknown needs checking', async () => {
     await getSession()
     // Bistro Chiado has doors_and_steps findings with both 'no' and 'unknown'.
     const searchRes = await searchRestaurants({ city: 'Lisbon', topics: ['doors_and_steps'] })
-    expect(searchRes.results.some((r) => r.id === 'branch-chiado')).toBe(false)
+    expect(searchRes.results.find((r) => r.id === 'branch-chiado')?.filterResult).toBe('unknown')
+    const toilets = await searchRestaurants({ city: 'Lisbon', topics: ['accessible_toilet'] })
+    expect(toilets.results.find((r) => r.id === 'branch-tejo')?.filterResult).toBe('unknown')
+    expect(toilets.results.find((r) => r.id === 'branch-chiado')?.filterResult).toBe('match')
+    const peanuts = await searchRestaurants({ city: 'Lisbon', topics: ['peanuts'] })
+    expect(peanuts.results.find((r) => r.id === 'branch-oliveira')?.filterResult).toBe('unknown')
     // Other branches without findings on doors_and_steps stay in the 'unknown' group.
     expect(searchRes.results.some((r) => r.id === 'branch-casa-lima' && r.filterResult === 'unknown')).toBe(true)
   })

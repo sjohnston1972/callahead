@@ -140,6 +140,7 @@ Payments, native apps, restaurant owner portal, storing call audio.
 
 - Search and details come from Google Places API (New): name, address, location, phone, website, opening hours, UTC offset, photos, `accessibilityOptions`.
 - Store `google_place_id` permanently. Re-fetch other Google fields when needed and cache them only as long as Google's terms allow. The README notes that a post-hackathon version must review the Places terms.
+- Calls and Saved reuse full details already in memory. For missing names, request only `displayName` and `formattedAddress` once per restaurant in parallel. Keep them in memory for one minute. Skip both Casa Lima fixtures. Wait at most three seconds in total. Show "Restaurant (name not available)" on the list or a single call if a lookup fails.
 - **Photos:** fetched through a Worker proxy route so the API key never reaches the browser. Display the author attribution supplied with each photo, as Google requires. Do not store photos in our own storage. Reserve 16:9 space as `Frontend.md` requires.
 - **Google listing source:** Google `accessibilityOptions` (wheelchair entrance, toilet, seating) are shown as a fourth evidence source labelled "Google listing". They never count as an answer, never satisfy a filter, and never pre-fill a finding.
 - Store each branch's time zone so calls respect local opening hours and summaries show local time.
@@ -437,7 +438,12 @@ Decided by Steven on 20 Dec 2026.
 `Finding.source` and evidence rows add `'google'`, labelled "Google listing", shown in its own group on screen 02 after website, staff and community. It never appears in call summaries or published reports and never satisfies a filter.
 
 ### 12.4 Structured value on findings
-Add `value: 'yes' | 'no' | 'partial' | 'unknown'` and `topic: string` to `Finding`. Explore filters use `value` per topic: `yes` matches, `unknown` and `partial` are shown in the separate "unknown" group, `no` is excluded. Display text still comes from `text` and `caveats`.
+Add `value: 'yes' | 'no' | 'partial' | 'unknown'` and `topic: string` to `Finding`. Display text comes from `text` and `caveats`.
+
+Explore uses published reports that have not been withdrawn. Count from when the answer was observed. Exactly 90 days ago is still recent. Missing or invalid dates count as old.
+- Hide a restaurant if any selected topic has recent answers and all of them say no.
+- Show it under "Recent matches" only if every selected topic has a recent yes without warnings. Any recent partial, unknown, no or yes with warnings rules out a match. An old no also rules out a match, even with a recent yes.
+- Show all other restaurants under "Needs checking", including those with no reports.
 
 `value` always means "is the diner's need met?", never the literal yes or no staff said. If staff say "yes, we share the fryer", cross-contact is `no`. If staff say "no, there are no steps inside", that topic is `yes`. Without this rule a filter would recommend the wrong restaurants. The meaning of `yes` for each topic is defined once, in `packages/contract/src/topics.ts`.
 
@@ -489,6 +495,7 @@ The confirmation before "Start call" shows quota use, for example "Uses 1 of you
 - Respect `do_not_call`.
 - Validate `X-Twilio-Signature` on every Twilio webhook and on the ConversationRelay WebSocket upgrade where Twilio supplies it.
 - Searches per UTC day: 80 for each visitor (one internet address) and 150 for the whole site, which stays below Google's 5,000 free searches a month. Explore keeps its results for 15 minutes.
+- Restaurant name and address lookups per UTC day across Calls and Saved: 60 per visitor and 150 for the whole site. These are separate from restaurant page details.
 - Rate limits on search, checks, corrections and sign-in emails; 429 responses include `Retry-After`.
 - Idempotency keys stored for 24 hours.
 

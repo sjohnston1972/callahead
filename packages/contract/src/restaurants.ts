@@ -156,7 +156,7 @@ export const BranchCardSchema = z.object({
   websiteStatus: WebsiteStatusSchema,
   /** Present only when the search used coordinates. */
   distanceMetres: z.number().nonnegative().optional(),
-  /** Branches that answered no to a requested topic are left out by the server. */
+  /** Branches whose recent answers to a requested topic are all no are left out by the server. */
   filterResult: z.enum(['not_filtered', 'match', 'unknown']),
 })
 export type BranchCard = z.infer<typeof BranchCardSchema>
@@ -198,3 +198,12 @@ export type BranchDetail = z.infer<typeof BranchDetailSchema>
 /** POST /restaurants/:id/checks returns 202 with this body. */
 export const CheckStartedSchema = z.object({ status: WebsiteStatusSchema })
 export type CheckStarted = z.infer<typeof CheckStartedSchema>
+
+const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000
+
+/** Older reports may be out of date: they never count as an answer. */
+export function isOlderThan90Days(isoDate: string, nowMs: number = Date.now()): boolean {
+  const parsed = Date.parse(isoDate)
+  if (Number.isNaN(parsed)) return false
+  return nowMs - parsed > NINETY_DAYS_MS
+}

@@ -240,18 +240,36 @@ it('uses only published evidence, excludes no, requires unanimous yes across all
   expect(sql.prepare('SELECT * FROM website_checks').all()).toHaveLength(0)
   sql.exec("INSERT INTO users(id) VALUES('u')")
   sql.prepare("INSERT INTO website_checks(id,venue_id,status) VALUES('w',?,'guide_found')").run(first.id)
-  function publish(id, topic, value) {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const cutoff = Date.now() - 90 * 86400000
+  const old = new Date(cutoff - 1).toISOString()
+  const milk = async () => (await search(['milk'])).results[0]?.filterResult
+  function publish(id, topic, value, observed = new Date().toISOString(), caveats = []) {
     sql.prepare("INSERT INTO calls(id,user_id,venue_id,state) VALUES(?,'u',?,'complete')").run(id,first.id)
-    const findings = [{ topic, value, status: value === 'unknown' ? 'unsure' : 'answered', text: 'answer', caveats: [] }]
-    sql.prepare(`INSERT INTO reports(id,venue_id,user_id,call_id,published_json,published_at)
-      VALUES(?,?,'u',?,?,?)`).run(id, first.id, id, JSON.stringify({ findings }), new Date().toISOString())
+    const findings = [{ topic, value, status: value === 'unknown' ? 'unsure' : 'answered', text: 'answer', caveats }]
+    sql.prepare(`INSERT INTO reports(id,venue_id,user_id,call_id,published_json,observed_at,published_at)
+      VALUES(?,?,'u',?,?,?,?)`).run(id, first.id, id, JSON.stringify({ findings }), observed, new Date().toISOString())
   }
-  publish('1', 'milk', 'yes')
+  publish('1', 'milk', 'yes', old)
+  for (const date of [old, null, 'invalid']) {
+    sql.prepare("UPDATE reports SET observed_at=? WHERE id='1'").run(date)
+    expect.soft(await milk()).toBe('unknown')
+  }
+  sql.prepare("UPDATE reports SET observed_at=? WHERE id='1'").run(new Date(cutoff).toISOString())
+  expect(await milk()).toBe('match')
+  publish('warning', 'milk', 'yes', undefined, ['Check first'])
+  expect.soft(await milk()).toBe('unknown')
+  sql.exec("UPDATE reports SET withdrawn_at='now' WHERE id='warning'")
+  publish('old', 'milk', 'no', old)
+  expect.soft(await milk()).toBe('unknown')
+  sql.exec("UPDATE reports SET withdrawn_at='now' WHERE id='old'")
   expect((await search(topics)).results[0]).toMatchObject({ id: first.id, filterResult: 'unknown', websiteStatus: 'guide_found' })
   publish('2', 'step_free_route', 'no')
   expect((await search(topics)).results).toHaveLength(0)
-  publish('unsure', 'step_free_route', 'unknown')
+  publish('old yes', 'step_free_route', 'yes', old)
   expect((await search(topics)).results).toHaveLength(0)
+  publish('unsure', 'step_free_route', 'unknown')
+  expect((await search(topics)).results[0]?.filterResult).toBe('unknown')
   publish('3', 'step_free_route', 'yes')
   expect((await search(topics)).results[0].filterResult).toBe('unknown')
   sql.exec("UPDATE reports SET withdrawn_at='now' WHERE id='2'")
@@ -1087,6 +1105,80 @@ const keyed = (h, key = crypto.randomUUID()) => ({ ...h, 'Idempotency-Key': key 
 const start = (h, status = 201, data = plan, key) => checkResponse(post(data.answerLang ? '/demo/calls' : '/calls', data, keyed(h, key)), status, contract.StartCallResponseSchema)
 const snapshot = (h, id) => checkResponse(request('/calls/' + id, h), 200, contract.CallSnapshotSchema)
 
+async function pastCalls() {
+  const h = await actor()
+  voice.readCall.mockResolvedValue(null)
+  sql.exec(`INSERT INTO venues(id,google_place_id,created_at) VALUES('a','first','now'),('b','second','now');
+    INSERT INTO calls(id,user_id,venue_id,state,spoken_lang,reading_lang,question_ids_json)
+    SELECT id,'u',venue,'complete','en-GB','en-GB','["peanuts"]' FROM (
+      SELECT '1' id,'a' venue UNION ALL SELECT '2','a' UNION ALL SELECT '3','b'
+      UNION ALL SELECT '4','casa-lima-test' UNION ALL SELECT '5','casa-lima-demo')`)
+  return h
+}
+
+const unavailable = 'Restaurant (name not available)'
+const list = async h => (await checkResponse(request('/calls', h), 200, contract.CallListResponseSchema)).calls
+const named = () => Response.json({ displayName: { text: 'Cafe' }, formattedAddress: 'Main Street' })
+
+it('loads past names once per place, isolates failures and reuses names in snapshots', async () => {
+  const h = await pastCalls()
+  remote.mockImplementation(async url => url.endsWith('/first') ? named() : Response.error())
+  const calls = await list(h)
+  expect(calls.filter(c => c.branch.name === 'Cafe' && c.branch.address === 'Main Street')).toHaveLength(2)
+  expect(calls.find(c => c.id === '3').branch.name).toBe(unavailable)
+  expect((await snapshot(h, '1')).branch.name).toBe('Cafe')
+  expect(remote).toHaveBeenCalledTimes(2)
+  for (const [, options] of remote.mock.calls)
+    expect(options.headers['X-Goog-FieldMask']).toBe('displayName,formattedAddress')
+})
+
+it('loads past names in parallel and stops waiting after three seconds', async () => {
+  const h = await pastCalls()
+  vi.useFakeTimers()
+  remote.mockImplementation(async url => url.endsWith('/first') ? new Promise(() => {}) : named())
+  const pending = list(h)
+  await vi.waitFor(() => expect(remote).toHaveBeenCalledTimes(2))
+  await vi.advanceTimersByTimeAsync(3000)
+  const calls = await pending
+  expect(calls.find(c => c.id === '3').branch.name).toBe('Cafe')
+  expect(calls.find(c => c.id === '1').branch.name).toBe(unavailable)
+})
+
+it('limits past names for each internet address, whatever the account, and apart from full details', async () => {
+  const h = await pastCalls()
+  remote.mockImplementation(async () => named())
+  const { dailyLimit } = await import('../../src/api/common')
+  for (let i = 0; i < 60; i++) await dailyLimit(env, 'names', 'local')
+  expect((await snapshot(h, '1')).branch.name).toBe(unavailable)
+  expect((await list(h)).find(c => c.id === '3').branch.name).toBe(unavailable)
+  expect(remote).not.toHaveBeenCalled()
+  const elsewhere = { ...h, 'CF-Connecting-IP': '192.0.2.7' }
+  expect((await snapshot(elsewhere, '1')).branch.name).toBe('Cafe')
+  for (let i = 0; i < 89; i++) await dailyLimit(env, 'names', 'other' + i % 2)
+  expect((await list({ ...h, 'CF-Connecting-IP': '192.0.2.8' })).find(c => c.id === '3').branch.name).toBe(unavailable)
+  await dailyLimit(env, 'details', 'local')
+})
+
+it('shows our own restaurants without Google, and a name without an address', async () => {
+  const h = await pastCalls()
+  remote.mockImplementation(async () => Response.json({ displayName: { text: 'Cafe' } }))
+  const calls = await list(h)
+  expect(calls.find(c => c.id === '1').branch).toMatchObject({ name: 'Cafe', address: '' })
+  expect(calls.find(c => c.id === '4').branch.name).toContain('Casa Lima')
+  expect(calls.find(c => c.id === '5').branch.name).toContain('Casa Lima')
+  expect(remote).toHaveBeenCalledTimes(2)
+  expect(JSON.stringify(sql.prepare('SELECT * FROM venues').all())).not.toContain('Cafe')
+})
+
+it('keeps the number of the restaurant until the day of the booking, also after the clean-up', async () => {
+  const h = await bookingSetup()
+  const { callId } = await start(h, 201, { ...bookedPlan, booking: { ...booking, date: '2026-08-01' } })
+  await checked(callId, { status: 'confirmed', date: '2026-08-01' })
+  sql.prepare('UPDATE calls SET to_number=NULL WHERE id=?').run(callId) // the clean-up does this after 30 days
+  vi.setSystemTime(Date.now() + 120000) // details are no longer in memory
+  expect((await snapshot(h, callId)).booking.restaurantPhone).toMatch(/^\+/)
+})
+
 // Table bookings use the same HTTP and SQLite harness as ordinary calls.
 const terms = { date: '2026-06-03', time: '19:00', partySize: 3 }
 const booking = { ...terms, firstName: 'Sam', lastName: 'Lee', phoneNumber: '+447700900111', note: 'Private request' }
@@ -1479,7 +1571,7 @@ it('holds a scheduled call, sends only the server number and merges live parts',
   expect(await snapshot(h, result.callId)).toMatchObject({ state: 'connected', statusDetail: 'Talking', lastSeq: 3 })
   expect((await snapshot(h, result.callId)).scheduledFor).toBeUndefined()
 })
-it('paginates tied times without Google and returns snapshots when Google fails', async () => {
+it('paginates tied times with one name lookup and returns snapshots when Google fails', async () => {
   const h = await setupCalls()
   for (let i = 0; i < 21; i++) sql.prepare(`INSERT INTO calls(id,user_id,venue_id,state,created_at,spoken_lang,reading_lang,question_ids_json)
     VALUES(?,'u','v','failed','2026-01-01T00:00:00Z','en-GB','en-GB','[]')`).run(String(i))
@@ -1489,9 +1581,12 @@ it('paginates tied times without Google and returns snapshots when Google fails'
   const last = await page(first.nextCursor)
   expect(last.nextCursor).toBeNull()
   expect(new Set([...first.calls, ...last.calls].map(c => c.id)).size).toBe(21)
-  expect(remote).not.toHaveBeenCalled()
+  expect(remote).toHaveBeenCalledTimes(1)
+  expect(last.calls[0].branch).toMatchObject({ name: 'Cafe', address: 'Address' })
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.advanceTimersByTime(61000)
   remote.mockRejectedValue(new Error())
-  expect((await snapshot(h, '0')).branch.name).toBeTruthy()
+  expect((await snapshot(h, '0')).branch.name).toBe(unavailable)
 })
 it('rejects personal text in caveats and hides custom answers after retention', async () => {
   const h = await setupCalls(), { callId } = await start(h)

@@ -1,6 +1,6 @@
 import {
-  HttpsUrlSchema, PhotoSchema, PublicFindingSchema, SearchRequestSchema,
-  SearchResponseSchema, TimeZoneSchema, type Topic
+  HttpsUrlSchema, isOlderThan90Days, PhotoSchema, PublicFindingSchema, SearchRequestSchema,
+  SearchResponseSchema, TimeZoneSchema, UtcTimeSchema, type Topic
 } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
@@ -107,19 +107,24 @@ function distance(a: Point, b: Point) {
 
 const findings = z.array(PublicFindingSchema)
 const publication = z.union([findings, z.object({ findings }).transform(r => r.findings)])
-function classify(topics: Topic[], rows: { published_json: string }[]) {
+type SearchReport = { venue_id: string; published_json: string; observed_at: string | null }
+
+function classify(topics: Topic[], rows: SearchReport[], now: number) {
   if (!topics.length) return 'not_filtered'
   const answers = rows.flatMap(r => {
-    try { return publication.safeParse(JSON.parse(r.published_json)).data ?? [] }
-    catch { return [] }
+    const date = UtcTimeSchema.safeParse(r.observed_at).data
+    const recent = !!date && !isOlderThan90Days(date, now)
+    try {
+      return publication.parse(JSON.parse(r.published_json)).map(a => ({ ...a, recent }))
+    } catch { return [] }
   })
   let match = true
   for (const topic of new Set(topics)) {
-    const values = new Set(answers.filter(a => a.topic === topic).map(a => a.value))
-    // Unsure reports cannot undo a refusal, but they prevent a definite match.
-    const known = [...values].filter(value => value !== 'unknown')
-    if (known.length === 1 && known[0] === 'no') return null
-    if (values.size !== 1 || !values.has('yes')) match = false
+    const relevant = answers.filter(a => a.topic === topic)
+    const recent = relevant.filter(a => a.recent)
+    if (recent.length && recent.every(a => a.value === 'no')) return null
+    if (!recent.length || relevant.some(a => a.value === 'no') ||
+        recent.some(a => a.value !== 'yes' || a.caveats.length > 0)) match = false
   }
   return match ? 'match' : 'unknown'
 }
@@ -186,12 +191,13 @@ export async function search(env: Env, ip: string, data: z.output<typeof SearchR
     const checks = await env.DB.prepare(`SELECT id,(SELECT effective FROM check_status WHERE venue_id=venues.id
       ORDER BY checked_at DESC,sequence DESC LIMIT 1) AS status FROM venues WHERE id IN (${placeholders})`)
       .bind(...ids).all<{ id: string; status: string | null }>()
-    const reports = topics.length ? (await env.DB.prepare(`SELECT venue_id,published_json FROM reports
+    const reports = topics.length ? (await env.DB.prepare(`SELECT venue_id,published_json,observed_at FROM reports
       WHERE withdrawn_at IS NULL AND published_at IS NOT NULL AND venue_id IN (${placeholders})`)
-      .bind(...ids).all<{ venue_id: string; published_json: string }>()).results : []
+      .bind(...ids).all<SearchReport>()).results : []
+    const now = Date.now()
     for (const [index, p] of places.entries()) {
       const id = ids[index]
-      const filterResult = classify(topics, reports.filter(r => r.venue_id === id))
+      const filterResult = classify(topics, reports.filter(r => r.venue_id === id), now)
       if (!filterResult) continue
       results.push({
         id, ...await presentation(p, key),
@@ -264,6 +270,44 @@ const recent = new WeakMap<D1Database, Map<string, { until: number; value: Detai
 export function cachedDetails(env: Env, id: string) {
   const entry = recent.get(env.DB)?.get(id)
   return entry && entry.until > Date.now() ? entry.value : undefined
+}
+
+const nameFields = detail.pick({ displayName: true }).extend({ formattedAddress: z.string().default('') })
+type PlaceName = Pick<Details, 'name' | 'address' | 'zone'>
+const names = new WeakMap<D1Database, Map<string, { until: number; value: PlaceName }>>()
+
+async function placeName(env: Env, id: string, visitor: string, signal: AbortSignal): Promise<PlaceName> {
+  const full = cachedDetails(env, id)
+  if (full) return full
+  const known = names.get(env.DB) ?? new Map<string, { until: number; value: PlaceName }>()
+  names.set(env.DB, known)
+  const now = Date.now()
+  for (const [key, entry] of known) if (entry.until <= now) known.delete(key)
+  const cached = known.get(id)
+  if (cached) return cached.value
+  await dailyLimit(env, 'names', visitor)
+  if (signal.aborted) throw new Failure('internal')
+  const p = nameFields.parse(await lookup(env, id, 'displayName,formattedAddress', signal))
+  const value = { name: p.displayName.text, address: p.formattedAddress, zone: undefined }
+  known.set(id, { until: now + 60000, value })
+  return value
+}
+
+// One deadline includes the limit checks and reading the response bodies.
+export async function placeNames(env: Env, ids: string[], visitor: string) {
+  const found = new Map<string, PlaceName>()
+  const controller = new AbortController()
+  const deadline = new Promise<void>(resolve => {
+    controller.signal.addEventListener('abort', () => resolve(), { once: true })
+  })
+  const timer = setTimeout(() => controller.abort(), 3000)
+  const work = [...new Set(ids)].map(async id => {
+    const value = await placeName(env, id, visitor, controller.signal)
+    found.set(id, value)
+  })
+  await Promise.race([Promise.allSettled(work), deadline])
+  clearTimeout(timer)
+  return found
 }
 
 export async function details(env: Env, id: string, ip: string): Promise<Details> {

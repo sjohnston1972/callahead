@@ -30,7 +30,7 @@ import { http, HttpResponse } from 'msw'
 import { DEFAULT_PREFERENCES } from '../api/account'
 import { checkBookingDateTime } from '../features/booking/bookingForm'
 import { isValidDemoPhoneNumber } from '../lib/demoPhone'
-import { generateClientId, isWithin14Days } from '../lib/format'
+import { generateClientId, isOlderThan90Days, isWithin14Days } from '../lib/format'
 import {
   addMockFollowUp,
   answerMockBookingOffer,
@@ -462,21 +462,24 @@ function haversineMetres(
 
 /**
  * Matches classify() in apps/worker/src/api/places.ts exactly.
- * Unsure reports cannot undo a refusal, but they prevent a definite match.
  */
 function classify(
   branch: BranchDetail,
   topics: readonly Topic[],
 ): 'not_filtered' | 'match' | 'unknown' | null {
   if (!topics.length) return 'not_filtered'
-  const answers = branch.reports.flatMap((report) => report.findings)
+  const now = Date.now()
+  const answers = branch.reports.flatMap(report => {
+    const recent = Number.isFinite(Date.parse(report.observedAt)) && !isOlderThan90Days(report.observedAt, now)
+    return report.findings.map(a => ({ ...a, recent }))
+  })
   let match = true
   for (const topic of new Set(topics)) {
-    const values = new Set(answers.filter((a) => a.topic === topic).map((a) => a.value))
-    // Unsure reports cannot undo a refusal, but they prevent a definite match.
-    const known = [...values].filter((value) => value !== 'unknown')
-    if (known.length === 1 && known[0] === 'no') return null
-    if (values.size !== 1 || !values.has('yes')) match = false
+    const relevant = answers.filter(a => a.topic === topic)
+    const recent = relevant.filter(a => a.recent)
+    if (recent.length && recent.every(a => a.value === 'no')) return null
+    if (!recent.length || relevant.some(a => a.value === 'no') ||
+        recent.some(a => a.value !== 'yes' || a.caveats.length > 0)) match = false
   }
   return match ? 'match' : 'unknown'
 }

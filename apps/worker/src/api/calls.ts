@@ -10,7 +10,7 @@ import { ownNames } from './branch'
 import { testAddress, testId } from '../test-restaurant'
 import { abandoned, cutoffs } from './admission'
 import { Failure, idempotent, input, iso } from './common'
-import { cachedDetails, details } from './places'
+import { placeNames } from './places'
 
 export type Row = {
   to_number: string | null
@@ -35,15 +35,15 @@ export async function ownedCall(env: Env, s: Session, id: string) {
   return row
 }
 
-async function header(env: Env, c: Row, ip?: string) {
-  const place = c.google_place_id
-  let p = place ? cachedDetails(env, place) : undefined
-  if (place && ip && !p) {
-    try { p = await details(env, place, ip) } catch { /* History remains readable during outages. */ }
-  }
+function placeIds(rows: Row[]) {
+  return rows.flatMap(c => c.google_place_id && !ownNames.has(c.venue_id) ? [c.google_place_id] : [])
+}
+
+function header(c: Row, names: Awaited<ReturnType<typeof placeNames>>) {
+  const p = c.google_place_id ? names.get(c.google_place_id) : undefined
   return {
     id: c.id, kind: c.is_demo ? 'demo' : 'real', state: c.abandoned ? 'failed' : c.state,
-    branch: { id: c.venue_id, name: ownNames.get(c.venue_id) ?? p?.name ?? 'Branch ' + c.venue_id.slice(0, 8),
+    branch: { id: c.venue_id, name: ownNames.get(c.venue_id) ?? p?.name ?? 'Restaurant (name not available)',
       address: c.venue_id === testId ? testAddress : p?.address ?? '', timeZone: c.timezone ?? p?.zone ?? 'UTC' },
     createdAt: c.created_at, startedAt: c.started_at ?? undefined, endedAt: c.ended_at ?? undefined,
     scheduledFor: c.abandoned ? undefined : c.scheduled_for ?? undefined,
@@ -51,14 +51,16 @@ async function header(env: Env, c: Row, ip?: string) {
   }
 }
 
-export async function history(env: Env, s: Session, cursor: string | null) {
+export async function history(env: Env, s: Session, cursor: string | null, ip: string) {
   const boundary = cursor === null ? [] : input(z.tuple([z.iso.datetime(), z.string().max(128)]),
     decodeCursor(cursor))
   const { results } = await owned(env, s, `${cursor ? 'AND (c.created_at,c.id)<(?,?)' : ''}
     ORDER BY c.created_at DESC,c.id DESC LIMIT 21`, ...boundary).all<Row>()
   const last = results[19]
   const nextCursor = results.length > 20 && last ? btoa(JSON.stringify([last.created_at, last.id])) : null
-  return Response.json(CallListResponseSchema.parse({ calls: await Promise.all(results.slice(0, 20).map(c => header(env, c))), nextCursor }))
+  const page = results.slice(0, 20)
+  const names = await placeNames(env, placeIds(page), ip)
+  return Response.json(CallListResponseSchema.parse({ calls: page.map(c => header(c, names)), nextCursor }))
 }
 
 function decodeCursor(value: string): unknown {
@@ -67,7 +69,7 @@ function decodeCursor(value: string): unknown {
 }
 
 export async function snapshot(env: Env, c: Row, ip: string) {
-  const base = await header(env, c, ip)
+  const base = header(c, await placeNames(env, placeIds([c]), ip))
   const live = c.abandoned ? null : await readCall(env, c.id)
   let endedAt = c.ended_at
   let parts
@@ -88,7 +90,7 @@ export async function snapshot(env: Env, c: Row, ip: string) {
   return Response.json(CallSnapshotSchema.parse({...base, spokenLang: c.spoken_lang, readingLang: c.reading_lang,
     questionIds: JSON.parse(c.question_ids_json), customQuestion: c.custom_question ?? undefined,
     summaryText: c.summary_text ?? undefined, ...parts,
-    booking: await bookingDetails(env, c, liveBooking),
+    booking: await bookingDetails(env, c, ip, liveBooking),
     captionsExpireAt: endedAt ? iso(Date.parse(endedAt) + retentionMs(env)) : undefined}))
 }
 

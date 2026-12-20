@@ -69,7 +69,7 @@ export async function closeBooking(env: Env, id: string) {
 }
 
 export async function bookingDetails(env: Env, call: { id: string; state: CallState; abandoned: number; google_place_id: string | null; to_number: string | null },
-  live?: Booking) {
+  ip: string, live?: Booking) {
   const row = await env.DB.prepare(`SELECT ${columns} FROM bookings WHERE call_id=?`).bind(call.id).first<Stored>()
   if (!row) return
   // An abandoned call is over before the daily clean-up has closed its booking.
@@ -77,7 +77,11 @@ export async function bookingDetails(env: Env, call: { id: string; state: CallSt
     await closeBooking(env, call.id)
     return { status: 'not_booked' as const, reason: 'call_ended' as const, date: row.date, time: row.time, partySize: row.party_size }
   }
-  const phone = call.google_place_id ? restaurantPhone(cachedDetails(env, call.google_place_id)?.phone, call.to_number) : undefined
+  const place = call.google_place_id
+  let phone = place ? restaurantPhone(cachedDetails(env, place)?.phone, call.to_number) : undefined
+  // The clean-up deletes the number after 30 days, but a table can be booked 90 days ahead. Then ask Google again.
+  if (place && !phone && row.status !== 'not_booked' && Date.parse(row.date) + 2 * 86400000 > Date.now())
+    phone = restaurantPhone(await details(env, place, ip).then(p => p.phone, () => undefined), null)
   const terms = live ? BookingSchema.parse(live) : {
     status: row.status, reason: row.reason ?? undefined, date: row.date, time: row.time, partySize: row.party_size,
     condition: row.condition ?? undefined, noteConfirmed: row.note_confirmed === null ? undefined : !!row.note_confirmed,
