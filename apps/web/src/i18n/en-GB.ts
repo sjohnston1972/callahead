@@ -18,7 +18,7 @@ export const enGB = {
     start: 'Get started',
     open: 'How it works',
   },
-  guide: {partlyHint:'We could not read all of this website. For example, a menu saved as a picture cannot be read. Check everything with staff, above all what is missing here.',title:'Allergen guide found',pdf:'View PDF',today:'Checked today',heading:'What the guide says'},
+  guide: {partlyHint:'We could not read all of this website. For example, a menu saved as a picture cannot be read. Check everything with staff, above all what is missing here.',title:'Allergen guide found',pdf:'View PDF',today:'Checked today',heading:'What we could read'},
   brand: {
     name: 'CallAhead',
     demoData: 'Demo data',
@@ -196,7 +196,7 @@ export const enGB = {
     checkingButton: 'Checking website...',
     checkingHint: 'Looking for an allergen guide on the restaurant website. This updates automatically.',
     checkTimedOut:
-      'The website check is taking longer than expected. You can check again now or choose questions to ask staff.',
+      'The website check is taking longer than expected. You can check again now, or tap Call Ahead to ask staff.',
     checkCompletedAnnouncement: 'Website check finished: {{status}}.',
     checkFailedStart: 'Could not start a website check right now. Please try again.',
     checkRateLimited: 'Too many website checks right now. Please try again in {{seconds}} seconds.',
@@ -205,7 +205,8 @@ export const enGB = {
       'Showing previously retrieved details. Try again to check for updates.',
     previouslyRetrievedBadge: 'Previously retrieved',
     readPdfAsText: 'Read as text',
-    pdfDialogTitle: 'Allergen PDF text',
+    pdfDialogTitle: 'Text from the PDF',
+    pdfPageUnread: 'This page could not be read. It may be a picture. Open the PDF to see it.',
     pdfPageHeading: 'Page {{page}}',
     pdfSourceLabel: 'Original PDF',
     evidenceWebsiteHeading: 'Website',
@@ -649,7 +650,7 @@ export const enGB = {
       'Your live calls, scheduled calls and private call summaries are kept in your account.',
     emptyTitle: 'No calls yet',
     emptyDescription:
-      'Find a restaurant on Explore to check its website and choose questions to ask staff.',
+      'Find a restaurant on Explore to check its website, or tap Call Ahead to ask staff.',
     activeHeading: 'Active calls',
     pastHeading: 'Past calls',
     visibilityPrivate: 'Private',

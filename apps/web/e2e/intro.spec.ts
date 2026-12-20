@@ -8,6 +8,7 @@ for (const { width, height, text } of [
   { width: 390, height: 844, text: '100%' },
   { width: 320, height: 640, text: '200%' },
   { width: 1366, height: 768, text: '100%' },
+  { width: 390, height: 667, text: '125%' },
 ]) {
   test(`the introduction can be read and closed at ${width}px with ${text} text`, async ({ page }) => {
     await page.setViewportSize({ width, height })
@@ -30,3 +31,14 @@ for (const { width, height, text } of [
     await expect(dialog).toBeHidden()
   })
 }
+
+test('the introduction can be scrolled with the keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 600 })
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Close' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('End')
+  await expect(page.getByText(/Your device may ask/)).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: 'Get started' })).toBeFocused()
+})

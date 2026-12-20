@@ -294,9 +294,10 @@ it('protects cursors and photos, credits authors, refuses non-images and provide
 })
 
 it('finds cafés, bars and pubs when asked for all places, but no shops or hotels', async () => {
-  const named = (id, text, types) => ({ ...place, id, displayName: { text }, types })
+  const named = (id, text, types) => ({ ...place, id, displayName: { text }, types, primaryType: types[0] })
   remote.mockResolvedValueOnce(Response.json({ places: [named('a', 'Cafe', ['cafe', 'food']),
-    named('b', 'Pub', ['pub', 'bar']), named('c', 'Shop', ['store']), named('d', 'Hotel', ['hotel', 'lodging'])] }))
+    named('b', 'Pub', ['pub', 'bar']), named('c', 'Shop', ['store']), named('d', 'Hotel', ['hotel', 'bar', 'food']),
+    named('e', 'Supermarket', ['supermarket', 'bakery', 'food'])] }))
   const all = await (await post('/restaurants/search', { city: 'Lisbon', query: 'Majestic', places: 'all' })).json()
   expect(all.results.map(r => r.name)).toEqual(['Cafe', 'Pub'])
   expect(JSON.parse(remote.mock.lastCall[1].body)).not.toHaveProperty('includedType')
@@ -726,6 +727,9 @@ it('says partly checked when something was read but not everything, and does not
   // A later check that fails completely says so, and keeps the old evidence with its own date.
   const date = new Date(Date.now() - 86400000).toISOString()
   sql.prepare("UPDATE website_checks SET checked_at=?").run(date)
+  const before = pending.length
+  expect((await (await request(path)).json()).website.status).toBe('partly_checked')
+  expect(pending).toHaveLength(before)
   sql.prepare("INSERT INTO website_checks VALUES('failed','v','could_not_check',?,'[]','[]')").run(new Date().toISOString())
   const { website } = await (await request(path)).json()
   expect(website).toMatchObject({ status: 'could_not_check', checkedAt: date, claims: [{}] })

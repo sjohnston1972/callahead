@@ -9,17 +9,19 @@ import { dailyLimit, encoder, Failure, hash, iso, limit } from './common'
 
 const CARD_FIELDS = [
   'places.id', 'places.displayName', 'places.addressComponents', 'places.location',
-  'places.timeZone', 'places.types', 'places.primaryTypeDisplayName', 'places.photos', 'nextPageToken',
+  'places.timeZone', 'places.types', 'places.primaryType', 'places.primaryTypeDisplayName', 'places.photos', 'nextPageToken',
 ].join(',')
 // Google has no single type for "somewhere to eat or drink". A pub often has no 'food' type.
 const FOOD_TYPES = new Set(['food', 'restaurant', 'cafe', 'coffee_shop', 'tea_house', 'bakery', 'bar', 'pub', 'wine_bar'])
+// A supermarket with a bakery or a hotel with a bar has food types too, but is mainly something else.
+const NOT_FOOD = /store$|supermarket|shopping_mall|gas_station|hotel|motel|hostel|lodging|resort|guest_house|bed_and_breakfast|^inn$/
 const base = 'https://places.googleapis.com/v1/'
 const coords = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) })
 const resource = z.string().max(4096).regex(/^places\/[\w-]+\/photos\/[\w-]+$/)
 const localized = z.object({ text: z.string().min(1) })
 const placeSchema = z.object({
   id: z.string().min(1), displayName: localized, primaryTypeDisplayName: localized.optional(),
-  types: z.array(z.string()).default([]),
+  types: z.array(z.string()).default([]), primaryType: z.string().optional(),
   location: coords.optional(), timeZone: z.object({ id: TimeZoneSchema }).optional(),
   addressComponents: z.array(z.object({
     // Google sometimes leaves this out.
@@ -161,7 +163,8 @@ export async function search(env: Env, ip: string, data: z.output<typeof SearchR
   // If every one was skipped, something is wrong. Never show that as "no restaurants".
   if (found.length && !readable.length) throw new Failure('internal')
   // A search for all places can also return shops and hotels with a similar name.
-  const places = scope === 'all' ? readable.filter(p => p.types.some(t => FOOD_TYPES.has(t))) : readable
+  const places = scope === 'all' ? readable.filter(p =>
+    !NOT_FOOD.test(p.primaryType ?? '') && p.types.some(t => FOOD_TYPES.has(t))) : readable
   const results: unknown[] = [] // checked by SearchResponseSchema below
   if (tester && !cursor && testName.toLowerCase().includes(query?.trim().toLowerCase() ?? '')) {
     results.push({ id: testId, name: testName, neighbourhood: null, cuisine: null, photo: null, websiteStatus: 'no_website',

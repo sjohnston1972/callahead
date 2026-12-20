@@ -33,7 +33,7 @@ describe('Website check screen and app routes', () => {
 
     // Evidence headings in required order: Website, Staff reports, Community corrections, Google listing.
     const headings = screen.getAllByRole('heading', { level: 2 }).map((el) => el.textContent)
-    const websiteIdx = headings.indexOf('What the guide says')
+    const websiteIdx = headings.indexOf('What we could read')
     const staffIdx = headings.indexOf('Staff reports')
     const communityIdx = headings.indexOf('Community corrections')
     const googleIdx = headings.indexOf('Google listing')
@@ -73,7 +73,7 @@ describe('Website check screen and app routes', () => {
 
     // Read as text opens accessible dialog with extracted pages and pt-PT lang attribute.
     await user.click(screen.getByRole('button', { name: /Read as text/i }))
-    const dialog = screen.getByRole('dialog', { name: 'Allergen PDF text' })
+    const dialog = screen.getByRole('dialog', { name: 'Text from the PDF' })
     expect(within(dialog).getByText('Page 2')).toBeInTheDocument()
     const pdfParagraph = within(dialog).getByText(/Tarte de amêndoa e amendoim/i)
     expect(pdfParagraph).toHaveAttribute('lang', 'pt-PT')
@@ -121,6 +121,22 @@ describe('Website check screen and app routes', () => {
     expect(within(unansweredSection).getByText('Step-free route to a table')).toBeInTheDocument()
     expect(within(unansweredSection).queryByText('Peanuts')).not.toBeInTheDocument()
     expect(within(unansweredSection).queryByText('Allergen menu')).not.toBeInTheDocument()
+  })
+
+  it('says which page of a PDF could not be read', async () => {
+    const [casaLima] = createInitialLisbonBranches()
+    if (!casaLima) throw new Error('Expected Casa Lima')
+    const branch = casaLima.detail
+    const sourceUrl = 'https://casalima.example.com/allergens.pdf'
+    const pdfTexts = [{ sourceUrl, pages: [{ page: 1, text: 'Sopa: leite' }, { page: 2, text: '' }] }]
+    server.use(
+      http.get(`${API_BASE}/restaurants/branch-casa-lima`, () =>
+        HttpResponse.json({ ...branch, website: { ...branch.website, pdfTexts } }),
+      ),
+    )
+    renderAt('/restaurants/branch-casa-lima')
+    await userEvent.setup().click(await screen.findByRole('button', { name: /Read as text/ }))
+    expect(screen.getAllByText(/This page could not be read/)).toHaveLength(1)
   })
 
   it('says Partly checked when some of the website was read, and shows what was found', async () => {

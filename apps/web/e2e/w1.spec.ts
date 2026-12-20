@@ -214,7 +214,7 @@ test.describe('W1 core user journeys', () => {
     await expect(pdfButton).toBeFocused()
 
     await page.keyboard.press('Enter')
-    const dialog = page.getByRole('dialog', { name: 'Allergen PDF text' })
+    const dialog = page.getByRole('dialog', { name: 'Text from the PDF' })
     await expect(dialog).toBeVisible()
 
     // Verify focus remains trapped inside the dialog across forward and backward Tab presses.

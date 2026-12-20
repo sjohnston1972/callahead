@@ -3,12 +3,14 @@ import { AlertIcon, Button, Dialog, DocumentIcon, PhoneIcon, SearchIcon } from '
 
 // Only remembers that the introduction was closed on this device. Nothing about the diner.
 const INTRO_SEEN_KEY = 'callahead.introSeen.v1'
+// When the browser blocks storage: remember it at least until the page is closed.
+let seenWithoutStorage = false
 
 export function isIntroSeen(): boolean {
   try {
     return window.localStorage.getItem(INTRO_SEEN_KEY) !== null
   } catch {
-    return false
+    return seenWithoutStorage
   }
 }
 
@@ -16,7 +18,7 @@ function markIntroSeen(): void {
   try {
     window.localStorage.setItem(INTRO_SEEN_KEY, '1')
   } catch {
-    // Without storage the introduction simply shows again next time.
+    seenWithoutStorage = true
   }
 }
 
@@ -38,6 +40,7 @@ export function IntroDialog({ open, onClose }: { open: boolean; onClose: () => v
       open={open}
       title={t('intro.title')}
       onClose={close}
+      textOnly
       footer={
         <Button fullWidth onClick={close}>
           {t('intro.start')}

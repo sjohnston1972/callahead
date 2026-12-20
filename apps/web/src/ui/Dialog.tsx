@@ -10,6 +10,8 @@ export interface DialogProps {
   dismissible?: boolean
   children: ReactNode
   footer?: ReactNode
+  /** For text without any control: lets the keyboard reach the text to scroll it. */
+  textOnly?: boolean
 }
 
 const FOCUSABLE_SELECTOR =
@@ -26,6 +28,7 @@ export function Dialog({
   dismissible = true,
   children,
   footer,
+  textOnly = false,
 }: DialogProps) {
   const { t } = useTranslation()
   const titleId = useId()
@@ -132,7 +135,14 @@ export function Dialog({
           </button>
         </div>
 
-        <div className="ca-dialog-body flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div
+          tabIndex={textOnly ? 0 : undefined}
+          role={textOnly ? 'region' : undefined}
+          aria-labelledby={textOnly ? titleId : undefined}
+          className="ca-dialog-body flex-1 overflow-y-auto px-5 py-4"
+        >
+          {children}
+        </div>
 
         {footer ? (
           <div className="shrink-0 border-t border-border-subtle bg-canvas px-5 py-3.5">{footer}</div>

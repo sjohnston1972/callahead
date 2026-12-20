@@ -4,6 +4,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useRef,
   useState,
   type MutableRefObject,
@@ -90,6 +91,13 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
   const visitRef = useRef(0)
   const askedForRef = useRef<number | null>(null)
   const waitRef = useRef<number | undefined>(undefined)
+  useEffect(
+    () => () => {
+      window.clearTimeout(waitRef.current)
+      askedForRef.current = null
+    },
+    [],
+  )
   const findStartLocation = useCallback(() => {
     const visit = visitRef.current
     if (askedForRef.current === visit) return

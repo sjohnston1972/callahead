@@ -193,7 +193,7 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
     await page.getByRole('link', { name: /Casa Lima/i }).click()
     await expect(page.getByRole('heading', { level: 1, name: /Casa Lima/i })).toBeVisible()
     await page.getByRole('button', { name: /Read as text/i }).click()
-    const pdfDialog = page.getByRole('dialog', { name: 'Allergen PDF text' })
+    const pdfDialog = page.getByRole('dialog', { name: 'Text from the PDF' })
     await expect(pdfDialog.getByText(/Tarte de amêndoa e amendoim/i)).toBeVisible()
     await page.keyboard.press('Escape')
 

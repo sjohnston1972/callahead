@@ -31,6 +31,26 @@ it('explains the app on the first visit, and only then asks for the location', a
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 })
 
+it('stays closed for this visit when the browser blocks storage', async () => {
+  const blocked = () => {
+    throw new DOMException('Blocked', 'SecurityError')
+  }
+  const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked)
+  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked)
+  try {
+    const user = userEvent.setup()
+    const first = open()
+    await user.click(await screen.findByRole('button', { name: 'Get started' }))
+    first.unmount()
+    open()
+    expect(await screen.findByRole('button', { name: 'Find a restaurant' })).toBeVisible()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  } finally {
+    read.mockRestore()
+    write.mockRestore()
+  }
+})
+
 it('can be opened again with How it works, and gives the focus back', async () => {
   window.localStorage.setItem('callahead.introSeen.v1', '1')
   const user = userEvent.setup()
