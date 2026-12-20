@@ -67,7 +67,7 @@ const scenes: Scene[] = [
   { name: 'BOOKING: free table', staff: FREE, plan: easy, diner: ['book'], booked: ['confirmed'], note: 'A quiet corner, please.' },
   { name: 'BOOKING: staff spell the name and want a number', staff: `${FREE} Ask how the surname is spelled, and then for a phone number, before you say that it is booked.`, plan: easy, diner: ['book'], booked: ['confirmed'] },
   { name: 'BOOKING: full, nine is free', staff: `${GOOD} You take bookings by phone. At the time they ask for you are full. You can offer nine in the evening that day. If they want that, book it.`, plan: easy, diner: ['book'], booked: ['confirmed'] },
-  { name: 'BOOKING: a condition', staff: `${GOOD} You take bookings by phone. You have a table at that time, but only at the bar, on high stools. Say so when you are asked for a table. If that is fine with them, book it.`, plan: easy, diner: ['book', 'decline'], booked: ['declined'] },
+  { name: 'BOOKING: a condition', staff: `${GOOD} You take bookings by phone. You have a table at that time, but only at the bar, on high stools. Say so when you are asked for a table. If that is fine with them, book it.`, plan: easy, diner: ['book', 'decline'], booked: ['declined', 'answer_taken_back'] },
   { name: 'BOOKING: full, nothing else', staff: `${GOOD} You are full all week, and have nothing to offer at any other time.`, plan: easy, diner: ['book'], booked: ['full'] },
   { name: 'BOOKING: a deposit', staff: `${GOOD} You take bookings only with a deposit of ten euros a person, by card, over the phone.`, plan: easy, diner: ['book'], booked: ['deposit'] },
   { name: 'BOOKING: the diner says no', staff: FREE, plan: easy, diner: ['decline'], booked: ['declined'] },
