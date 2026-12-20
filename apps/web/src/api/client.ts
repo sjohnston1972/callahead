@@ -85,6 +85,8 @@ export interface RequestOptions<TResponse> {
    * Internal flag to prevent recursive session refreshes on a retried request.
    */
   allowSessionRefresh?: boolean
+  /** Optional observer invoked with the raw 2xx Response before body parsing (e.g. to read Date header). */
+  onResponse?: (response: Response) => void
 }
 
 export interface VoidRequestOptions {
@@ -221,6 +223,7 @@ export async function apiRequest<TResponse>(
     throw new ApiError(response.status, errorCode, errorMessage, retryAfter, false)
   }
 
+  options.onResponse?.(response)
   const json: unknown = await response.json()
   return options.schema.parse(json)
 }

@@ -53,6 +53,7 @@ export type MockBookingScenario =
   | 'declined'
   | 'time_ran_out'
   | 'change_offered'
+  | 'offer_withdrawn'
   | 'full'
   | 'unconfirmed'
   | 'late_warning'
@@ -498,6 +499,7 @@ function detectBookingScenario(note?: string): MockBookingScenario {
   if (lower.includes('[timeout]')) return 'time_ran_out'
   if (lower.includes('[all-met]')) return 'all_met_booked'
   if (lower.includes('[not-all-met]')) return 'not_all_met_booked'
+  if (lower.includes('[withdrawn]')) return 'offer_withdrawn'
   return 'auto'
 }
 
@@ -543,15 +545,16 @@ function emitBookingOffer(
   options: {
     kind: 'all_met' | 'not_all_met'
     change: boolean
+    previous?: BookingOffer['previous']
     concerns: BookingOffer['concerns']
     date: string
     time: string
     partySize: number
     condition?: string
   },
-): void {
+): string | null {
   const runtime = call.bookingRuntime
-  if (!runtime || !call.booking) return
+  if (!runtime || !call.booking) return null
 
   const ttlMs =
     forcedBookingOfferTtlMs ??
@@ -578,6 +581,7 @@ function emitBookingOffer(
       kind: options.kind,
       expiresAt,
       change: options.change,
+      ...(options.previous !== undefined ? { previous: options.previous } : {}),
       concerns: options.concerns,
     },
   })
@@ -606,6 +610,8 @@ function emitBookingOffer(
     })
     scheduleNextStep(call)
   }, ttlMs)
+
+  return offerId
 }
 
 function runBookingConversation(call: MockCallRecord): void {
@@ -644,6 +650,12 @@ function runBookingConversation(call: MockCallRecord): void {
 
       if (runtime.scenario === 'change_offered' && runtime.changeCount === 0) {
         runtime.changeCount = 1
+        const previous: BookingOffer['previous'] = {
+          date: call.booking.date,
+          time: call.booking.time,
+          partySize: call.booking.partySize,
+          ...(call.booking.condition !== undefined ? { condition: call.booking.condition } : {}),
+        }
         const newTime = addMinutesToHhMm(call.booking.time, 30)
         const condition = 'Only high tables'
         emitEvent(call, {
@@ -663,6 +675,7 @@ function runBookingConversation(call: MockCallRecord): void {
         emitBookingOffer(call, {
           kind: 'all_met',
           change: true,
+          previous,
           concerns: [],
           date: call.booking.date,
           time: newTime,
@@ -937,6 +950,7 @@ function scheduleNextStep(call: MockCallRecord): void {
     const forceAllMet =
       runtime.scenario === 'all_met_booked' ||
       runtime.scenario === 'change_offered' ||
+      runtime.scenario === 'offer_withdrawn' ||
       runtime.scenario === 'full' ||
       runtime.scenario === 'unconfirmed' ||
       runtime.scenario === 'late_warning'
@@ -954,7 +968,7 @@ function scheduleNextStep(call: MockCallRecord): void {
         : computedConcerns
 
     const kind: 'all_met' | 'not_all_met' = concerns.length === 0 ? 'all_met' : 'not_all_met'
-    emitBookingOffer(call, {
+    const firstOfferId = emitBookingOffer(call, {
       kind,
       change: false,
       concerns,
@@ -962,6 +976,73 @@ function scheduleNextStep(call: MockCallRecord): void {
       time: call.booking.time,
       partySize: call.booking.partySize,
     })
+
+    // Simulated withdrawn-offer scenario: take away offer 1 before its time, then emit a new offer 2.
+    if (runtime.scenario === 'offer_withdrawn' && firstOfferId) {
+      const isFast = getEffectiveMockCallSpeed() === 'fast'
+      const sameLang = call.spokenLang === call.readingLang
+      const withdrawTimer = setTimeout(() => {
+        call.pendingFollowUpTimers.delete(withdrawTimer)
+        if (isTerminalState(call.state) || !call.booking) return
+        if (call.booking.status !== 'offered' || call.booking.offer?.id !== firstOfferId) return
+
+        if (runtime.offerTimer) {
+          clearTimeout(runtime.offerTimer)
+          runtime.offerTimer = null
+        }
+
+        emitEvent(call, {
+          type: 'caption',
+          utteranceId: `utt-withdraw-${call.lastSeq}`,
+          final: true,
+          speaker: 'staff',
+          original: sameLang
+            ? 'Actually, wait a moment. Our fryer is shared with peanut items.'
+            : 'Espere um momento, afinal a fritadeira é partilhada.',
+          originalLang: call.spokenLang,
+          ...(sameLang
+            ? {}
+            : { translated: 'Actually, wait a moment. Our fryer is shared with peanut items.' }),
+          translationStatus: sameLang ? 'not_needed' : 'ok',
+        })
+
+        // Take away offer 1 (status returns to 'requested' without an offer).
+        emitEvent(call, {
+          type: 'booking',
+          booking: BookingSchema.parse({
+            status: 'requested',
+            date: call.booking.date,
+            time: call.booking.time,
+            partySize: call.booking.partySize,
+            ...(call.booking.condition !== undefined ? { condition: call.booking.condition } : {}),
+          }),
+        })
+
+        const reofferTimer = setTimeout(() => {
+          call.pendingFollowUpTimers.delete(reofferTimer)
+          if (isTerminalState(call.state) || !call.booking) return
+          if (call.booking.status !== 'requested') return
+
+          emitBookingOffer(call, {
+            kind: 'not_all_met',
+            change: false,
+            concerns: [
+              {
+                questionId: call.questionIds[0] ?? 'peanuts',
+                text: 'Staff clarified the fryer is shared with peanut items.',
+              },
+            ],
+            date: call.booking.date,
+            time: call.booking.time,
+            partySize: call.booking.partySize,
+          })
+        }, isFast ? 120 : 1800)
+
+        call.pendingFollowUpTimers.add(reofferTimer)
+      }, isFast ? 120 : 2500)
+
+      call.pendingFollowUpTimers.add(withdrawTimer)
+    }
     return
   }
 

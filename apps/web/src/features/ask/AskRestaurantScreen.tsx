@@ -1517,7 +1517,7 @@ function AskRestaurantScreenContent({
                         <p className="m-0 font-bold">
                           {t('booking.reviewDateAndTime', {
                             date: formatBookingDateInWords(reviewed.booking.date),
-                            time: `${reviewed.booking.time} (${formatVenueTimeZoneShort(branch.timeZone)})`,
+                            time: `${reviewed.booking.time} (${formatVenueTimeZoneShort(branch.timeZone, reviewed.booking.date, reviewed.booking.time)})`,
                             localLabel: t('booking.restaurantLocalTimeLabel'),
                           })}
                         </p>

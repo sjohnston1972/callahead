@@ -17,7 +17,7 @@ import {
   defaultCallStreamAdapter,
   endCall,
   getAuthEpoch,
-  getCallSnapshot,
+  getCallSnapshotWithMeta,
   getSessionScope,
   queryKeys,
   sendFollowUp,
@@ -211,9 +211,23 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
   callRef.current = call
   streamStatusRef.current = streamStatus
 
+  const snapshotMetaRef = useRef<{
+    callId: string
+    serverTimeMs: number | null
+    receivedAtMs: number
+  } | null>(null)
+
   const snapshotQuery = useQuery({
     queryKey: queryKeys.callSnapshot(sessionScope, callId),
-    queryFn: ({ signal }) => getCallSnapshot(callId, signal),
+    queryFn: async ({ signal }) => {
+      const meta = await getCallSnapshotWithMeta(callId, signal)
+      snapshotMetaRef.current = {
+        callId: meta.snapshot.id,
+        serverTimeMs: meta.serverTimeMs,
+        receivedAtMs: meta.receivedAtMs,
+      }
+      return meta.snapshot
+    },
     enabled: Boolean(callId),
     refetchOnMount: 'always',
   })
@@ -222,7 +236,13 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
   useEffect(() => {
     const snapshot = snapshotQuery.data
     if (!snapshot || snapshot.id !== callId) return
-    dispatch({ type: 'hydrate_snapshot', snapshot })
+    const meta = snapshotMetaRef.current?.callId === snapshot.id ? snapshotMetaRef.current : null
+    dispatch({
+      type: 'hydrate_snapshot',
+      snapshot,
+      serverTimeMs: meta?.serverTimeMs,
+      receivedAtMs: meta?.receivedAtMs,
+    })
     if (isTerminalState(snapshot.state)) {
       setTerminalRefreshStatus('loaded')
     }
@@ -249,14 +269,17 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
     setTerminalRefreshStatus('loading')
 
     try {
-      const fresh = await getCallSnapshot(callId, controller.signal)
+      const { snapshot: fresh, serverTimeMs, receivedAtMs } = await getCallSnapshotWithMeta(
+        callId,
+        controller.signal,
+      )
       if (controller.signal.aborted) return
       if (fresh.id !== callId || !isTerminalState(fresh.state)) {
         // Server has not yet returned a terminal snapshot; never display provisional answers.
         setTerminalRefreshStatus('error')
         return
       }
-      dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
+      dispatch({ type: 'hydrate_snapshot', snapshot: fresh, serverTimeMs, receivedAtMs })
       queryClient.setQueryData(queryKeys.callSnapshot(sessionScope, callId), fresh)
       setTerminalRefreshStatus('loaded')
       void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
@@ -296,7 +319,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
         if (reconnectingNotifiedRef.current) {
           reconnectingNotifiedRef.current = false
         }
-        dispatch({ type: 'apply_event', event })
+        dispatch({ type: 'apply_event', event, receivedAtMs: Date.now() })
       },
       onError: () => {
         if (!active) return
@@ -331,13 +354,16 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
         if (cancelled || streamStatusRef.current !== 'reconnecting') return
         inFlightController = new AbortController()
         try {
-          const fresh = await getCallSnapshot(callId, inFlightController.signal)
+          const { snapshot: fresh, serverTimeMs, receivedAtMs } = await getCallSnapshotWithMeta(
+            callId,
+            inFlightController.signal,
+          )
           if (cancelled || inFlightController.signal.aborted) return
           if (streamStatusRef.current !== 'reconnecting' && !isTerminalState(fresh.state)) {
             return
           }
           if (fresh.id === callId) {
-            dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
+            dispatch({ type: 'hydrate_snapshot', snapshot: fresh, serverTimeMs, receivedAtMs })
             if (isTerminalState(fresh.state)) {
               queryClient.setQueryData(queryKeys.callSnapshot(sessionScope, callId), fresh)
               setTerminalRefreshStatus('loaded')
@@ -671,9 +697,10 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
       // Before retrying an uncertain send, check snapshot to see if server already accepted/spoke it.
       if (vars.reconcileFirst) {
         try {
-          const fresh = await getCallSnapshot(callId)
+          const { snapshot: fresh, serverTimeMs, receivedAtMs } =
+            await getCallSnapshotWithMeta(callId)
           if (fresh.id === callId) {
-            dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
+            dispatch({ type: 'hydrate_snapshot', snapshot: fresh, serverTimeMs, receivedAtMs })
             const existingOnServer = fresh.followUps.find(
               (f) => f.clientMessageId === vars.clientMessageId,
             )
@@ -776,7 +803,11 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
     },
     onSuccess: (response, vars) => {
       if (getAuthEpoch() !== vars.startedEpoch) return
-      dispatch({ type: 'booking_answer_applied', booking: response.booking })
+      dispatch({
+        type: 'booking_answer_applied',
+        offerId: vars.offerId,
+        booking: response.booking,
+      })
     },
     onError: (error, vars) => {
       if (getAuthEpoch() !== vars.startedEpoch) return
@@ -818,10 +849,10 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
       if (callRef.current) {
         dispatch({ type: 'ending_requested' })
         if (streamStatusRef.current === 'reconnecting') {
-          void getCallSnapshot(callId)
-            .then((fresh) => {
+          void getCallSnapshotWithMeta(callId)
+            .then(({ snapshot: fresh, serverTimeMs, receivedAtMs }) => {
               if (fresh.id === callId) {
-                dispatch({ type: 'hydrate_snapshot', snapshot: fresh })
+                dispatch({ type: 'hydrate_snapshot', snapshot: fresh, serverTimeMs, receivedAtMs })
               }
             })
             .catch(() => undefined)
@@ -1230,10 +1261,9 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
           <BookingOffer
             booking={call.booking}
             timeZone={call.branch.timeZone}
-            previousTerms={
-              call.previousBookingTerms &&
-              call.previousBookingTerms.offerId === call.booking.offer?.id
-                ? call.previousBookingTerms.terms
+            offerDeadlineMs={
+              call.offerClock && call.offerClock.offerId === call.booking.offer?.id
+                ? call.offerClock.deadlineMs
                 : undefined
             }
             isSubmitting={bookingAnswerMutation.isPending}
