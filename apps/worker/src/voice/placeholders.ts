@@ -19,7 +19,7 @@ export function secretsOf({ firstName, lastName, phoneNumber }: BookingRequest, 
     hidden: [
       new RegExp([`${firstName} ${lastName}`, lastName, firstName].map((name) => `(?<!\\p{L})${escaped(name)}(?!\\p{L})`).join('|'), 'giu'),
       // The last nine digits, whatever comes before them: "+44", "0044" or "0".
-      new RegExp(`\\+?[\\d\\s.-]*${[...phoneNumber.slice(-9)].join('[\\s.,-]*')}`, 'g'),
+      new RegExp(`\\+?[\\d\\s.-]*${[...phoneNumber.slice(1).slice(-9)].join('[\\s.,-]*')}`, 'g'),
     ],
   }
 }
@@ -29,22 +29,42 @@ export function fill(text: string, secrets: Secrets | undefined): string {
   return text.replace(PLACEHOLDER, (_, key: Key) => secrets?.[key] ?? '')
 }
 
-/** `heard` is the start of what we said, in the real words. Returns the same part of our own text, never half a name. */
-export function heardOf(text: string, heard: string, secrets: Secrets | undefined): string {
+/** Only letters and digits: Twilio writes the same words with other commas, spaces and capitals. */
+const plain = (text: string) => [...text.toLowerCase()].filter((character) => /[\p{L}\p{N}]/u.test(character))
+
+/**
+ * `heard` is the start of what we said, in the real words. Returns the same part of our own text, never half a name.
+ * Undefined if these words are not from this text.
+ */
+export function heardOf(text: string, heard: string, secrets: Secrets | undefined): string | undefined {
   const own = text.trimStart()
-  if (!fill(own, secrets).startsWith(heard)) return secrets ? hide(heard, secrets) : heard
-  let left = heard.length
+  if (!secrets) return own.startsWith(heard) ? heard : undefined
+  const wanted = plain(heard)
+  if (!plain(fill(own, secrets)).join('').startsWith(wanted.join(''))) return undefined
+  let left = wanted.length
   let result = ''
   for (const part of own.split(/(\[(?:NAME_SPELLED|NAME|PHONE)\])/)) {
-    const length = fill(part, secrets).length
-    if (left < length) {
-      if (!part.startsWith('[')) result += part.slice(0, left)
-      break
+    if (left <= 0) break
+    if (/^\[[A-Z_]+\]$/.test(part)) {
+      left -= plain(fill(part, secrets)).length
+      if (left < 0) break
+      result += part
+      continue
     }
-    result += part
-    left -= length
+    for (const character of part) {
+      if (left <= 0) break
+      left -= plain(character).length
+      result += character
+    }
   }
   return result.trim()
+}
+
+/** When Twilio's words match nothing that we said: the part of our text that surely holds no name. */
+export function beforeSecrets(text: string, heard: string, secrets: Secrets | undefined): string {
+  if (!secrets) return heard
+  const at = text.search(PLACEHOLDER)
+  return at < 0 ? hide(heard, secrets) : text.slice(0, at).trim()
 }
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

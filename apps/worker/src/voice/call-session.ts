@@ -41,7 +41,7 @@ import { tableInWords } from './booking'
 import { BOOKING_EXTRA_SECONDS, BOOKING_TOOLS, BookingDesk, type StoredBooking } from './booking-desk'
 import { LiveEvents } from './live-events'
 import { PHRASES, RESULT_WORDS } from './phrases'
-import { fill, heardOf, hide } from './placeholders'
+import { beforeSecrets, fill, heardOf, hide } from './placeholders'
 import { describe, parseRelayMessage, type RelayMessage, type RelayReply, spokenText } from './relay-messages'
 import { finalFindings, isFitToAsk, type QuestionToCheck, type Review, reviewBooking, reviewCall, takeNotes, type TranscriptLine } from './review'
 import { atGoodHour, atLocalClock, isNight, localTime, minutesLater } from './times'
@@ -179,6 +179,12 @@ type StoredCall = {
   followUps: TypedQuestion[]
   /** Notes failed once, so something staff said may be missing from the answers until the check after the call. */
   missedNotes?: boolean
+  /** Notes that are being written now. */
+  openNotes?: number
+  /** The check of the answers is done, but perhaps not yet the check of the booking. */
+  checkedAnswers?: Review
+  /** Both checks are done, so after a restart only the last steps are left. */
+  reviewed?: boolean
   /** Only if the user asked for a table. */
   booking?: StoredBooking
   /** Our last two speeches, newest first. An interruption can be about either of them. */
@@ -279,12 +285,20 @@ export class CallSession implements DurableObject {
       questions: () => (this.call ? this.questions(this.call) : []),
       notesReady: () => this.notes.then(() => !this.call?.missedNotes),
       watching: () => this.events.watching,
+      timeLeft: () => (this.call ? this.limit(this.call) - Date.now() : 0),
+      questionWaiting: () => this.call?.followUps.some(({ status }) => status === 'accepted') === true,
+      lines: () => this.call?.transcript.length ?? 0,
       changed: (status) => this.bookingChanged(status),
       speak: (words) => this.speakUp(words),
     })
     void ctx.blockConcurrencyWhile(async () => {
       this.call = await ctx.storage.get<StoredCall>('call')
       this.socket = ctx.getWebSockets().find((socket) => this.isCurrent(socket))
+      if (this.call?.openNotes) {
+        // These notes were lost with the memory.
+        this.call.missedNotes = true
+        this.call.openNotes = 0
+      }
       // After a restart in the middle of a call, the timers are gone. Start them again.
       if (this.call?.state === 'connected') {
         this.watchSilence(this.call)
@@ -522,8 +536,8 @@ export class CallSession implements DurableObject {
     if (!call.booking) return
     this.limitTimer = setTimeout(() => {
       if (call.state !== 'connected' || call.outcome) return
-      // An open offer may run out first. After a tap there is more time.
-      if (this.desk.waiting || this.limit(call) > Date.now()) return this.watchLimit(call)
+      // After a tap there is more time.
+      if (this.limit(call) > Date.now()) return this.watchLimit(call)
       this.stopTurn()
       call.outcome = 'staff_ended'
       const { goodbye } = PHRASES[call.speaking]
@@ -701,6 +715,9 @@ export class CallSession implements DurableObject {
       // Not serious: every answer is worked out again after the call.
       call.missedNotes = true
       this.note(`notes failed: ${errorName(error)}`)
+    } finally {
+      call.openNotes = Math.max((call.openNotes ?? 1) - 1, 0)
+      this.save()
     }
   }
 
@@ -708,6 +725,16 @@ export class CallSession implements DurableObject {
   private async review(call: StoredCall): Promise<boolean> {
     call.sealed = true
     this.save()
+    if (!call.reviewed && !(await this.check(call))) return false
+    this.desk.settle(call.findings)
+    await this.forgetBooking(call)
+    if (call.outcome === 'failed') this.setState('failed')
+    else this.setState(call.outcome === 'declined' || call.outcome === 'do_not_call' ? 'declined' : 'complete')
+    return true
+  }
+
+  /** The checks themselves. Their result is saved before anything is deleted. */
+  private async check(call: StoredCall): Promise<boolean> {
     await this.notes
     await this.finishTranslations(call)
     const questions = this.questions(call)
@@ -715,13 +742,13 @@ export class CallSession implements DurableObject {
     const { booking } = call
     try {
       const [answers, table] = await Promise.allSettled([
-        reviewCall(this.claude(45_000), this.env.OFFLINE_MODEL, questions, call.transcript, call.plan.readingLang),
+        call.checkedAnswers ?? reviewCall(this.claude(45_000), this.env.OFFLINE_MODEL, questions, call.transcript, call.plan.readingLang),
         booking?.tapped && !booking.checked
-          ? reviewBooking(this.claude(45_000), this.env.OFFLINE_MODEL, tableInWords(booking), booking.note, call.transcript)
+          ? reviewBooking(this.claude(45_000), this.env.OFFLINE_MODEL, tableInWords(booking), booking.note, call.transcript, booking.since ?? 0)
           : undefined,
       ])
       if (booking && table.status === 'fulfilled' && table.value) booking.checked = table.value
-      if (answers.status === 'fulfilled') review = answers.value
+      if (answers.status === 'fulfilled') review = call.checkedAnswers = answers.value
       const failed = [answers, table].find(({ status }) => status === 'rejected') as PromiseRejectedResult | undefined
       if (failed) throw failed.reason
     } catch (error) {
@@ -735,11 +762,9 @@ export class CallSession implements DurableObject {
     call.findings = Object.fromEntries(findings.map((finding, index) => [questions[index]?.key, finding]))
     call.summaryText = summary
     call.revision += 1
+    call.reviewed = true
+    delete call.checkedAnswers
     for (const finding of findings) this.emit({ type: 'finding', finding })
-    this.desk.settle(call.findings)
-    await this.forgetBooking(call)
-    if (call.outcome === 'failed') this.setState('failed')
-    else this.setState(call.outcome === 'declined' || call.outcome === 'do_not_call' ? 'declined' : 'complete')
     return true
   }
 
@@ -907,6 +932,7 @@ export class CallSession implements DurableObject {
       this.setFollowUp(followUp, fit && open() ? 'accepted' : 'failed')
       this.save()
       this.note(`typed question ${label}: ${followUp.status}`, text)
+      if (followUp.status === 'accepted') this.desk.questionTyped()
       return followUpReply(followUp)
     }
     let checking = this.checking.get(clientMessageId)
@@ -966,7 +992,8 @@ export class CallSession implements DurableObject {
     if (!message) return this.note('message not understood')
     const partial = message.type === 'prompt' && !message.last
     const secrets = this.desk.secrets()
-    if (!partial) this.note(describe(message), secrets ? hide(spokenText(message) ?? '', secrets) : spokenText(message))
+    // An interruption can end in the middle of a name, so with a name its words stay out of the log.
+    if (!partial) this.note(describe(message), secrets ? (message.type === 'interrupt' ? undefined : hide(spokenText(message) ?? '', secrets)) : spokenText(message))
     // The phone call is over. Last words still count, but nothing may start again.
     if (call.state === 'summarising' && message.type !== 'prompt' && message.type !== 'interrupt') return
     const ourVoice = message.type === 'info' && message.name === 'agentSpeaking'
@@ -1046,6 +1073,8 @@ export class CallSession implements DurableObject {
     this.stopTurn()
     this.confirmAsked(call)
     const heardSoFar = structuredClone(call.transcript)
+    call.openNotes = (call.openNotes ?? 0) + 1
+    this.save()
     this.notes = this.notes.then(() => this.writeNotes(call, heardSoFar))
     // Last words during our goodbye are still noted, but not answered.
     await Promise.all([talking ? this.reply(call, this.withEarlierWords(text)) : undefined, this.notes])
@@ -1475,11 +1504,11 @@ export class CallSession implements DurableObject {
     // Until our voice has started again, staff can only have cut off the older one.
     if (!this.heardOurVoice) speeches.reverse()
     const speech = heardWords
-      ? (speeches.find(({ text }) => fill(text.trim(), secrets).startsWith(heardWords)) ?? speeches[0])
+      ? (speeches.find(({ text }) => heardOf(text, heardWords, secrets) !== undefined) ?? speeches[0])
       : (speeches.find(({ voiced }) => !voiced) ?? newest) // they heard nothing, so our voice had not started on it
     if (!speech) return
     if (speech === this.speech) this.stopTurn()
-    const heard = heardOf(speech.text, heardWords, secrets)
+    const heard = heardOf(speech.text, heardWords, secrets) ?? beforeSecrets(speech.text, heardWords, secrets)
     this.confirmAsked(call, speech, heard.length)
     call.recent = call.recent.filter((other) => other !== speech)
     this.interruptedAfter = heard

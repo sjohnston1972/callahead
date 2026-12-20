@@ -202,6 +202,8 @@ export async function reviewBooking(
   wanted: string,
   note: string | undefined,
   transcript: TranscriptLine[],
+  /** The line after which the diner said yes. An older "yes" of staff was about something else. */
+  since: number,
 ): Promise<BookingCheck> {
   const reply = await client.beta.messages.parse({
     model,
@@ -216,7 +218,7 @@ export async function reviewBooking(
   const check = reply.parsed_output
   // Staff must really have said it.
   const quote = sentences(check.staff_quote)
-  const real = quote !== '||' && transcript.some(({ speaker, text }) => speaker === 'staff' && sentences(text).includes(quote))
+  const real = quote !== '||' && transcript.slice(since).some(({ speaker, text }) => speaker === 'staff' && sentences(text).includes(quote))
   return check.agreed === 'agreed' && !real ? { ...check, agreed: 'unclear' } : check
 }
 

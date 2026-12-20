@@ -37,7 +37,7 @@ export function tableInWords({ date, time, partySize, condition }: Terms): strin
 const rank = (finding?: Finding) => (finding?.status === 'answered' ? { no: 0, unknown: 1, partial: 2, yes: 3 }[finding.value] : 1)
 
 /**
- * Did an answer get worse since the diner said yes? A new warning counts only on a "yes": the others were no surprise.
+ * Did an answer get worse since the diner said yes? A new warning counts only on a "yes" or "partly": the others were no surprise.
  * `quick`: the notes during the call are quick and sometimes muddled, so only a clear change counts then. The check
  * after the call counts everything.
  */
@@ -48,7 +48,7 @@ export function gotWorse(before: Record<string, Finding>, after: Record<string, 
     if (rank(now) < rank(then)) return true
     if (quick) return false
     // The same warning comes back in other words, so we count them.
-    return rank(now) === 3 && rank(then) === 3 && now.caveats.length > (then?.caveats.length ?? 0)
+    return rank(now) >= 2 && rank(now) === rank(then) && now.caveats.length > (then?.caveats.length ?? 0)
   })
 }
 

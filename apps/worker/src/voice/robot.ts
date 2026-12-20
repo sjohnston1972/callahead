@@ -41,6 +41,20 @@ export const ROBOT_SCENES: Record<string, Scene> = {
       'Goodbye.',
     ],
   },
+  // A table, for the test of a booking from the website. The diner must tap within 20 seconds of "eu espero".
+  booking: {
+    lang: 'pt-PT',
+    voice: 'Google.pt-PT-Wavenet-B',
+    lines: [
+      'Casa Lima, boa tarde.',
+      'Sim, diga lá.',
+      'Nenhum dos nossos pratos leva amendoim, e não temos amendoim na cozinha.',
+      'Sim, está certo.',
+      { parts: ['Claro, eu espero.', 20, 'Sim, temos mesa a essa hora.'] },
+      'Sim, está certo. Fica reservada.',
+      'De nada, boa tarde.',
+    ],
+  },
   // The four tests that Steven did by hand on 19 Dec 2026. test/voice/robot-check.mjs runs them and judges the result.
   hold: {
     ...ENGLISH,

@@ -188,6 +188,8 @@ export const BookingOfferSchema = z.object({
   expiresAt: UtcTimeSchema,
   /** Staff offered something else. The new terms are in the booking itself. */
   change: z.boolean(),
+  /** With a change: what the diner said yes to before. */
+  previous: z.object({ date: z.iso.date(), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), partySize: z.int().min(1).max(12), condition: z.string().optional() }).optional(),
   concerns: z.array(z.object({ questionId: QuestionIdSchema, text: z.string() })),
 })
 export type BookingOffer = z.infer<typeof BookingOfferSchema>

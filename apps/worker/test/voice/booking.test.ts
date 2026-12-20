@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { bookingResult, cannotOffer, concerns, gotWorse, tableInWords } from '../../src/voice/booking'
 import { RESULT_WORDS } from '../../src/voice/phrases'
 import { labelRemover } from '../../src/voice/agent'
-import { fill, heardOf, hide, secretsOf } from '../../src/voice/placeholders'
+import { beforeSecrets, fill, heardOf, hide, secretsOf } from '../../src/voice/placeholders'
 
 const finding = (change: Partial<Finding> = {}): Finding => ({
   id: 'f', questionId: 'peanuts', topic: 'peanuts', status: 'answered', value: 'yes', text: 'Staff said yes.', caveats: [],
@@ -56,6 +56,7 @@ describe('a late warning', () => {
     ['the same again in other words', finding({ caveats: ['One fryer.'] }), finding({ caveats: ['They share a fryer.'] }), false],
     ['a second warning on a yes', finding({ caveats: ['One fryer.'] }), finding({ caveats: ['One fryer.', 'Also the oil.'] }), true],
     ['not known to yes with a warning', undefined, finding({ caveats: ['One fryer.'] }), false],
+    ['a new warning on a partly', finding({ value: 'partial' }), finding({ value: 'partial', caveats: ['Not on Fridays.'] }), true],
     ['no to yes', finding({ value: 'no' }), finding(), false],
     ['another warning on a no', finding({ value: 'no' }), finding({ value: 'no', caveats: ['Also the cake.'] }), false],
   ])('%s', (_, before, after, worse) => {
@@ -116,7 +117,10 @@ describe('the name and number', () => {
     expect(heardOf(text, "A table for Zoë O'Ne", secrets)).toBe('A table for')
     expect(heardOf(text, "A table for Zoë O'Neill-Núñez", secrets)).toBe('A table for [NAME]')
     expect(heardOf(text, "A table for Zoë O'Neill-Núñez, please. Is", secrets)).toBe('A table for [NAME], please. Is')
-    expect(heardOf('Something else.', "Yes, Zoë O'Neill-Núñez", secrets)).toBe('Yes, [NAME]')
+    expect(heardOf(text, "a table for ZOË O NEILL NÚÑEZ. Please", secrets)).toBe('A table for [NAME], please')
+    expect(heardOf(text, 'Something else', secrets)).toBeUndefined()
+    expect(beforeSecrets(text, 'A desk for Zo', secrets)).toBe('A table for')
+    expect(beforeSecrets('Something else.', "Yes, Zoë O'Neill-Núñez", secrets)).toBe('Yes, [NAME]')
     expect(heardOf(text, '', secrets)).toBe('')
   })
 

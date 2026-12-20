@@ -20,6 +20,8 @@ const OFFER_MS = 30_000
 /** New offers after the first one. */
 const MAX_CHANGES = 2
 const NOTES_WAIT_MS = 5_000
+/** An offer needs this much time before the call must end. */
+const OFFER_NEEDS_MS = NOTES_WAIT_MS + OFFER_MS + 5_000
 const DAY_MS = 86_400_000
 /** How long a call may go on after the tap, on top of MAX_CALL_SECONDS. */
 export const BOOKING_EXTRA_SECONDS = 120
@@ -37,8 +39,13 @@ export type StoredBooking = Omit<Booking, keyof Terms> &
     why?: BookingReason | undefined
     /** From the diner's first tap until the end of that attempt, names may be spoken. */
     tapped?: boolean
-    /** The answers when the diner tapped. */
+    /** The answers behind the open offer, and behind the diner's yes. */
+    shown?: Record<string, Finding>
     before?: Record<string, Finding>
+    /** What the diner said yes to, while staff's change is open. */
+    previous?: Terms
+    /** How many lines the call had when the diner tapped. */
+    since?: number
     worse?: boolean
     /** What the agent reported. */
     told?: 'agreed' | BookingReason
@@ -69,6 +76,11 @@ export type Host = {
   /** True when the notes about everything staff said are ready. */
   notesReady(): Promise<boolean>
   watching(): number
+  /** Until the call must end, in milliseconds. */
+  timeLeft(): number
+  /** The diner typed a question that staff have not heard yet. */
+  questionWaiting(): boolean
+  lines(): number
   /** Saves, and shows the diner. */
   changed(status?: string): void
   /** Lets the agent speak now, without waiting for staff. */
@@ -148,7 +160,9 @@ export class BookingDesk {
 
   /** What the diner sees. Never the name or number. */
   view(booking: StoredBooking): Booking {
-    const { status, reason, date, time, partySize, condition, offer, noteConfirmed, lateWarning } = booking
+    const { status, reason, offer, noteConfirmed, lateWarning } = booking
+    // Staff's change is on the screen only together with the offer.
+    const { date, time, partySize, condition } = booking.preparing && booking.previous ? booking.previous : booking
     return {
       status, date, time, partySize,
       ...(reason ? { reason } : {}),
@@ -180,7 +194,7 @@ export class BookingDesk {
       return 'BOOKING: you have asked the customer, and they are deciding now. If staff speak, ask them kindly for one more moment. You do not know the answer, so tell staff nothing about it.'
     }
     if (booking.status === 'requested') {
-      booking.why = cannotOffer(booking, call.timeZone, this.host.watching(), Date.now())
+      booking.why = this.blocked({ ...call, booking })
       return booking.why
         ? `BOOKING: the customer cannot book now. Do not mention a booking. After the summary: ${GOODBYE}`
         : 'BOOKING: the customer may want a table. Once staff have confirmed your summary, do step 1 of BOOKING A TABLE. You do not know the date, time or number of people yet.'
@@ -197,6 +211,11 @@ export class BookingDesk {
     return booking.told === 'agreed' ? `BOOKING: done. ${GOODBYE}` : `BOOKING: there will be no booking. If staff may think that there is one, say clearly that there is none. ${GOODBYE}`
   }
 
+  private blocked(call: BookingCall & { booking: StoredBooking }): BookingReason | undefined {
+    const why = cannotOffer(call.booking, call.timeZone, this.host.watching(), Date.now())
+    return why ?? (this.host.timeLeft() < OFFER_NEEDS_MS ? 'not_offered' : undefined)
+  }
+
   /** Returns a message for the model if the tool call was refused. */
   useTool(name: string, rawInput: unknown, speaks: boolean): string | undefined {
     const call = this.open
@@ -205,7 +224,8 @@ export class BookingDesk {
     if (this.waiting) return 'The customer is still deciding. Wait for their answer.'
     if (name === 'ask_customer') {
       if (booking.status !== 'requested') return 'The customer has already answered.'
-      booking.why = cannotOffer(booking, call.timeZone, this.host.watching(), Date.now())
+      booking.why = this.blocked(call)
+      if (this.host.questionWaiting()) return 'The customer has just typed a question. Ask staff that first.'
       if (booking.why) return `The customer cannot book now after all. Say so in a few words. ${GOODBYE}`
       if (!speaks) return 'Say that the customer may want to book a table, and ask staff to hold for a moment. Then call this in the same turn.'
       void this.offer(false)
@@ -229,13 +249,16 @@ export class BookingDesk {
     const { date = booking.date, time = booking.time, party_size: partySize = booking.partySize, condition } = input.data
     const at = localMoment(call.timeZone, date, time)
     if (!(at > Date.now() && at < Date.now() + 91 * DAY_MS)) return 'That day or time is not possible. Ask staff again what they mean.'
-    if (booking.changes >= MAX_CHANGES) {
-      booking.told = 'too_many_changes'
-      this.close('not_booked', 'too_many_changes')
+    const late = this.host.timeLeft() < OFFER_NEEDS_MS
+    if (late || booking.changes >= MAX_CHANGES) {
+      this.close('not_booked', late ? 'call_ended' : 'too_many_changes')
       return `No more changes are possible in this call. Say that the customer will ring themselves, and that there is no booking now. ${GOODBYE}`
     }
     if (!speaks) return 'Say that you will ask the customer, and ask staff to hold for a moment. Then call this in the same turn.'
     booking.changes += 1
+    booking.previous = {
+      date: booking.date, time: booking.time, partySize: booking.partySize, ...(booking.condition ? { condition: booking.condition } : {}),
+    }
     Object.assign(booking, { date, time, partySize, ...(condition ? { condition } : {}) })
     void this.offer(true)
     return undefined
@@ -246,7 +269,11 @@ export class BookingDesk {
     if (!call) return
     const { booking } = call
     const preparation = ++this.preparations
+    clearTimeout(this.timer)
     booking.preparing = true
+    // Until the new offer is ready, nothing can be tapped.
+    delete booking.offer
+    booking.status = booking.tapped ? 'booking' : 'requested'
     this.host.changed('Waiting for your answer')
     // Staff's last words may have changed an answer. Without those notes, no answer counts as a clear yes.
     const ready = await Promise.race([
@@ -258,13 +285,19 @@ export class BookingDesk {
       ready || question.draft?.value !== 'yes' ? question : { ...question, draft: undefined },
     )
     const list = concerns(questions, call.plan.readingLang)
+    if (this.host.timeLeft() < OFFER_MS) {
+      this.close('not_booked', booking.tapped ? 'call_ended' : 'not_offered')
+      return this.host.speak('(CUSTOMER, in the app: no answer in time. Tell staff clearly that there is no booking.)')
+    }
     delete booking.preparing
     booking.status = 'offered'
+    booking.shown = structuredClone(call.findings)
     booking.offer = {
       id: crypto.randomUUID(),
       kind: list.length ? 'not_all_met' : 'all_met',
       expiresAt: new Date(Date.now() + OFFER_MS).toISOString(),
       change,
+      ...(change && booking.previous ? { previous: booking.previous } : {}),
       concerns: list,
     }
     this.host.changed()
@@ -311,8 +344,11 @@ export class BookingDesk {
       delete booking.offer
       booking.status = 'booking'
       booking.tapped = true
-      booking.before = structuredClone(call.findings)
-      delete booking.worse
+      // What the diner saw, not what we know by now.
+      booking.before = booking.shown ?? {}
+      booking.worse = gotWorse(booking.before, call.findings, true)
+      booking.since = this.host.lines()
+      delete booking.previous
       delete booking.staffReplied
       this.host.changed('Booking your table')
       this.host.speak(`(CUSTOMER, in the app: I pressed yes. Please book exactly this for me: ${tableInWords(booking)}. Staff are back on the line: ask them now.)`)
@@ -339,11 +375,38 @@ export class BookingDesk {
     if (call?.booking.status === 'booking') call.booking.staffReplied = true
   }
 
+  /** The diner typed a question during an offer. Staff answer that first, and then we ask about the table again. */
+  questionTyped(): void {
+    const call = this.open
+    if (!call || !this.waiting) return
+    const { booking } = call
+    clearTimeout(this.timer)
+    this.preparations += 1
+    delete booking.offer
+    delete booking.preparing
+    booking.status = booking.tapped ? 'booking' : 'requested'
+    if (booking.previous) {
+      delete booking.condition
+      Object.assign(booking, booking.previous)
+      delete booking.previous
+      booking.changes -= 1
+    }
+    this.host.changed('Asking questions')
+    this.host.speak('(CUSTOMER, in the app: Wait, I have typed a question. Ask it first. After the answer, ask me about the table again in the same way as before.)')
+  }
+
   /** New notes have arrived. */
   answersChanged(): void {
     const call = this.open
-    if (call?.booking.before && call.booking.status === 'booking' && !call.booking.told) {
-      call.booking.worse = gotWorse(call.booking.before, call.findings, true)
+    if (!call) return
+    const { booking } = call
+    if (booking.offer) {
+      // The diner is looking at an old answer. Take the offer away, and make a new one with the new answers.
+      const known = new Set(booking.offer.concerns.map(({ questionId }) => questionId))
+      const isNew = concerns(this.host.questions(), call.plan.readingLang).some(({ questionId }) => !known.has(questionId))
+      if (isNew || gotWorse(booking.shown ?? {}, call.findings, true)) void this.offer(booking.offer.change)
+    } else if (booking.before && booking.status === 'booking' && !booking.told) {
+      booking.worse = gotWorse(booking.before, call.findings, true)
     }
   }
 
@@ -358,7 +421,7 @@ export class BookingDesk {
       return 'First call finish_booking, to report how the booking went. If staff have not clearly agreed yet, read it back and ask them.'
     }
     if (booking.status === 'requested' && outcome === 'completed' && !booking.askedForOffer) {
-      booking.why = cannotOffer(booking, call.timeZone, this.host.watching(), Date.now())
+      booking.why = this.blocked(call)
       if (booking.why) return undefined
       booking.askedForOffer = true
       return 'Not yet: the customer may want a table. Say so, ask staff to hold for a moment, and call ask_customer in the same turn.'
@@ -414,6 +477,9 @@ export class BookingDesk {
     delete booking.request
     delete booking.note
     delete booking.before
+    delete booking.shown
+    delete booking.previous
+    delete booking.since
     delete booking.tapped
     delete booking.checked
   }
