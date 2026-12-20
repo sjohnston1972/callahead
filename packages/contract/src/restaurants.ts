@@ -180,10 +180,12 @@ export const BranchDetailSchema = z.object({
   timeZone: TimeZoneSchema,
   defaultSpokenLang: LanguageSchema.nullable(),
   isDemo: z.boolean(),
+  /** Google could not be asked right now. Photo, address, phone, website link and listing may be missing: that does not mean there are none. */
+  detailsMissing: z.boolean().optional(),
   calling: z.object({
     available: z.boolean(),
     reason: z
-      .enum(['no_phone_number', 'do_not_call', 'unsupported_country', 'calls_disabled', 'daily_cap_reached'])
+      .enum(['no_phone_number', 'do_not_call', 'unsupported_country', 'calls_disabled', 'daily_cap_reached', 'details_unavailable'])
       .optional(),
     /** If within 14 days, the app must ask the user to confirm another call. */
     lastPhoneCheckAt: UtcTimeSchema.nullable(),

@@ -30,6 +30,7 @@ export const ErrorCodeSchema = z.enum([
   'invalid_request', // 400
   'sign_in_required', // 401
   'not_allowed', // 403
+  'do_not_call', // 403, this number asked us never to ring it again
   'not_found', // 404
   'conflict', // 409: refresh the resource
   'stale_preview', // 409: make a new preview
