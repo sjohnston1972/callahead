@@ -874,15 +874,16 @@ describe('what the second review found', () => {
     expect((await call.state()).state).toBe('ending')
   })
 
-  it('also when the agent first wanted to book without a word', async () => {
+  it.each(['reports first', 'hangs up first'])('also when the agent first wanted to book without a word, and %s', async (order) => {
+    const inOrder = (tools: Tool[]) => (order === 'hangs up first' ? [...tools].reverse() : tools)
     const { call } = await booked()
     notes = async () => ({ answers: [noted('step_free_route', { value: 'no', text: 'Only high stools.', staff_quote: 'only high stools' })] })
     const end = { tool: 'end_call', input: { outcome: 'completed' } }
     const no = { tool: 'finish_booking', input: { result: 'answer_taken_back' } }
     turns.push(
-      { tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }, end] },
-      { tools: [no, end] },
-      { text: 'Please do not keep the table. Goodbye.', tools: [no, end] },
+      { tools: inOrder([{ tool: 'finish_booking', input: { result: 'agreed' } }, end]) },
+      { tools: inOrder([no, end]) },
+      { text: 'Please do not keep the table. Goodbye.', tools: inOrder([no, end]) },
     )
     await call.staffSay('We have only high stools.')
     expect(call.spoken()).toContain('Please do not keep the table. Goodbye.')

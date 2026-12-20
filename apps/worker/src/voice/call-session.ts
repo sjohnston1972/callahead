@@ -1607,7 +1607,9 @@ export class CallSession implements DurableObject {
     const speaks = blocks.some((block) => block.type === 'text' && block.text.trim())
     // When it asks staff to hold, it sometimes also says that it is on hold itself. Then the diner's answer would wait for staff.
     const asksDiner = blocks.some((block) => block.type === 'tool_use' && ['ask_customer', 'propose_change'].includes(block.name))
-    for (const block of blocks) {
+    // Hanging up comes last, whatever order Claude wrote them in. Otherwise the call ends before a refused booking is put right.
+    const hangsUp = (block: Anthropic.ContentBlock) => Number(block.type === 'tool_use' && block.name === 'end_call')
+    for (const block of [...blocks].sort((a, b) => hangsUp(a) - hangsUp(b))) {
       if (block.type !== 'tool_use') continue
       const problem = asksDiner && block.name === 'hold' ? undefined : this.useTool(call, block.name, block.input, speaks)
       if (block.name === 'switch_language') this.mustSpeak = !problem
