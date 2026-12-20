@@ -692,6 +692,32 @@ describe('what the second review found', () => {
     expect(lastNote()).toContain('staff have just changed an earlier answer')
   })
 
+  it('does not let the agent say "no table" before it has thought of what staff offered', async () => {
+    const { call } = await booked()
+    const full = { text: 'They need a table, not stools.', tools: [{ tool: 'finish_booking', input: { result: 'full' } }] }
+    turns.push(full, { text: 'One moment, I will ask.', tools: [{ tool: 'propose_change', input: { condition: 'high stools' } }] })
+    await call.staffSay('Only high stools at the bar.')
+    expect((await until(call, 'offered')).offer?.change).toBe(true)
+  })
+
+  it('cannot book a time that the diner has not said yes to', async () => {
+    const { call } = await booked()
+    turns.push({ text: 'Yes please, at 20:30, for [NAME].' })
+    await call.staffSay('We are full at 20:00, but 20:30 is free.')
+    expect(lastNote()).toContain('Staff have just said \\"20:30\\"')
+    turns.push(AGREED, { text: 'One moment, I must ask.', tools: [{ tool: 'propose_change', input: { time: '20:30' } }] })
+    await call.staffSay('That is booked.')
+    expect((await until(call, 'offered')).offer).toMatchObject({ change: true, previous: { time: '20:00' } })
+  })
+
+  it('accepts "no table" when staff offered nothing', async () => {
+    const { call } = await booked()
+    const full = { text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'full' } }] }
+    turns.push(full, full, { text: 'Goodbye.' })
+    await call.staffSay('We are full all week.')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'full' })
+  })
+
   it('takes a note again that makes no sense', async () => {
     const { call } = await booked()
     let muddled = true

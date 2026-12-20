@@ -1,7 +1,7 @@
 // The booking rules that need no phone call.
 import type { Finding } from '@callahead/contract'
 import { describe, expect, it } from 'vitest'
-import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, tableInWords } from '../../src/voice/booking'
+import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, otherTimes, tableInWords } from '../../src/voice/booking'
 import { RESULT_WORDS } from '../../src/voice/phrases'
 import { labelRemover } from '../../src/voice/agent'
 import { beforeSecrets, fill, heardOf, hide, secretsOf } from '../../src/voice/placeholders'
@@ -45,6 +45,14 @@ it('gives the model a date with its weekday, so that it never works one out', ()
   expect(tableInWords({ date: '2027-01-15', time: '20:00', partySize: 1 })).toBe('Friday 15 January 2027, 20:00, 1 person')
   expect(tableInWords({ date: '2027-01-15', time: '20:00', partySize: 2, condition: 'only high tables' })).toBe('Friday 15 January 2027, 20:00, 2 people, condition: "only high tables"')
 })
+
+it.each([
+  ['We have 20:30.', ['20:30']],
+  ['Às 20h30, ou 21 horas.', ['20h30', '21 horas']],
+  ['8:30 pm or 9pm.', ['8:30 pm', '9pm']],
+  ['Yes, 8 pm, that is 20:00, 20h or 8:00.', []],
+  ['Friday 25 December 2026, 2 people, in 3 hours and 10 minutes.', []],
+])('finds other clock times: %s', (text, others) => expect(otherTimes(text, '20:00')).toEqual(others))
 
 describe('an answer gets worse', () => {
   const worse = (before: Finding | undefined, after: Finding) => [

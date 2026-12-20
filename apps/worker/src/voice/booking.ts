@@ -33,6 +33,15 @@ export function tableInWords({ date, time, partySize, condition }: Terms): strin
   return `${day}, ${time}, ${people}${condition ? `, condition: ${JSON.stringify(condition)}` : ''}`
 }
 
+const CLOCK = /(?<![\d:])(\d{1,2})(?:\s?(?::|h(?!\p{L}))\s?([0-5]\d)?(?!\d)(?:\s?([ap])\.?m\b)?|\s?([ap])\.?m\b|\s(?:horas|heures|o'clock)\b)/giu
+
+/** The clock times in a sentence that are not the agreed one. "8:30 pm", "20h30" and "20:30" are the same. Only digits: words are left to the model. */
+export function otherTimes(text: string, agreed: string): string[] {
+  const minutes = (hours: string, rest = '0') => (Number(hours) * 60 + Number(rest)) % 720
+  const [hours = '', rest] = agreed.split(':')
+  return [...text.matchAll(CLOCK)].filter((found) => Number(found[1]) < 24 && minutes(found[1] ?? '', found[2]) !== minutes(hours, rest)).map(([found]) => found.trim())
+}
+
 /** How good an answer is for the diner. */
 const rank = (finding?: Finding) => (finding?.status === 'answered' ? { no: 0, unknown: 1, partial: 2, yes: 3 }[finding.value] : 1)
 

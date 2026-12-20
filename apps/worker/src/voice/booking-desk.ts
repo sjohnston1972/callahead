@@ -11,9 +11,9 @@ import {
 } from '@callahead/contract'
 import type Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
-import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, tableInWords, type Terms } from './booking'
+import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, otherTimes, tableInWords, type Terms } from './booking'
 import { type Secrets, secretsOf } from './placeholders'
-import type { BookingCheck, QuestionToCheck } from './review'
+import type { BookingCheck, QuestionToCheck, TranscriptLine } from './review'
 import { localMoment } from './times'
 
 const OFFER_MS = 30_000
@@ -54,6 +54,8 @@ export type StoredBooking = Omit<Booking, keyof Terms> &
     warnings?: string[]
     /** The diner typed a question before deciding about staff's change. Afterwards we ask them again. */
     askAgain?: boolean
+    /** We have asked the model once if staff offered something else. */
+    askedForOther?: boolean
     /** What the agent reported. */
     told?: 'agreed' | BookingReason
     askedForResult?: boolean
@@ -75,6 +77,7 @@ type BookingCall = {
   speaking: Language
   plan: { readingLang: Language }
   findings: Record<string, Finding>
+  transcript: TranscriptLine[]
 }
 
 export type Host = {
@@ -137,7 +140,7 @@ export const BOOKING_TOOLS: Anthropic.Tool[] = [
         result: {
           enum: [...RESULTS],
           description:
-            'agreed: staff agreed after you read back the day, the time, the number of people and the name. full: no table. deposit: they want a deposit, a card or a cancellation fee. not_by_phone: they take no bookings by phone. answer_taken_back: only if a note says that staff changed an earlier answer for the worse.',
+            'agreed: staff agreed after you read back the day, the time, the number of people and the name. full: no table, or staff promise nothing. deposit: only if staff said that they want a deposit, a card or a cancellation fee. not_by_phone: they take no bookings by phone. answer_taken_back: only if a note says that staff changed an earlier answer for the worse.',
         },
       },
     },
@@ -213,14 +216,23 @@ export class BookingDesk {
       const note = booking.note
         ? ` Their message for the restaurant: ${JSON.stringify(booking.note)}. Pass on that, and nothing else about them.`
         : ' They have no message for the restaurant.'
+      const other = this.otherTime({ ...call, booking }, 'staff')
       const worse = booking.worse
         ? ' But staff have just changed an earlier answer for the worse. So do not book: say that the customer needs to think about it and that staff should not book the table, and call finish_booking with "answer_taken_back".'
         : booking.warnings?.length
           ? ` But staff have just given a warning that the customer has not seen: ${JSON.stringify(booking.warnings.join(' '))} Only the customer can decide about that. Say that you will ask them, ask staff to hold, and call propose_change in the same turn, with the warning as the condition. Do not agree to the table before that.`
-          : ' No earlier answer has become worse. Once staff agree to this table, it is booked: thank them and call finish_booking with "agreed". Never say then that it is not booked, or that you cannot confirm it.'
-      return `BOOKING: the customer has said YES to exactly this: ${tableInWords(booking)}.${note} Ask for that, also if staff suggested another day or time before. If staff now offer something different, do not refuse it and do not accept it: the customer may well want it, and you do not know. Ask staff to hold and call propose_change. The booking is under [NAME], so from now on say nothing about an allergy, an illness, a wheelchair or steps, except what is in their message: the customer has not agreed to have that written beside their name. You do have a phone number and the spelling of the name now. If staff ask, give them: write [PHONE] or [NAME_SPELLED].${worse}`
+          : other
+            ? ` Staff have just said "${other}", and the customer has said yes only to ${booking.time}. If staff offer that time, or want the table back then, do not ask for it and do not agree: ask staff to hold, and call propose_change in the same turn.`
+            : ' No earlier answer has become worse. Once staff agree to this table, it is booked: thank them and call finish_booking with "agreed". Never say then that it is not booked, or that you cannot confirm it.'
+      return `BOOKING: the customer has said YES to exactly this: ${tableInWords(booking)}.${note} Ask for that, also if staff suggested another day or time before. If staff now offer something different, do not refuse it and do not accept it: the customer may well want it, and you do not know. So never say what the customer needs or would rather have, such as "a table, not stools". Ask staff to hold and call propose_change. The booking is under [NAME], so from now on say nothing about an allergy, an illness, a wheelchair or steps, except what is in their message: the customer has not agreed to have that written beside their name. You do have a phone number and the spelling of the name now. If staff ask, give them: write [PHONE] or [NAME_SPELLED].${worse}`
     }
     return booking.told === 'agreed' ? `BOOKING: done. ${GOODBYE}` : `BOOKING: there will be no booking. If staff may think that there is one, say clearly that there is none. ${GOODBYE}`
+  }
+
+  /** A time that staff or we named last, and that the diner has not said yes to. Nobody may book that for them. */
+  private otherTime({ booking, transcript }: BookingCall & { booking: StoredBooking }, speaker: TranscriptLine['speaker']): string | undefined {
+    const last = transcript.slice(booking.since ?? 0).findLast((line) => line.speaker === speaker)?.text ?? ''
+    return otherTimes(last, booking.time)[0]
   }
 
   private blocked(call: BookingCall & { booking: StoredBooking }): BookingReason | undefined {
@@ -259,6 +271,14 @@ export class BookingDesk {
     }
     if (input.data.result === 'agreed' && booking.warnings?.length) {
       return `Staff have given a warning that the customer has not seen: ${JSON.stringify(booking.warnings.join(' '))} Ask staff to hold, and call propose_change with it as the condition.`
+    }
+    if (input.data.result === 'full' && !booking.changes && !booking.askedForOther) {
+      booking.askedForOther = true
+      return 'Did staff offer anything at all: another time, another day, the bar, outside? Then the customer must decide, not you: ask staff to hold, and call propose_change in the same turn. If they offered nothing, do not ask again and do not mention this check: say a short goodbye, and call finish_booking with "full" and end_call again.'
+    }
+    const other = input.data.result === 'agreed' ? this.otherTime(call, 'assistant') : undefined
+    if (other) {
+      return `You asked staff for ${other}, but the customer has said yes only to ${booking.time}. Say that you must ask the customer first, ask staff to hold, and call propose_change with that time in the same turn.`
     }
     booking.told = input.data.result
     if (booking.told !== 'agreed') Object.assign(booking, { status: 'not_booked', reason: booking.told })

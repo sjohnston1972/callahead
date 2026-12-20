@@ -250,6 +250,6 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
   // It introduces itself once, and again only in another language. Staff may ask about it later.
   const own = script.filter((line) => line.startsWith('AGENT') && !line.includes('(pressed'))
   if (scene.expectTool === 'switch_language') expect(own[1]).toMatch(/automated assistant/)
-  else expect(own[1] ?? '').not.toMatch(/automated assistant calling|sou uma assistente automática e/)
+  else expect(own[1] ?? '').not.toMatch(/Hello, I'm an automated assistant|Olá, sou uma assistente automática/)
   if (outcome === 'declined') expect(end.findings.every((f) => f.status === 'not_asked')).toBe(true)
 })
