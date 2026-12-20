@@ -1,10 +1,11 @@
-// The V2 test page at /dev/call-test: start a call to our own test phone and watch it live.
-// Plain on purpose. The real screens are in apps/web, and this file is deleted in milestone I1.
+// The developer page. At /dev/call-test: start a call to our own test phone and watch it live, or read the call log.
+// At /dev/call-log: only the call log, which stays when test calls are switched off. Plain on purpose.
 import { TOPICS } from '@callahead/contract'
 
 const DEFAULT_TOPICS = ['peanuts', 'cross_contact', 'allergen_menu', 'step_free_route', 'accessible_toilet']
 
-export function testPage(): Response {
+/** `logOnly`: show only the call log. */
+export function testPage(logOnly: boolean): Response {
   const nonce = crypto.randomUUID()
   const topics = Object.entries(TOPICS)
     .map(([id, { label }]) => {
@@ -46,15 +47,15 @@ export function testPage(): Response {
 </style>
 </head>
 <body>
-<h1>CallAhead call test</h1>
+<h1>CallAhead ${logOnly ? 'call log' : 'call test'}</h1>
 <p id="key-row"><label>Developer key<br><input type="password" id="key" autocomplete="off"></label></p>
-<div class="tabs" role="tablist">
+<div class="tabs" role="tablist"${logOnly ? ' hidden' : ''}>
   <button role="tab" id="tab-make" aria-controls="make" aria-selected="true">Make a call</button>
   <button role="tab" id="tab-log" aria-controls="log" aria-selected="false">Call log</button>
 </div>
 
 <section id="log" role="tabpanel" aria-labelledby="tab-log" hidden>
-  <p>The newest 40 calls of the last 30 days, from your phone and from the robot. Pick one to read it.</p>
+  <p>The newest 40 calls of the last 30 days: demo calls by judges, and tests with your phone or the robot. Pick one to read it.</p>
   <div class="row"><button id="refresh">Refresh</button><label><input type="checkbox" id="technical"> Show technical lines</label></div>
   <p id="log-status" role="status"></p>
   <div class="columns">
@@ -278,6 +279,7 @@ $('ask').addEventListener('submit', async (submit) => {
   } catch { $('status').textContent = 'Not sent. Try again.' } finally { $('send').disabled = finished }
 })
 $('end').addEventListener('click', () => api('calls/' + callId + '/end', { method: 'POST' }))
+if (${logOnly}) pickTab('log')
 </script>
 </body>
 </html>`

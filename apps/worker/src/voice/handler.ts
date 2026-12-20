@@ -69,15 +69,20 @@ export async function handleVoice(request: Request, env: Env, _ctx: ExecutionCon
 }
 
 /**
- * Developer test routes. Off unless DEV_TOOLS_ENABLED is "true" AND a key is set.
- * They can only ring DEV_CALL_NUMBER, so a leaked key cannot call strangers.
- * REAL_CALLS_ENABLED is separate: it controls calls to restaurants and judges.
+ * Developer routes. All of them need the key in DEV_TOOLS_KEY.
+ * Reading the call log needs only the key, so that we can follow judges' calls.
+ * Test calls also need DEV_TOOLS_ENABLED to be "true". They can only ring DEV_CALL_NUMBER or the robot,
+ * so a leaked key cannot call strangers. REAL_CALLS_ENABLED is separate: it controls calls to restaurants and judges.
  */
 async function handleDev(request: Request, env: Env, url: URL): Promise<Response> {
-  if (env.DEV_TOOLS_ENABLED !== 'true' || !env.DEV_TOOLS_KEY) return notFound()
+  if (!env.DEV_TOOLS_KEY) return notFound()
+  const testing = env.DEV_TOOLS_ENABLED === 'true'
   // The page itself holds nothing private. Everything it asks for needs the key.
-  if (request.method === 'GET' && url.pathname === '/dev/call-test') return testPage()
+  if (request.method === 'GET' && url.pathname === '/dev/call-log') return testPage(true)
+  if (request.method === 'GET' && url.pathname === '/dev/call-test' && testing) return testPage(false)
   if (!(await sameText(request.headers.get('Authorization') ?? '', `Bearer ${env.DEV_TOOLS_KEY}`))) return notFound()
+  const readsLog = request.method === 'GET' && /^\/dev\/calls(\/[\w-]{1,64})?$/.test(url.pathname)
+  if (!testing && !readsLog) return notFound()
 
   if (request.method === 'POST' && url.pathname === '/dev/calls') {
     const plan = CallPlanSchema.safeParse(await request.json().catch(() => null))

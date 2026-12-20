@@ -1366,7 +1366,7 @@ it('uses the booking email cap', async () => {
 })
 it('emails the test restaurant name without the test phone', async () => {
   const h = await bookingSetup()
-  Object.assign(env, { TEST_USER_ID: 'u', DEV_CALL_NUMBER: '+447700900999' })
+  Object.assign(env, { DEV_TOOLS_ENABLED: 'true', TEST_USER_ID: 'u', DEV_CALL_NUMBER: '+447700900999' })
   const { callId } = await start(h, 201, { ...testPlan, booking })
   await checked(callId)
   expect(remote.mock.lastCall[1].body).toContain('Casa Lima (test)')
@@ -1636,7 +1636,7 @@ const testPlan = { ...plan, branchId: 'casa-lima-test' }
 async function setupTester(id = 'tester') {
   const h = await setupCalls(id)
   // Calls to restaurants and judges are switched off.
-  Object.assign(env, { REAL_CALLS_ENABLED: 'false', TEST_USER_ID: 'tester', DEV_CALL_NUMBER: '+447700900999',
+  Object.assign(env, { REAL_CALLS_ENABLED: 'false', DEV_TOOLS_ENABLED: 'true', TEST_USER_ID: 'tester', DEV_CALL_NUMBER: '+447700900999',
     TEST_ROBOT_USER_ID: 'robot', DEV_ROBOT_APP: 'AP1' })
   return h
 }
@@ -1949,7 +1949,7 @@ it('allows only the test restaurant to dial without a hash', async () => {
   const h = await setupCalls('demo')
   const { callId } = await start(h, 201, demoPlan)
   await decline(callId)
-  Object.assign(env, { TEST_USER_ID: 'u', DEV_CALL_NUMBER: demoPlan.phoneNumber })
+  Object.assign(env, { DEV_TOOLS_ENABLED: 'true', TEST_USER_ID: 'u', DEV_CALL_NUMBER: demoPlan.phoneNumber })
   const test = await start(await actor(), 201, testPlan)
   expect(await mayRing(env, test.callId)).toBe(true)
   sql.exec("UPDATE calls SET venue_id='v' WHERE is_demo=0")

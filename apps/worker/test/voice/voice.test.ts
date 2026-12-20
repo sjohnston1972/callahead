@@ -169,6 +169,24 @@ describe('routes', () => {
     expect(sql.prepare("SELECT count(*) AS n FROM test_calls WHERE id = 'old'").get()).toEqual({ n: 0 })
   })
 
+  it('keeps the call log with the key alone, and nothing else', async () => {
+    const ask = (path: string, init: RequestInit = {}, overrides: Partial<Env> = {}) =>
+      handleVoice(new Request(`http://localhost${path}`, { ...init, headers: { Authorization: 'Bearer k' } }), { ...env, DEV_TOOLS_KEY: 'k', ...overrides }, ctx)
+    expect((await ask('/dev/calls')).status).toBe(200)
+    expect((await ask('/dev/calls/c1')).status).toBe(200)
+    expect(reached.at(-1)).toBe('c1 /state')
+    const before = reached.length
+    for (const [path, method] of [['/dev/calls', 'POST'], ['/dev/calls/c1/end', 'POST'], ['/dev/calls/c1/messages', 'POST'], ['/dev/calls/c1/events', 'GET']] as const) {
+      expect((await ask(path, { method, body: method === 'POST' ? '{}' : undefined })).status).toBe(404)
+    }
+    expect(reached.length).toBe(before)
+    expect((await ask('/dev/calls', {}, { DEV_TOOLS_KEY: '' })).status).toBe(404)
+    const page = await ask('/dev/call-log')
+    expect(page.status).toBe(200)
+    expect(await page.text()).toContain('call log')
+    expect((await ask('/dev/call-test')).status).toBe(404)
+  })
+
   it('serves the test page only when developer tools are on, with scripts locked to our own', async () => {
     const page = (overrides: Partial<Env>) =>
       handleVoice(new Request('http://localhost/dev/call-test'), { ...env, ...overrides }, ctx)
