@@ -1078,10 +1078,10 @@ describe('Review fixes (items 1-7)', () => {
     expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
 
     const unansweredSection = screen
-      .getByRole('heading', { level: 2, name: 'Still unanswered' })
+      .getByRole('heading', { level: 2, name: 'Still to check' })
       .closest('section')
     expect(unansweredSection).not.toBeNull()
-    if (!unansweredSection) throw new Error('Expected Still unanswered section')
+    if (!unansweredSection) throw new Error('Expected Still to check section')
     // Unanswered topics must be plain text (no checkboxes) for demo visitors.
     expect(within(unansweredSection).queryAllByRole('checkbox')).toHaveLength(0)
     expect(within(unansweredSection).getByText('Peanuts')).toBeInTheDocument()

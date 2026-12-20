@@ -11,10 +11,15 @@ import {
   type CallStreamAdapter,
 } from '../../api'
 import { formatLocalDateTime } from '../../lib/format'
-import { liveCallReducer } from './liveCallReducer'
+import { liveCallReducer, type LiveFollowUpStatus } from './liveCallReducer'
 
 interface CaptionAnnouncement {
   id: string
+  text: string
+}
+
+interface FollowUpAnnouncement {
+  id: number
   text: string
 }
 
@@ -55,6 +60,9 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
   const [announcementsPaused, setAnnouncementsPaused] = useState(false)
   const [captionAnnouncements, setCaptionAnnouncements] = useState<CaptionAnnouncement[]>([])
   const [stateAnnouncement, setStateAnnouncement] = useState('')
+  const [followUpAnnouncement, setFollowUpAnnouncement] = useState<FollowUpAnnouncement | null>(
+    null,
+  )
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
 
   // Auto-scroll state
@@ -91,6 +99,9 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
   const lastSeqRef = useRef(0)
   const streamStatusRef = useRef<'idle' | 'connected' | 'reconnecting'>('idle')
   const announcedUtterancesRef = useRef<Map<string, string>>(new Map())
+  const announcedFollowUpsRef = useRef<Map<string, LiveFollowUpStatus>>(new Map())
+  const followUpsSeededRef = useRef(false)
+  const followUpAnnouncementSeqRef = useRef(0)
   const previousStateKeyRef = useRef<string | null>(null)
   const previousCaptionSignatureRef = useRef<string>('')
   const reconnectingNotifiedRef = useRef(false)
@@ -322,8 +333,19 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
   // Announce final captions once translation is ready.
   // If an already-final caption is substantively corrected later (same utteranceId),
   // update its entry IN PLACE so superseded/unsaid words never remain in the log (Finding 13).
+  // If captions were removed from the authoritative snapshot (for example booking captions
+  // deleted to protect private details), remove the same entries without re-reading the rest (#9).
   useLayoutEffect(() => {
     if (!call) return
+
+    const currentCaptionIds = new Set(call.captions.map((c) => c.utteranceId))
+    let hasRemovals = false
+    for (const announcedId of Array.from(announcedUtterancesRef.current.keys())) {
+      if (!currentCaptionIds.has(announcedId)) {
+        announcedUtterancesRef.current.delete(announcedId)
+        hasRemovals = true
+      }
+    }
 
     const additions: CaptionAnnouncement[] = []
     const replacements = new Map<string, string>()
@@ -347,16 +369,54 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
       }
     }
 
-    if (additions.length > 0 || replacements.size > 0) {
+    if (additions.length > 0 || replacements.size > 0 || hasRemovals) {
       setCaptionAnnouncements((prev) => {
+        const kept = hasRemovals
+          ? prev.filter((entry) => currentCaptionIds.has(entry.id))
+          : prev
         const updated =
           replacements.size > 0
-            ? prev.map((entry) => {
+            ? kept.map((entry) => {
                 const nextText = replacements.get(entry.id)
                 return nextText !== undefined ? { ...entry, text: nextText } : entry
               })
-            : prev
+            : kept
         return additions.length > 0 ? [...updated, ...additions] : updated
+      })
+    }
+  }, [call, t])
+
+  // Announce follow-up status transitions (accepted, spoken, failed) politely for screen readers (#15).
+  // Initial snapshot items are seeded silently so page reloads do not replay old statuses.
+  useEffect(() => {
+    if (!call) return
+    if (!followUpsSeededRef.current) {
+      followUpsSeededRef.current = true
+      for (const item of call.followUps) {
+        announcedFollowUpsRef.current.set(item.clientMessageId, item.status)
+      }
+      return
+    }
+
+    let nextAnnouncement: string | null = null
+    for (const item of call.followUps) {
+      const previous = announcedFollowUpsRef.current.get(item.clientMessageId)
+      if (previous === item.status) continue
+      announcedFollowUpsRef.current.set(item.clientMessageId, item.status)
+      if (item.status === 'accepted') {
+        nextAnnouncement = t('live.followUpAnnouncementAccepted')
+      } else if (item.status === 'spoken') {
+        nextAnnouncement = t('live.followUpAnnouncementSpoken')
+      } else if (item.status === 'failed') {
+        nextAnnouncement = t('live.followUpAnnouncementFailed')
+      }
+    }
+
+    if (nextAnnouncement) {
+      followUpAnnouncementSeqRef.current += 1
+      setFollowUpAnnouncement({
+        id: followUpAnnouncementSeqRef.current,
+        text: nextAnnouncement,
       })
     }
   }, [call, t])
@@ -472,6 +532,7 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
     setAnnouncementsPaused,
     captionAnnouncements,
     stateAnnouncement,
+    followUpAnnouncement,
     elapsedSeconds,
     userScrolledUp,
     hasUnreadCaptions,

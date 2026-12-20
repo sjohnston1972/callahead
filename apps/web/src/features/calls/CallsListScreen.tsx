@@ -203,7 +203,7 @@ export function CallsListScreen() {
             title={t('calls.guestTitle')}
             description={t('calls.guestDescription')}
             action={
-              <LinkButton to={buildSignInPath('/calls')} variant="ghost">
+              <LinkButton to={buildSignInPath('/calls')} variant="primary">
                 {t('common.signIn')}
               </LinkButton>
             }
@@ -351,7 +351,7 @@ export function CallsListScreen() {
                 message={isUnauthorized ? t('errors.signInRequired') : t('calls.errorBody')}
                 action={
                   isUnauthorized ? (
-                    <LinkButton to={buildSignInPath('/calls')} variant="ghost">
+                    <LinkButton to={buildSignInPath('/calls')} variant="primary">
                       {t('common.signIn')}
                     </LinkButton>
                   ) : undefined

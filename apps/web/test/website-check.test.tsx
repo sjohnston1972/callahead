@@ -52,8 +52,9 @@ describe('Website check screen and app routes', () => {
     const ptSnippet = screen.getByText(/Tarte de amêndoa e amendoim/)
     expect(ptSnippet).toHaveAttribute('lang', 'pt-PT')
 
-    // Website mentions do NOT remove Peanuts or Allergen menu from Still unanswered (Finding 3).
-    const unansweredSection = screen.getByRole('region', { name: 'Still unanswered' })
+    // Website mentions do NOT remove Peanuts or Allergen menu from Still to check (Finding 3).
+    const unansweredSection = screen.getByRole('region', { name: 'Still to check' })
+    expect(within(unansweredSection).getByText('Tick what you want us to ask.')).toBeInTheDocument()
     const peanutsItem = within(unansweredSection)
       .getByText('Peanuts')
       .closest('label')
@@ -116,10 +117,10 @@ describe('Website check screen and app routes', () => {
       /Ask a server at the entrance to place the portable ramp\./i,
     )
 
-    // Disputed step-free route remains in Still unanswered, while agreed yes topics do not.
-    const unansweredSection = screen.getByRole('region', { name: 'Still unanswered' })
+    // Disputed step-free route and yes-with-warning peanuts remain in Still to check, while clean yes allergen_menu does not.
+    const unansweredSection = screen.getByRole('region', { name: 'Still to check' })
     expect(within(unansweredSection).getByText('Step-free route to a table')).toBeInTheDocument()
-    expect(within(unansweredSection).queryByText('Peanuts')).not.toBeInTheDocument()
+    expect(within(unansweredSection).getByText('Peanuts')).toBeInTheDocument()
     expect(within(unansweredSection).queryByText('Allergen menu')).not.toBeInTheDocument()
   })
 
@@ -167,7 +168,7 @@ describe('Website check screen and app routes', () => {
       screen.queryByRole('img'),
     ).not.toBeInTheDocument()
 
-    const unansweredSection = screen.getByRole('region', { name: 'Still unanswered' })
+    const unansweredSection = screen.getByRole('region', { name: 'Still to check' })
     expect(within(unansweredSection).getByText('Step-free route to a table')).toBeInTheDocument()
     expect(within(unansweredSection).getByText('Accessible toilet')).toBeInTheDocument()
   })
@@ -540,7 +541,7 @@ describe('Website check screen and app routes', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Apply' }))
 
     await user.click(await screen.findByRole('link', { name: /Casa Lima/i }))
-    const unanswered = await screen.findByRole('region', { name: 'Still unanswered' })
+    const unanswered = await screen.findByRole('region', { name: 'Still to check' })
     expect(within(unanswered).getByText('Sesame')).toBeInTheDocument()
   })
 
@@ -566,7 +567,7 @@ describe('Website check screen and app routes', () => {
   it('carries the website checkboxes into Ask without adding the other suggestions', async () => {
     const user = userEvent.setup()
     renderAt('/restaurants/branch-casa-lima')
-    const section = await screen.findByRole('region',{name:'Still unanswered'})
+    const section = await screen.findByRole('region', { name: 'Still to check' })
     await user.click(within(section).getByLabelText(/^Peanuts/))
     await user.click(within(section).getByLabelText('Accessible toilet'))
     await user.click(screen.getByRole('link',{name:'Call Ahead'}))

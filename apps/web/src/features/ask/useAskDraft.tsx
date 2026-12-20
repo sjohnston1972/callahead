@@ -26,6 +26,7 @@ import {
   createInitialBookingDraft,
   generateDefaultBookingNote,
   getDefaultBookingDateTime,
+  resolveBookingDateTimeErrorField,
   type BookingFieldErrors,
   type BookingFieldKey,
   type BookingFormDraft,
@@ -397,9 +398,13 @@ export function useAskDraft({
               setBookingFocusCount((c) => c + 1)
               return
             }
-            if (vars.payload.booking && /date|time|past|90/i.test(msg)) {
+            if (vars.payload.booking && /date|time|past|soon|later|90/i.test(msg)) {
               dispatch({ type: 'back_to_form' })
-              const targetField: BookingFieldKey = /date|90/i.test(msg) ? 'date' : 'time'
+              const targetField: BookingFieldKey = resolveBookingDateTimeErrorField(
+                vars.payload.booking,
+                branch?.timeZone ?? 'Europe/Lisbon',
+                msg,
+              )
               setBookingErrors({ [targetField]: msg })
               setBookingFocusField(targetField)
               setBookingFocusCount((c) => c + 1)

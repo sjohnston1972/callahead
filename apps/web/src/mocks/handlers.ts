@@ -28,9 +28,10 @@ import {
 } from '@callahead/contract'
 import { http, HttpResponse } from 'msw'
 import { DEFAULT_PREFERENCES } from '../api/account'
-import { checkBookingDateTime } from '../features/booking/bookingForm'
+import { checkBookingDateTime, getVenueDateYmd } from '../features/booking/bookingForm'
+import { classifyBranchTopics } from '../features/restaurant/evidenceHelpers'
 import { isValidDemoPhoneNumber } from '../lib/demoPhone'
-import { generateClientId, isOlderThan90Days, isWithin14Days } from '../lib/format'
+import { generateClientId, isWithin14Days } from '../lib/format'
 import {
   addMockFollowUp,
   answerMockBookingOffer,
@@ -490,27 +491,14 @@ function haversineMetres(
 }
 
 /**
- * Matches classify() in apps/worker/src/api/places.ts exactly.
+ * Uses the shared classifyBranchTopics rule (matching apps/worker/src/api/places.ts
+ * and the restaurant page's "Still to check" list).
  */
 function classify(
   branch: BranchDetail,
   topics: readonly Topic[],
 ): 'not_filtered' | 'match' | 'unknown' | null {
-  if (!topics.length) return 'not_filtered'
-  const now = Date.now()
-  const answers = branch.reports.flatMap(report => {
-    const recent = Number.isFinite(Date.parse(report.observedAt)) && !isOlderThan90Days(report.observedAt, now)
-    return report.findings.map(a => ({ ...a, recent }))
-  })
-  let match = true
-  for (const topic of new Set(topics)) {
-    const relevant = answers.filter(a => a.topic === topic)
-    const recent = relevant.filter(a => a.recent)
-    if (recent.length && recent.every(a => a.value === 'no')) return null
-    if (!recent.length || relevant.some(a => a.value === 'no') ||
-        recent.some(a => a.value !== 'yes' || a.caveats.length > 0)) match = false
-  }
-  return match ? 'match' : 'unknown'
+  return classifyBranchTopics(branch.reports, topics)
 }
 
 function toCard(
@@ -1172,12 +1160,15 @@ export const handlers = [
         record.detail.timeZone,
       )
       if (dateCheck !== 'ok') {
+        const today = getVenueDateYmd(record.detail.timeZone)
         const message =
           dateCheck === 'too_far'
             ? 'Choose a booking date within the next 90 days.'
             : dateCheck === 'non_existent_time'
               ? 'That booking time does not exist in the restaurant time zone.'
-              : 'Choose a booking date and time in the future.'
+              : parsed.data.booking.date < today
+                ? 'Choose a booking date in the future.'
+                : 'Choose a later booking time.'
         return HttpResponse.json(
           { error: { code: 'invalid_request', message } },
           { status: 400 },
@@ -1384,12 +1375,15 @@ export const handlers = [
         demoBranch.detail.timeZone,
       )
       if (dateCheck !== 'ok') {
+        const today = getVenueDateYmd(demoBranch.detail.timeZone)
         const message =
           dateCheck === 'too_far'
             ? 'Choose a booking date within the next 90 days.'
             : dateCheck === 'non_existent_time'
               ? 'That booking time does not exist in the restaurant time zone.'
-              : 'Choose a booking date and time in the future.'
+              : parsed.data.booking.date < today
+                ? 'Choose a booking date in the future.'
+                : 'Choose a later booking time.'
         return HttpResponse.json(
           { error: { code: 'invalid_request', message } },
           { status: 400 },

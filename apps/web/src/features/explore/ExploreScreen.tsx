@@ -731,7 +731,11 @@ export function ExploreScreen() {
         />
       ) : null}
 
-      <IntroDialog open={introOpen} onClose={() => setIntroOpen(false)} />
+      <IntroDialog
+        open={introOpen}
+        bookingsEnabled={sessionQuery.data?.calling.bookings === true}
+        onClose={() => setIntroOpen(false)}
+      />
 
       <LocationDialog
         open={locationDialogOpen}

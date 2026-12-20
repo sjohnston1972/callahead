@@ -246,9 +246,11 @@ describe('Lisbon mock fixtures and contract validation', () => {
     expect(casaUnanswered.find((u) => u.topic === 'allergen_menu')?.mentionedOnWebsite).toBe(true)
     expect(casaUnanswered.find((u) => u.topic === 'sesame')?.mentionedOnWebsite).toBe(false)
 
-    // Taberna Oliveira: peanuts (yes) & allergen_menu (yes) are answered; conflicting step_free_route stays unanswered.
+    // Taberna Oliveira: allergen_menu (yes without caveats) is confirmed; peanuts (yes with caveat) and
+    // conflicting step_free_route stay in Still to check, matching search's "Needs checking" rule (#30).
     const oliveiraUnanswered = getStillUnansweredTopics(oliveira)
     expect(oliveiraUnanswered.map((u) => u.topic)).toEqual([
+      'peanuts',
       'cross_contact',
       'step_free_route',
       'accessible_toilet',

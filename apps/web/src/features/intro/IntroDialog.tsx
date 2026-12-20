@@ -29,7 +29,15 @@ const STEPS = [
 ] as const
 
 /** Says in plain words what the app is for. Opens on the first visit, and from "How it works". */
-export function IntroDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function IntroDialog({
+  open,
+  bookingsEnabled = false,
+  onClose,
+}: {
+  open: boolean
+  bookingsEnabled?: boolean
+  onClose: () => void
+}) {
   const { t } = useTranslation()
   const close = () => {
     markIntroSeen()
@@ -56,7 +64,11 @@ export function IntroDialog({ open, onClose }: { open: boolean; onClose: () => v
             </span>
             <div className="min-w-0">
               <h3 className="m-0 text-base font-bold text-ink">{t(`intro.${key}Title`)}</h3>
-              <p className="m-0 text-base text-ink">{t(`intro.${key}Body`)}</p>
+              <p className="m-0 text-base text-ink">
+                {key === 'call' && bookingsEnabled
+                  ? t('intro.callBodyWithBooking')
+                  : t(`intro.${key}Body`)}
+              </p>
             </div>
           </li>
         ))}

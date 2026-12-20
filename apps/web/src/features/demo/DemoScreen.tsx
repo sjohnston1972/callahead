@@ -25,6 +25,7 @@ import { isMocksEnabled } from '../../app/env'
 import {
   buildE164PhoneNumber,
   DEMO_COUNTRIES,
+  DEMO_PHONE_IN_NUMBERS,
   isValidDemoPhoneNumber,
 } from '../../lib/demoPhone'
 import { formatWait, formatLanguageName, generateClientId } from '../../lib/format'
@@ -34,6 +35,7 @@ import { BookingFields, type BookingFieldRefs } from '../booking/BookingFields'
 import {
   createInitialBookingDraft,
   generateDefaultBookingNote,
+  resolveBookingDateTimeErrorField,
   validateDemoBookingDraft,
   type BookingFieldErrors,
   type BookingFieldKey,
@@ -317,8 +319,12 @@ function DemoScreenContent({
             setPendingFocus('note')
             return
           }
-          if (vars.payload.booking && /date|time|past|90/i.test(error.message)) {
-            const targetField: BookingFieldKey = /date|90/i.test(error.message) ? 'date' : 'time'
+          if (vars.payload.booking && /date|time|past|soon|later|90/i.test(error.message)) {
+            const targetField: BookingFieldKey = resolveBookingDateTimeErrorField(
+              vars.payload.booking,
+              DEMO_TIME_ZONE,
+              error.message,
+            )
             setBookingErrors({ [targetField]: error.message })
             setPendingFocus(targetField)
             return
@@ -549,6 +555,30 @@ function DemoScreenContent({
         <p className="m-0 border-t border-border-subtle pt-3 text-xs leading-relaxed text-ink-secondary">
           {t('demo.privacyAndLimitsNote')}
         </p>
+      </section>
+
+      {/* Phone-in demo: judges can ring our UK or US number directly */}
+      <section
+        aria-labelledby="demo-phone-in-heading"
+        className="ca-card mt-3 flex flex-col gap-2 rounded-2xl border border-border-subtle bg-surface p-5"
+      >
+        <h2 id="demo-phone-in-heading" className="m-0 text-lg font-bold text-ink">
+          {t('demo.phoneInHeading')}
+        </h2>
+        <ul className="m-0 flex list-none flex-wrap gap-x-5 gap-y-1 p-0">
+          {DEMO_PHONE_IN_NUMBERS.map((item) => (
+            <li key={item.href}>
+              <a
+                href={item.href}
+                className="inline-flex min-h-12 items-center gap-2 text-base font-bold text-action underline underline-offset-4"
+              >
+                <PhoneIcon size={18} />
+                <span>{item.label}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+        <p className="m-0 text-sm text-ink-secondary">{t('demo.phoneInBody')}</p>
       </section>
 
       {!isDemoSignedIn ? (

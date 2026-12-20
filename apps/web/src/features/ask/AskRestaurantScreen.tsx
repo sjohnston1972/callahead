@@ -20,6 +20,7 @@ import {
   CheckboxRow,
   EmptyState,
   ErrorNotice,
+  getLoadErrorMessage,
   InfoIcon,
   LinkButton,
   RestaurantPhoto,
@@ -243,7 +244,7 @@ function AskRestaurantScreenContent({
           ) : (
             <ErrorNotice
               title={t('ask.errorTitle')}
-              message={t('restaurant.errorTitle')}
+              message={getLoadErrorMessage(branchQuery.error, t)}
               onRetry={() => {
                 void branchQuery.refetch()
               }}
@@ -263,7 +264,7 @@ function AskRestaurantScreenContent({
         <div className="mt-5">
           <ErrorNotice
             title={t('ask.errorTitle')}
-            message={t('errors.sessionInitFailed')}
+            message={getLoadErrorMessage(sessionQuery.error, t, t('errors.sessionInitFailed'))}
             onRetry={() => {
               void sessionQuery.refetch()
             }}
@@ -503,7 +504,7 @@ function AskRestaurantScreenContent({
                           })
                         }
                       }}
-                      variant="ghost"
+                      variant="primary"
                     >
                       {t('common.signIn')}
                     </LinkButton>
@@ -719,7 +720,7 @@ function AskRestaurantScreenContent({
                         })
                       }
                     }}
-                    variant="ghost"
+                    variant="primary"
                   >
                     {t('common.signIn')}
                   </LinkButton>

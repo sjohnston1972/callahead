@@ -34,6 +34,7 @@ import {
   DocumentIcon,
   EmptyState,
   ErrorNotice,
+  getLoadErrorMessage,
   InfoIcon,
   LinkButton,
   StatusBadge,
@@ -142,7 +143,7 @@ export function CallSummaryScreen() {
           ) : (
             <ErrorNotice
               title={t('summary.errorTitle')}
-              message={isUnauthorized ? t('errors.signInRequired') : t('summary.errorTitle')}
+              message={getLoadErrorMessage(snapshotQuery.error, t)}
               action={
                 isUnauthorized ? (
                   <LinkButton to={buildSignInPath(`/calls/${callId}`)} variant="primary">
@@ -239,7 +240,7 @@ export function CallSummaryScreen() {
           topics: unresolvedTopics,
         })
       }}
-      variant={hasShareableFindings ? 'ghost' : 'primary'}
+      variant={hasShareableFindings ? 'secondary' : 'primary'}
       fullWidth
     >
       {t('summary.askAgain')}
@@ -372,7 +373,11 @@ export function CallSummaryScreen() {
 
       {/* Table booking result at the top of the summary (late warning opens first when set) */}
       {isTerminal && snapshot.booking ? (
-        <BookingResult booking={snapshot.booking} timeZone={snapshot.branch.timeZone} />
+        <BookingResult
+          booking={snapshot.booking}
+          timeZone={snapshot.branch.timeZone}
+          isDemo={isDemoCall}
+        />
       ) : null}
 
       {/* Gate summary overview, findings, and sharing strictly on a terminal snapshot (Finding 2). */}
@@ -580,13 +585,30 @@ export function CallSummaryScreen() {
               {snapshot.branch.address ? (
                 <p className="text-sm">{snapshot.branch.address}</p>
               ) : null}
-              <LinkButton to={`/restaurants/${snapshot.branch.id}`} variant="ghost">
-                {t('summary.backToRestaurant')}
-              </LinkButton>
               {hasShareableFindings ? (
-                askAgain
+                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <LinkButton
+                    to={`/restaurants/${snapshot.branch.id}`}
+                    variant="secondary"
+                    fullWidth
+                  >
+                    {t('summary.backToRestaurant')}
+                  </LinkButton>
+                  {askAgain}
+                </div>
               ) : (
-                <p className="text-sm">{sharingUnavailableMessage}</p>
+                <>
+                  <p className="text-sm">{sharingUnavailableMessage}</p>
+                  <div className="mt-3">
+                    <LinkButton
+                      to={`/restaurants/${snapshot.branch.id}`}
+                      variant="secondary"
+                      fullWidth
+                    >
+                      {t('summary.backToRestaurant')}
+                    </LinkButton>
+                  </div>
+                </>
               )}
               <StickyActions>
                 {hasShareableFindings ? (

@@ -86,11 +86,73 @@ const CORE_UNANSWERED_TOPICS: readonly Topic[] = [
   'accessible_toilet',
 ]
 
+export type TopicCheckOutcome = 'match' | 'confirmed_no' | 'needs_checking'
+
 /**
- * A topic counts as answered only if a staff report that is not out of date (>90 days)
- * has status 'answered' with value 'yes' or 'no', and no other current report disagrees.
- * Website claims, Google data, 'partial', 'unknown' and disputed topics stay unanswered.
- * Covers the user's selected topics plus the standard five.
+ * Single rule shared by Explore search filtering and the restaurant page ("Still to check"):
+ * - 'confirmed_no': there are recent (<= 90 days) staff answers and all of them say no.
+ * - 'match': there are recent staff answers, none of them has a warning/caveat or non-yes value,
+ *   and no report (even an older one) says no.
+ * - 'needs_checking': anything else (missing, old, unsure, partial, conflicting, yes with a warning,
+ *   or an old report that says no).
+ */
+export function evaluateTopicEvidence(
+  reports: readonly PublicReport[],
+  topic: Topic,
+  nowMs: number = Date.now(),
+): TopicCheckOutcome {
+  const relevant: Array<{ finding: PublicFinding; recent: boolean }> = []
+  for (const report of reports) {
+    const recent =
+      Number.isFinite(Date.parse(report.observedAt)) && !isOlderThan90Days(report.observedAt, nowMs)
+    for (const finding of report.findings) {
+      if (finding.topic === topic) {
+        relevant.push({ finding, recent })
+      }
+    }
+  }
+
+  const recent = relevant.filter((entry) => entry.recent)
+  if (recent.length > 0 && recent.every((entry) => entry.finding.value === 'no')) {
+    return 'confirmed_no'
+  }
+  if (
+    recent.length === 0 ||
+    relevant.some((entry) => entry.finding.value === 'no') ||
+    recent.some(
+      (entry) =>
+        entry.finding.status !== 'answered' ||
+        entry.finding.value !== 'yes' ||
+        entry.finding.caveats.length > 0,
+    )
+  ) {
+    return 'needs_checking'
+  }
+  return 'match'
+}
+
+/**
+ * Matches SPEC section 12.4 and apps/worker/src/api/places.ts classify() using evaluateTopicEvidence.
+ */
+export function classifyBranchTopics(
+  reports: readonly PublicReport[],
+  topics: readonly Topic[],
+  nowMs: number = Date.now(),
+): 'not_filtered' | 'match' | 'unknown' | null {
+  if (!topics.length) return 'not_filtered'
+  let match = true
+  for (const topic of new Set(topics)) {
+    const outcome = evaluateTopicEvidence(reports, topic, nowMs)
+    if (outcome === 'confirmed_no') return null
+    if (outcome === 'needs_checking') match = false
+  }
+  return match ? 'match' : 'unknown'
+}
+
+/**
+ * Lists every topic (the diner's selected topics plus the standard five) that still needs checking
+ * under the same rule used by Explore search's "Needs checking" group.
+ * Website claims and Google listing flags never mark a topic as checked.
  */
 export function getStillUnansweredTopics(
   branch: BranchDetail,
@@ -109,38 +171,19 @@ export function getStillUnansweredTopics(
     }
   }
 
-  const currentFindingsByTopic = new Map<Topic, PublicFinding[]>()
-  for (const report of branch.reports) {
-    if (isOlderThan90Days(report.observedAt, nowMs)) continue
-    for (const finding of report.findings) {
-      const list = currentFindingsByTopic.get(finding.topic) ?? []
-      list.push(finding)
-      currentFindingsByTopic.set(finding.topic, list)
-    }
-  }
-
   const websiteTopics = new Set<Topic>(branch.website.claims.map((claim) => claim.topic))
 
-  const unanswered: UnansweredTopicItem[] = []
+  const toCheck: UnansweredTopicItem[] = []
   for (const topic of candidateTopics) {
-    const findings = currentFindingsByTopic.get(topic) ?? []
-    const distinctValues = new Set(findings.map((f) => f.value))
-    const isAnswered =
-      findings.length > 0 &&
-      findings.every(
-        (f) => f.status === 'answered' && (f.value === 'yes' || f.value === 'no'),
-      ) &&
-      distinctValues.size === 1
-
-    if (!isAnswered) {
-      unanswered.push({
+    if (evaluateTopicEvidence(branch.reports, topic, nowMs) === 'needs_checking') {
+      toCheck.push({
         topic,
         mentionedOnWebsite: websiteTopics.has(topic),
       })
     }
   }
 
-  return unanswered
+  return toCheck
 }
 
 /**

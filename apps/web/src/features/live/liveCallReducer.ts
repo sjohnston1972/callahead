@@ -30,6 +30,8 @@ export interface LiveFollowUpItem {
   status: LiveFollowUpStatus
   /** Sequence number of the last SSE message event applied to this item, if any. */
   lastEventSeq?: number
+  /** Server refusal reason when a follow-up was definitely rejected before acceptance. */
+  reason?: string
 }
 
 export interface PendingMessageEvent {
@@ -81,7 +83,7 @@ export type LiveCallAction =
       status: FollowUpStatus
     }
   | { type: 'follow_up_send_uncertain'; clientMessageId: string }
-  | { type: 'follow_up_not_sent'; clientMessageId: string }
+  | { type: 'follow_up_not_sent'; clientMessageId: string; reason?: string }
   | { type: 'ending_requested' }
 
 function upsertCaption(captions: readonly Caption[], next: Caption): Caption[] {
@@ -520,7 +522,7 @@ export function liveCallReducer(
       const existing = idx >= 0 ? state.followUps[idx] : undefined
       if (existing) {
         const copy = [...state.followUps]
-        copy[idx] = { ...existing, text: action.text, status: 'sending' }
+        copy[idx] = { ...existing, text: action.text, status: 'sending', reason: undefined }
         return { ...state, followUps: copy }
       }
       return {
@@ -578,7 +580,11 @@ export function liveCallReducer(
         ...state,
         followUps: state.followUps.map((f) =>
           f.clientMessageId === action.clientMessageId && f.status === 'sending'
-            ? { ...f, status: 'not_sent' }
+            ? {
+                ...f,
+                status: 'not_sent',
+                ...(action.reason ? { reason: action.reason } : {}),
+              }
             : f,
         ),
       }

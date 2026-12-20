@@ -202,7 +202,11 @@ export function AskForm({
         </summary>
         <fieldset className="ca-card flex flex-col gap-2.5 rounded-2xl border border-border-subtle bg-surface p-4">
           <legend className="px-1 text-lg font-bold text-ink">{t('ask.introduceHeading')}</legend>
-          <p className="mt-0 mb-1 text-sm text-ink-secondary">{t('ask.introduceHint')}</p>
+          <p className="mt-0 mb-1 text-sm text-ink-secondary">
+            {session.calling.bookings === true
+              ? t('ask.introduceHintWithBooking')
+              : t('ask.introduceHint')}
+          </p>
 
           {(
             [
