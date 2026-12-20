@@ -123,6 +123,24 @@ describe('Website check screen and app routes', () => {
     expect(within(unansweredSection).queryByText('Allergen menu')).not.toBeInTheDocument()
   })
 
+  it('says Partly checked when some of the website was read, and shows what was found', async () => {
+    const [casaLima] = createInitialLisbonBranches()
+    if (!casaLima) throw new Error('Expected Casa Lima')
+    const branch = casaLima.detail
+    server.use(
+      http.get(`${API_BASE}/restaurants/branch-casa-lima`, () =>
+        HttpResponse.json({ ...branch, website: { ...branch.website, status: 'could_not_check' } }),
+      ),
+    )
+    renderAt('/restaurants/branch-casa-lima')
+
+    expect(await screen.findByText('Partly checked')).toBeInTheDocument()
+    expect(screen.getByText(/We could not read all of this website/)).toBeInTheDocument()
+    expect(screen.queryByText("Couldn't check")).not.toBeInTheDocument()
+    expect(screen.queryByText('Allergen guide found')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Original words').length).toBeGreaterThan(0)
+  })
+
   it('shows May be out of date for >90-day reports, keeps them unanswered, and shows neutral illustration when no photo', async () => {
     renderAt('/restaurants/branch-tejo')
 

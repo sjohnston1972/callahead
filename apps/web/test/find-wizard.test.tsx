@@ -20,7 +20,10 @@ beforeEach(() => {
       .then((body: unknown) => (requests[index] = body))
   })
 })
-afterEach(() => server.events.removeAllListeners())
+afterEach(() => {
+  server.events.removeAllListeners()
+  Reflect.deleteProperty(navigator, 'geolocation')
+})
 
 /** The body of search number `count`, which must also be the last one. */
 async function searchBody(count: number) {
@@ -126,13 +129,12 @@ describe('Find a restaurant', () => {
     expect(requests).toHaveLength(1)
   })
 
-  it('uses the location only after a tap, and offers the cities when it is refused', async () => {
+  it('offers the cities when the location is refused', async () => {
     const getCurrentPosition = vi.fn((_ok: PositionCallback, fail?: PositionErrorCallback | null) =>
       fail?.({ code: 1, PERMISSION_DENIED: 1 } as GeolocationPositionError),
     )
-    setGeolocation(getCurrentPosition)
     const { dialog, tap } = await openWizard()
-    expect(getCurrentPosition).not.toHaveBeenCalled()
+    setGeolocation(getCurrentPosition)
     await tap('Near me')
     expect(within(dialog).getByText(/Choose a city instead/)).toBeVisible()
     await tap('Lisbon')
@@ -140,10 +142,10 @@ describe('Find a restaurant', () => {
   })
 
   it('moves on by itself when the location is found', async () => {
+    const { dialog, tap } = await openWizard()
     setGeolocation((ok) =>
       ok({ coords: { latitude: 38.71, longitude: -9.13 } } as GeolocationPosition),
     )
-    const { dialog, tap } = await openWizard()
     await tap('Near me')
     expect(within(dialog).getByRole('heading', { name: /Step 2 of 4/ })).toBeVisible()
     for (const name of ['Any food', 'Next', 'Show restaurants']) await tap(name)
@@ -207,10 +209,10 @@ describe('Find a restaurant', () => {
   })
 
   it('goes back from the name to the first step, and needs no city near me', async () => {
+    const { user, dialog, tap } = await openWizard()
     setGeolocation((ok) =>
       ok({ coords: { latitude: 38.71, longitude: -9.13 } } as GeolocationPosition),
     )
-    const { user, dialog, tap } = await openWizard()
     await tap('I know the name')
     await user.clear(within(dialog).getByLabelText('City'))
     await user.type(within(dialog).getByLabelText('Restaurant name'), 'Tejo')
@@ -300,8 +302,8 @@ describe('Find a restaurant', () => {
   })
 
   it('uses a typed city when Next is tapped, and ignores a late location', async () => {
-    const answer = slowGeolocation()
     const { user, dialog, tap } = await openWizard()
+    const answer = slowGeolocation()
     await tap('Near me')
     const locating = within(dialog).getByRole('button', { name: /Finding your location/ })
     expect(locating).toHaveFocus()
@@ -320,8 +322,8 @@ describe('Find a restaurant', () => {
   it.each(['Lisbon', 'Next', 'I know the name', 'Close'])(
     'ignores a late location after %s',
     async (name) => {
-      const answer = slowGeolocation()
       const { user, button, tap } = await openWizard()
+      const answer = slowGeolocation()
       await tap('Near me')
       await tap(name)
       answer()
@@ -353,5 +355,118 @@ describe('Find a restaurant', () => {
     for (const name of ['Next', 'Next']) await user.click(again.getByRole('button', { name }))
     expect(again.getByRole('checkbox', { name: 'Milk' })).not.toBeChecked()
     expect(requests).toHaveLength(1)
+  })
+
+  it('puts the nearest first near me, also after Show more, and says so', async () => {
+    const card = (name: string, distanceMetres: number) => ({
+      id: name,
+      name,
+      neighbourhood: null,
+      cuisine: null,
+      photo: null,
+      websiteStatus: 'not_checked',
+      distanceMetres,
+      filterResult: 'not_filtered',
+    })
+    const { user, tap } = await openWizard()
+    setGeolocation((ok) =>
+      ok({ coords: { latitude: 38.71, longitude: -9.13 } } as GeolocationPosition),
+    )
+    server.use(
+      http.post(`${API_BASE}/restaurants/search`, async ({ request }) =>
+        HttpResponse.json(
+          ((await request.json()) as { cursor?: string }).cursor
+            ? { results: [card('Third', 300), card('Second', 200)], nextCursor: null }
+            : { results: [card('Fourth', 1400), card('First', 100)], nextCursor: 'more' },
+        ),
+      ),
+    )
+    for (const name of ['Near me', 'Any food', 'Next', 'Show restaurants']) await tap(name)
+    const names = () =>
+      within(screen.getByRole('main'))
+        .getAllByRole('heading', { level: 3 })
+        .map((item) => item.textContent)
+    await screen.findByRole('heading', { name: 'First' })
+    expect(names()).toEqual(['First', 'Fourth'])
+    await user.click(screen.getByRole('button', { name: 'Show more restaurants' }))
+    await screen.findByRole('heading', { name: 'Second' })
+    expect(names()).toEqual(['First', 'Second', 'Third', 'Fourth'])
+    expect(screen.getAllByText('4 restaurants found, nearest first')[0]).toBeInTheDocument()
+
+    // With a name, the best match stays on top, however far away it is.
+    await user.click(screen.getByRole('button', { name: 'Find a restaurant' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await user.click(dialog.getByRole('button', { name: 'I know the name' }))
+    await user.type(dialog.getByLabelText('Restaurant name'), 'Fourth')
+    await user.click(dialog.getByRole('button', { name: 'Find it' }))
+    expect((await screen.findAllByText('2 restaurants found'))[0]).toBeInTheDocument()
+    expect(names()).toEqual(['Fourth', 'First'])
+  })
+})
+
+describe('where Explore starts', () => {
+  const here = { coordinates: { latitude: 38.71, longitude: -9.13 }, topics: [] }
+  const open = () =>
+    render(<App queryClient={createAppQueryClient()} initialEntries={['/']} />)
+
+  it('starts near the diner, with one search and no city first', async () => {
+    const answer = slowGeolocation()
+    open()
+    expect((await screen.findAllByText('Finding your location...'))[0]).toBeInTheDocument()
+    expect(requests).toHaveLength(0)
+    answer()
+    expect(await searchBody(1)).toEqual(here)
+    expect(await screen.findByRole('button', { name: 'Location: Near me' })).toBeVisible()
+  })
+
+  it('starts with Lisbon when the diner says no', async () => {
+    setGeolocation((_ok, fail) =>
+      fail?.({ code: 1, PERMISSION_DENIED: 1 } as GeolocationPositionError),
+    )
+    open()
+    expect(await searchBody(1)).toEqual({ city: 'Lisbon', topics: [] })
+    expect(screen.getByRole('button', { name: 'Location: Lisbon' })).toBeVisible()
+  })
+
+  it('shows Lisbon after four seconds, and moves when the answer still comes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const answer = slowGeolocation()
+      open()
+      await act(() => vi.advanceTimersByTimeAsync(4100))
+      expect(await searchBody(1)).toEqual({ city: 'Lisbon', topics: [] })
+      answer()
+      expect(await searchBody(2)).toEqual(here)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('never replaces a city that the diner picked while it was waiting', async () => {
+    const answer = slowGeolocation()
+    const user = userEvent.setup()
+    open()
+    await user.click(await screen.findByRole('button', { name: 'Find a restaurant' }))
+    const dialog = within(screen.getByRole('dialog'))
+    for (const name of ['Porto', 'Any food', 'Next', 'Show restaurants'])
+      await user.click(dialog.getByRole('button', { name }))
+    expect(await searchBody(1)).toEqual({ city: 'Porto', topics: [] })
+    answer()
+    expect(screen.getByRole('button', { name: 'Location: Porto' })).toBeVisible()
+    expect(requests).toHaveLength(1)
+  })
+
+  it('keeps a location that arrives while the steps are open', async () => {
+    const answer = slowGeolocation()
+    const user = userEvent.setup()
+    open()
+    await user.click(await screen.findByRole('button', { name: 'Find a restaurant' }))
+    const dialog = within(screen.getByRole('dialog'))
+    answer()
+    expect(dialog.getByRole('button', { name: 'Near me' })).toHaveAttribute('aria-pressed', 'true')
+    for (const name of ['Next', 'Any food', 'Next', 'Show restaurants'])
+      await user.click(dialog.getByRole('button', { name }))
+    expect(screen.getByRole('button', { name: 'Location: Near me' })).toBeVisible()
+    expect(await searchBody(1)).toEqual(here)
   })
 })

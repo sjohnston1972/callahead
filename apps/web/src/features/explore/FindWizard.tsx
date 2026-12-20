@@ -15,8 +15,11 @@ export interface FindChoices {
   topics: Topic[]
 }
 
-/** topics is null when the diner did not touch them, so that saved needs stay as they are. */
-export type FindResult = Omit<FindChoices, 'topics'> & { topics: Topic[] | null }
+/** null means: not touched, so keep what is there (saved needs, or the device's own location). */
+export type FindResult = Omit<FindChoices, 'topics' | 'location'> & {
+  topics: Topic[] | null
+  location: LocationSelection | null
+}
 
 interface FindWizardProps {
   initial: FindChoices
@@ -134,7 +137,9 @@ function TextField({
 export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
   const { t } = useTranslation()
   const [step, setStep] = useState(0)
-  const [location, setLocation] = useState(initial.location)
+  // Until the diner picks a place, follow the device's location, which can arrive while this is open.
+  const [chosenLocation, setChosenLocation] = useState<LocationSelection | null>(null)
+  const location = chosenLocation ?? initial.location
   const [cuisine, setCuisine] = useState(initial.cuisine)
   // Until the diner ticks something, follow the saved needs, which can arrive while this is open.
   const [editedTopics, setEditedTopics] = useState<Topic[] | null>(null)
@@ -179,7 +184,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
   }
 
   function chooseLocation(next: LocationSelection) {
-    setLocation(next)
+    setChosenLocation(next)
     closeOtherCity()
     goTo(1)
   }
@@ -198,7 +203,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
 
   function handleNext() {
     const typedCity = cityInput.trim()
-    if (isLast) onFinish({ location, cuisine, name: '', topics: editedTopics })
+    if (isLast) onFinish({ location: chosenLocation, cuisine, name: '', topics: editedTopics })
     // A typed city counts, also when the diner taps Next instead of "Use this city".
     else if (otherCityOpen && typedCity) chooseLocation({ mode: 'city', city: typedCity })
     else {
@@ -230,7 +235,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
     }
     // No other filters: they could hide the very restaurant the diner asked for.
     onFinish({
-      location: city ? { mode: 'city', city } : location,
+      location: city ? { mode: 'city', city } : chosenLocation,
       cuisine: null,
       name: wanted,
       topics: [],

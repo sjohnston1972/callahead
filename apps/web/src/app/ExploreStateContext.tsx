@@ -16,6 +16,12 @@ export type LocationSelection =
 
 export interface ExploreState {
   location: LocationSelection
+  /** Where Explore starts: the device's own location, or Lisbon when that is refused or unknown. */
+  defaultLocation: LocationSelection
+  /** True once the diner picked a place. The device's location must not replace that choice. */
+  locationChosen: boolean
+  /** False while waiting a moment for the device's location, so that nothing is searched twice. */
+  locationSettled: boolean
   /** Chosen in the "Find a restaurant" steps. null means any food. */
   cuisine: Cuisine | null
   /** Set only when the diner looks for one restaurant by name. Empty otherwise. */
@@ -28,6 +34,8 @@ export interface ExploreState {
 interface ExploreStateContextValue {
   state: ExploreState
   setLocation: (location: LocationSelection) => void
+  /** Asks the device where it is, once per visit (and again after a sign-out). */
+  findStartLocation: () => void
   setCuisine: (cuisine: Cuisine | null) => void
   setName: (name: string) => void
   setTopics: (topics: Topic[]) => void
@@ -42,8 +50,15 @@ interface ExploreStateContextValue {
   scrollYRef: MutableRefObject<number>
 }
 
+const LISBON: LocationSelection = { mode: 'city', city: 'Lisbon' }
+/** After this, show Lisbon and swap when an answer still comes. Someone may be reading the question. */
+const START_LOCATION_WAIT_MS = 4000
+
 const INITIAL_STATE: ExploreState = {
-  location: { mode: 'city', city: 'Lisbon' },
+  location: LISBON,
+  defaultLocation: LISBON,
+  locationChosen: false,
+  locationSettled: false,
   cuisine: null,
   name: '',
   topics: [],
@@ -58,9 +73,40 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
   const scrollYRef = useRef<number>(0)
 
   const setLocation = useCallback(
-    (location: LocationSelection) => setState((prev) => ({ ...prev, location })),
+    (location: LocationSelection) =>
+      setState((prev) => ({ ...prev, location, locationChosen: true, locationSettled: true })),
     [],
   )
+
+  // The number of the visit for which the device was asked, so that late answers for an earlier
+  // account are ignored.
+  const visitRef = useRef(0)
+  const askedForRef = useRef<number | null>(null)
+  const findStartLocation = useCallback(() => {
+    const visit = visitRef.current
+    if (askedForRef.current === visit) return
+    askedForRef.current = visit
+    const settle = (found?: LocationSelection) => {
+      if (visitRef.current !== visit) return
+      setState((prev) => ({
+        ...prev,
+        locationSettled: true,
+        defaultLocation: found ?? prev.defaultLocation,
+        location: found && !prev.locationChosen ? found : prev.location,
+      }))
+    }
+    if (!('geolocation' in navigator) || !navigator.geolocation) {
+      settle()
+      return
+    }
+    window.setTimeout(() => settle(), START_LOCATION_WAIT_MS)
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) =>
+        settle({ mode: 'coordinates', latitude: coords.latitude, longitude: coords.longitude }),
+      () => settle(),
+      { enableHighAccuracy: false, timeout: 10_000, maximumAge: 300_000 },
+    )
+  }, [])
 
   const setCuisine = useCallback(
     (cuisine: Cuisine | null) => setState((prev) => ({ ...prev, cuisine })),
@@ -107,6 +153,7 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
 
   const resetPrivateExploreState = useCallback(() => {
     scrollYRef.current = 0
+    visitRef.current += 1
     setState(INITIAL_STATE)
     setResetCount((count) => count + 1)
   }, [])
@@ -116,6 +163,7 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
       value={{
         state,
         setLocation,
+        findStartLocation,
         setCuisine,
         setName,
         setTopics,

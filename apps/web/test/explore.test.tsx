@@ -2,7 +2,7 @@ import { API_BASE } from '@callahead/contract'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App, createAppQueryClient } from '../src/app/App'
 import { expireMockSession } from '../src/mocks/handlers'
 import { server } from '../src/mocks/server'
@@ -18,6 +18,8 @@ async function searchCity(user: ReturnType<typeof userEvent.setup>, city: string
   await user.type(field, city)
   await user.click(screen.getByRole('button', { name: 'Search this city' }))
 }
+
+afterEach(() => void Reflect.deleteProperty(navigator, 'geolocation'))
 
 describe('Explore screen', () => {
   it('waits for delayed /session before searching and provides retry when session initialization fails', async () => {
@@ -112,19 +114,12 @@ describe('Explore screen', () => {
     )
   })
 
-  it('loads Lisbon restaurants without requesting geolocation on mount', async () => {
-    const getCurrentPosition = vi.fn()
-    Object.defineProperty(navigator, 'geolocation', {
-      configurable: true,
-      value: { getCurrentPosition },
-    })
-
+  it('loads Lisbon restaurants when the device has no location', async () => {
     renderAt('/')
 
     expect(await screen.findByRole('link', { name: /Casa Lima/i })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Taberna Oliveira/i })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Marisqueira Tejo/i })).toBeInTheDocument()
-    expect(getCurrentPosition).not.toHaveBeenCalled()
 
     // Distances are hidden when searching by city.
     expect(screen.queryByText(/\d+\s*m$/)).not.toBeInTheDocument()
@@ -140,13 +135,13 @@ describe('Explore screen', () => {
     const getCurrentPosition = vi.fn((success: PositionCallback) => {
       pendingSuccess = success
     })
+
+    renderAt('/')
+    await screen.findByRole('link', { name: /Casa Lima/i })
     Object.defineProperty(navigator, 'geolocation', {
       configurable: true,
       value: { getCurrentPosition },
     })
-
-    renderAt('/')
-    await screen.findByRole('link', { name: /Casa Lima/i })
 
     await user.click(screen.getByRole('button', { name: /Location: Lisbon/i }))
     await user.click(screen.getByRole('button', { name: /Use my location/i }))
@@ -199,13 +194,13 @@ describe('Explore screen', () => {
         } as GeolocationPositionError)
       },
     )
+
+    renderAt('/')
+    await screen.findByRole('link', { name: /Casa Lima/i })
     Object.defineProperty(navigator, 'geolocation', {
       configurable: true,
       value: { getCurrentPosition },
     })
-
-    renderAt('/')
-    await screen.findByRole('link', { name: /Casa Lima/i })
 
     await user.click(screen.getByRole('button', { name: /Location: Lisbon/i }))
     await user.click(screen.getByRole('button', { name: /Use my location/i }))

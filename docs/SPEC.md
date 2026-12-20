@@ -154,7 +154,7 @@ Triggered by `POST /api/v1/restaurants/:id/checks` and automatically when a bran
 3. Fetch up to 5 candidates. Retry JavaScript-heavy pages with Browser Rendering.
 4. Extract text, keeping PDF page numbers. Send to Claude Sonnet with a strict JSON schema returning one claim per fact, each with `topic`, `claim_text`, `source_url`, `pdf_page` and a verbatim snippet.
 5. Server-side check: discard any claim whose snippet is not found in the fetched text.
-6. Status: `guide_found`, `no_guide_found`, `could_not_check` or `no_website`, matching the four states in `Frontend.md`.
+6. Status: `guide_found`, `no_guide_found`, `could_not_check` or `no_website`, matching the four states in `Frontend.md`. When only a part of the website could be read (for example because a menu is a picture), the status is `could_not_check` with the evidence that was found, and the screen says "Partly checked".
 7. For PDFs, store the extracted text so the frontend can offer a text alternative.
 8. Never record absence: a missing mention is not a "no".
 
@@ -422,6 +422,8 @@ Decided by Steven on 20 Dec 2026. It replaces the search box on Explore.
 - "Find a restaurant" is a button. It opens four short steps: where, kind of food, food allergies, access needs. Every step can be answered by tapping. Only "Another city" and "I know the name" need typing.
 - The first two steps have one answer and move on when it is tapped. The last two are tick lists, filled in from the diner's saved needs.
 - Nothing changes until "Show restaurants" on the last step, which runs one search. Closing earlier keeps the old filters.
+- Explore starts from the device's own location, with the nearest restaurants first. The browser asks for permission once. When it is refused, unknown or takes longer than 4 seconds, Explore starts with Lisbon. A place that the diner picks is never replaced.
+- With "Near me", the nearest restaurants come first and each card shows its distance. With a kind of food, these are Google's best matches for that food, sorted by distance. With a restaurant name, the best match comes first. For a city there is no distance, so Google's best matches come first.
 - The kind of food is sent as `query` in `POST /restaurants/search`. A small "I know the name" link on the first step asks for a name and a city instead, and then searches at once with no other filters, because a filter could hide the restaurant that was asked for.
 
 ### 12.3 Fourth evidence source

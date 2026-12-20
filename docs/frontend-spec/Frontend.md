@@ -21,7 +21,7 @@ Start with deterministic fixtures and the six routes below. Use the PNGs as layo
 ## 01 Explore · `/`
 
 - Show the CallAhead wordmark, location picker, a “Find a restaurant” button (see `docs/SPEC.md` section 12.2a), removable filter chips and a list of restaurant cards. Bottom navigation has Explore, Saved and Calls. Link to preferences from the header.
-- Start with manual city entry. Request geolocation only on “Use my location”. Denial leaves the city choice available. Hide distance without coordinates. Abort stale requests and preserve scroll on return.
+- Start from the device's location (see `docs/SPEC.md` section 12.2a). Denial starts with Lisbon and leaves the city choice available. Hide distance without coordinates. Abort stale requests and preserve scroll on return.
 - Each card links to a branch, with name, neighbourhood, cuisine and website evidence status. Keep the save toggle outside the link. Label “Peanuts” as a topic of interest in the filter editor. Never imply a restaurant is peanut-free. Show unknowns separately when filtering for a requirement.
 - Provide loading, retry and clear-filter states. A failed search must not appear as zero matches.
 

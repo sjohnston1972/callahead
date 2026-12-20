@@ -2,7 +2,7 @@ export const enGB = {
   layout: {back:'Back',account:'Account',topics:'Topics'},
   compact: {suggested:'Suggested questions',moreEmpty:'More questions',more:'More questions ({{count}} chosen)', custom:'Add your own question',introduce:'How we introduce you',change:'Change',call:'Call in {{lang}}',read:'Read replies in {{lang}}'},
   result: {question:'Question and source',conversation:'Read the conversation ({{count}} messages)', yes:'Yes',no:'No',step:'Step-free',steps:'Not step-free',separate:'Kept separate',shared:'Shared',available:'Available',unavailable:'Not available',avoid:'Some dishes without',cannot:'No dishes without',details:'See details',clear:'None',obstruction:'Present'},
-  guide: {title:'Allergen guide found',pdf:'View PDF',today:'Checked today',heading:'What the guide says'},
+  guide: {partly:'Partly checked',partlyHint:'We could not read all of this website. For example, a menu saved as a picture cannot be read. Ask staff about anything that is missing here.',title:'Allergen guide found',pdf:'View PDF',today:'Checked today',heading:'What the guide says'},
   brand: {
     name: 'CallAhead',
     demoData: 'Demo data',
@@ -48,7 +48,7 @@ export const enGB = {
   evidence: {
     guide_found: 'Allergen guide found',
     no_guide_found: 'No allergen guide found',
-    could_not_check: "Couldn't check website",
+    could_not_check: 'Website not fully checked',
     no_website: 'No website listed',
     checking: 'Checking website',
     not_checked: 'Website not checked yet',
@@ -118,6 +118,7 @@ export const enGB = {
     applyCity: 'Search this city',
     useMyLocation: 'Use my location',
     locating: 'Finding your location...',
+    locatingShort: 'Locating',
     locationDenied: 'Location access was not granted. You can still search by entering a city below.',
     locationUnavailable: 'Your location could not be found. Enter a city below instead.',
     topicsHeading: 'Topics of interest',
@@ -143,6 +144,8 @@ export const enGB = {
     moreAvailableTitle: 'No matching restaurants on the pages checked so far',
     moreAvailableDescription:
       'More pages of results are available. Choose "Show more restaurants" to keep searching.',
+    nearestCount_one: '{{count}} restaurant found near you',
+    nearestCount_other: '{{count}} restaurants found, nearest first',
     resultsCount_one: '{{count}} restaurant found',
     resultsCount_other: '{{count}} restaurants found',
     matchesHeading: 'Matching reports',

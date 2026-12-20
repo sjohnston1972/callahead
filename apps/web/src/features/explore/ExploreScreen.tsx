@@ -43,6 +43,7 @@ export function ExploreScreen() {
   const {
     state,
     setLocation,
+    findStartLocation,
     setCuisine,
     setName,
     setTopics,
@@ -53,6 +54,7 @@ export function ExploreScreen() {
     resetCount,
   } = useExploreState()
   const { savedNeeds } = usePreferences()
+  useEffect(() => findStartLocation(), [findStartLocation, resetCount])
   const [locationDialogOpen, setLocationDialogOpen] = useState(false)
   const [topicsDialogOpen, setTopicsDialogOpen] = useState(false)
   // Open only for the account it was opened for: a sign-out closes it with everything in it.
@@ -104,7 +106,7 @@ export function ExploreScreen() {
         signal,
       ),
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
-    enabled: sessionQuery.isSuccess,
+    enabled: sessionQuery.isSuccess && state.locationSettled,
     staleTime: 30_000,
   })
 
@@ -181,13 +183,19 @@ export function ExploreScreen() {
   const handleCloseLocationDialog = useCallback(() => setLocationDialogOpen(false), [])
   const handleCloseTopicsDialog = useCallback(() => setTopicsDialogOpen(false), [])
 
-  const locationLabel = state.location.mode === 'city' ? state.location.city : t('explore.nearMe')
+  const locationLabel = !state.locationSettled
+    ? t('explore.locatingShort')
+    : state.location.mode === 'city'
+      ? state.location.city
+      : t('explore.nearMe')
+  const loadingLabel = t(state.locationSettled ? 'explore.loadingResults' : 'explore.locating')
 
   const hasActiveFilters = state.cuisine !== null || state.name !== '' || state.topics.length > 0
   // One tag shows what was looked for: a restaurant name or a kind of food.
   const foodLabel = state.name || (state.cuisine ? t(`cuisines.${state.cuisine}`) : '')
   const showMedicationWarning = hasSevereAllergyTopic(state.topics)
 
+  const nearestFirst = state.location.mode === 'coordinates' && !state.name
   const results = useMemo(() => {
     const seen = new Set<string>()
     const merged: BranchCard[] = []
@@ -199,8 +207,10 @@ export function ExploreScreen() {
         }
       }
     }
-    return merged
-  }, [pages])
+    // City results have no distance. With a name, the best match matters more than the nearest place.
+    if (!nearestFirst) return merged
+    return merged.sort((a, b) => (a.distanceMetres ?? 0) - (b.distanceMetres ?? 0))
+  }, [nearestFirst, pages])
 
   const isFilteredByTopics = state.topics.length > 0
   const matchedResults = isFilteredByTopics
@@ -277,7 +287,7 @@ export function ExploreScreen() {
   }
 
   function handleFindFinished(choices: FindResult) {
-    setLocation(choices.location)
+    if (choices.location) setLocation(choices.location)
     setCuisine(choices.cuisine)
     setName(choices.name)
     const { topics } = choices
@@ -310,10 +320,13 @@ export function ExploreScreen() {
     clearFilters()
   }
 
+  const countLabel = t(nearestFirst ? 'explore.nearestCount' : 'explore.resultsCount', {
+    count: results.length,
+  })
   // Persistent polite announcement for loading, counts, empty and pagination outcomes.
   let liveAnnouncement: string
   if (isInitialLoading) {
-    liveAnnouncement = t('explore.loadingResults')
+    liveAnnouncement = loadingLabel
   } else if (searchQuery.isFetchingNextPage) {
     liveAnnouncement = t('explore.loadingMore')
   } else if (activeError || searchQuery.isFetchNextPageError) {
@@ -323,7 +336,7 @@ export function ExploreScreen() {
       ? t('explore.moreAvailableTitle')
       : t('explore.emptyAnnouncement')
   } else {
-    liveAnnouncement = t('explore.resultsCount', { count: results.length })
+    liveAnnouncement = countLabel
   }
 
   const nextPageErrorDetails = searchQuery.isFetchNextPageError
@@ -469,7 +482,7 @@ export function ExploreScreen() {
         {isInitialLoading ? (
           <div className="space-y-4">
             <p className="text-base font-medium text-ink-secondary">
-              {t('explore.loadingResults')}
+              {loadingLabel}
             </p>
             <div className="ca-explore-grid">
               {[0, 1, 2].map((skeleton) => (
@@ -528,14 +541,13 @@ export function ExploreScreen() {
             description={t('explore.emptyDescription')}
             action={
               hasActiveFilters ||
-              (state.location.mode === 'city' &&
-                state.location.city.trim().toLowerCase() !== 'lisbon') ? (
+              JSON.stringify(state.location) !== JSON.stringify(state.defaultLocation) ? (
                 <Button
                   variant="secondary"
                   onClick={() => {
                     findButtonRef.current?.focus()
                     clearFilters()
-                    setLocation({ mode: 'city', city: 'Lisbon' })
+                    setLocation(state.defaultLocation)
                   }}
                 >
                   {t('explore.clearFilters')}
@@ -546,7 +558,7 @@ export function ExploreScreen() {
         ) : isFilteredByTopics ? (
           <div className="space-y-8">
             <p className="m-0 text-sm font-medium text-ink-secondary">
-              {t('explore.resultsCount', { count: results.length })}
+              {countLabel}
             </p>
 
             {matchedResults.length > 0 ? (
@@ -637,7 +649,7 @@ export function ExploreScreen() {
                   : t('explore.allResultsNearHeading')}
               </h2>
               <span className="text-sm font-medium text-ink-secondary">
-                {t('explore.resultsCount', { count: results.length })}
+                {countLabel}
               </span>
             </div>
 

@@ -85,6 +85,14 @@ function syncSearchCacheWebsiteStatus(
   )
 }
 
+/** "Couldn't check" would be wrong when a part of the website was read and is shown below it. */
+function isPartlyChecked(website: BranchDetail['website']): boolean {
+  return (
+    website.status === 'could_not_check' &&
+    (website.claims.length > 0 || website.pdfTexts.length > 0)
+  )
+}
+
 interface ActionErrorState {
   message: string
   requiresSignIn: boolean
@@ -200,7 +208,9 @@ export function WebsiteCheckScreen() {
     ) {
       setCompletedAnnouncement(
         t('restaurant.checkCompletedAnnouncement', {
-          status: t(`websiteStatus.${branch.website.status}`),
+          status: isPartlyChecked(branch.website)
+            ? t('guide.partly')
+            : t(`websiteStatus.${branch.website.status}`),
         }),
       )
     } else if (branch.website.status === 'checking') {
@@ -505,7 +515,9 @@ export function WebsiteCheckScreen() {
             <strong>
               {branch.website.status === 'guide_found'
                 ? t('guide.title')
-                : t(`websiteStatus.${branch.website.status}`)}
+                : isPartlyChecked(branch.website)
+                  ? t('guide.partly')
+                  : t(`websiteStatus.${branch.website.status}`)}
             </strong>
             {hasBackgroundRefreshError ? (
               <StatusBadge
@@ -526,6 +538,9 @@ export function WebsiteCheckScreen() {
             </span>
           ) : null}
         </div>
+        {isPartlyChecked(branch.website) ? (
+          <p className="m-0 mt-1 text-sm text-ink">{t('guide.partlyHint')}</p>
+        ) : null}
         {branch.website.status === 'checking' && !pollTimedOut && !hasBackgroundRefreshError ? (
           <p className="m-0 rounded-xl bg-selected px-3.5 py-2.5 text-sm font-semibold text-selected-text">
             {t('restaurant.checkingHint')}

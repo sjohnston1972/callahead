@@ -854,6 +854,8 @@ test.describe('W2 accessibility, layout, screenshots, and 200% text across viewp
 
       await expectNoHorizontalScroll(page)
       await expectHeaderControlsDoNotOverlapOrClip(page)
+      // At the end of the page, so that no row lies half under the docked button while axe measures.
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
       await expectNoAxeViolations(page)
       if (vp.width === 390 || vp.width === 1440) {
         await maybeCaptureScreenshot(page, `ask-${vp.width}.png`)

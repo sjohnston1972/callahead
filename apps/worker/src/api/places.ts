@@ -133,6 +133,9 @@ export async function search(env: Env, ip: string, data: z.output<typeof SearchR
     textQuery: [query || 'restaurants', city].filter(Boolean).join(' in '),
     includedType: 'restaurant', strictTypeFiltering: true,
     locationBias: coordinates ? { circle: { center: coordinates, radius: 5000 } } : undefined,
+    // Near the diner, ask for the nearest. Not with a kind of food or a name: Google then returns places
+    // that hardly match. The app sorts those best matches by distance itself.
+    rankPreference: coordinates && !query ? 'DISTANCE' : undefined,
   }
   const purpose = 'cursor:' + await hash(JSON.stringify(body))
   const token = cursor ? await open(key, purpose, cursor, pageToken) : undefined

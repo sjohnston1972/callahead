@@ -269,6 +269,8 @@ it('protects cursors and photos, credits authors, refuses non-images and provide
   const options = { coordinates: place.location }
   const { results, nextCursor } = await search([], options)
   expect(results[0].distanceMetres).toBe(0)
+  // Nearest first near the diner, but best matches for a city, a kind of food or a name.
+  expect(JSON.parse(remote.mock.lastCall[1].body).rankPreference).toBe('DISTANCE')
   expect(remote.mock.lastCall[1].headers['X-Goog-FieldMask']).toContain('places.photos')
   const path = '/photos/' + results[0].photo.ref
   expect((await request(path + 'x')).status).toBe(400)
@@ -276,6 +278,10 @@ it('protects cursors and photos, credits authors, refuses non-images and provide
   expect(remote).toHaveBeenCalledTimes(1)
   await search([], { ...options, cursor: nextCursor })
   expect(JSON.parse(remote.mock.lastCall[1].body).pageToken).toBe('private-token')
+  for (const other of [{ city: 'Lisbon' }, { ...options, query: 'Seafood restaurants' }]) {
+    await search([], other)
+    expect(JSON.parse(remote.mock.lastCall[1].body)).not.toHaveProperty('rankPreference')
+  }
   remote.mockResolvedValueOnce(new Response('image', { headers: { 'Content-Type': 'image/jpeg' } }))
   const image = await request(path)
   expect(image.status).toBe(200)

@@ -149,15 +149,17 @@ export function StickyActions({
     const measure = () => {
       const height = el.offsetHeight
       const upper = aboveRef.current
-      const limit = (viewport?.height ?? innerHeight) * 0.4
-      const stick = (live || nav || innerWidth < 768) && height <= limit
+      // Pinch zoom makes the visual viewport smaller, but must not change how the bar is docked.
+      const scale = viewport?.scale ?? 1
+      const visible = (viewport?.height ?? innerHeight) * scale
+      const limit = visible * 0.4
+      const stick = height <= limit
       const stickUpper = upper !== null && stick && height + upper.offsetHeight <= limit
       el.style.position = stick ? 'sticky' : 'static'
-      // Height of an on-screen keyboard that covers the bottom of the page.
-      const bottom = Math.max(
-        0,
-        innerHeight - (viewport?.height ?? innerHeight) - (viewport?.offsetTop ?? 0),
-      )
+      // Height of an on-screen keyboard that covers the bottom of the page. A smaller gap is only the
+      // address bar sliding in or out while scrolling, and then the bar must stay where it is.
+      const gap = innerHeight - visible - (viewport?.offsetTop ?? 0)
+      const bottom = scale < 1.01 && gap > 120 ? gap : 0
       el.style.bottom = bottom + 'px'
       if (upper) {
         upper.style.position = stickUpper ? 'sticky' : 'static'
@@ -185,7 +187,7 @@ export function StickyActions({
       window.removeEventListener('resize', measure)
       root.style.scrollPaddingBottom = ''
     }
-  }, [nav, live, hasAbove])
+  }, [live, hasAbove])
   return (
     <>
     {hasAbove ? (
