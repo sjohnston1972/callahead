@@ -817,3 +817,18 @@ main section.flex:has(> .ca-band) > .ca-band + * {
 .call-row:has(+ .call-row) {
   margin-bottom: 0;
 }
+
+/* Normally the title and buttons of a dialog stay put and only the middle scrolls. On a low screen
+   or with very large text (rem grows with it) that leaves no room, so the whole dialog scrolls. */
+.ca-dialog-backdrop {
+  container: dialog-backdrop / size;
+}
+@container dialog-backdrop (height < 32rem) {
+  .ca-dialog-panel {
+    overflow-y: auto;
+  }
+  .ca-dialog-body {
+    flex: none;
+    overflow: visible;
+  }
+}

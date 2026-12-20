@@ -37,6 +37,8 @@ interface ExploreStateContextValue {
   clearFilters: () => void
   /** Clears private filters (topics, kind of food and restaurant name) on sign out. */
   resetPrivateExploreState: () => void
+  /** Goes up at every sign-out or account switch, so that open private forms can close. */
+  resetCount: number
   scrollYRef: MutableRefObject<number>
 }
 
@@ -52,6 +54,7 @@ const ExploreStateContext = createContext<ExploreStateContextValue | null>(null)
 
 export function ExploreStateProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<ExploreState>(INITIAL_STATE)
+  const [resetCount, setResetCount] = useState(0)
   const scrollYRef = useRef<number>(0)
 
   const setLocation = useCallback(
@@ -105,6 +108,7 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
   const resetPrivateExploreState = useCallback(() => {
     scrollYRef.current = 0
     setState(INITIAL_STATE)
+    setResetCount((count) => count + 1)
   }, [])
 
   return (
@@ -119,6 +123,7 @@ export function ExploreStateProvider({ children }: { children: ReactNode }) {
         removeTopic,
         clearFilters,
         resetPrivateExploreState,
+        resetCount,
         scrollYRef,
       }}
     >

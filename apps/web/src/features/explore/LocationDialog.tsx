@@ -96,7 +96,7 @@ export function LocationDialog({
             variant="secondary"
             fullWidth
             onClick={locate}
-            disabled={geoStatus === 'locating'}
+            aria-disabled={geoStatus === 'locating' || undefined}
           >
             <PinIcon size={18} />
             <span>

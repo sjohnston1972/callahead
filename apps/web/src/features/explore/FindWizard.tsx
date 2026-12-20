@@ -15,10 +15,13 @@ export interface FindChoices {
   topics: Topic[]
 }
 
+/** topics is null when the diner did not touch them, so that saved needs stay as they are. */
+export type FindResult = Omit<FindChoices, 'topics'> & { topics: Topic[] | null }
+
 interface FindWizardProps {
   initial: FindChoices
   /** Called once, at the end. Closing the wizard earlier changes nothing. */
-  onFinish: (choices: FindChoices) => void
+  onFinish: (result: FindResult) => void
   onClose: () => void
 }
 
@@ -47,22 +50,23 @@ function Choice({
   selected,
   onClick,
   wide = false,
-  disabled = false,
+  busy = false,
   children,
 }: {
   selected: boolean
   onClick: () => void
   wide?: boolean
-  disabled?: boolean
+  /** Still focusable, unlike `disabled`, so that the keyboard does not lose its place. */
+  busy?: boolean
   children: ReactNode
 }) {
   return (
     <button
       type="button"
       aria-pressed={selected}
-      disabled={disabled}
+      aria-disabled={busy || undefined}
       onClick={onClick}
-      className={`flex min-h-14 cursor-pointer items-center justify-center gap-2 rounded-[14px] border-2 px-3 py-2 text-base font-bold disabled:cursor-not-allowed disabled:opacity-55 ${
+      className={`flex min-h-14 cursor-pointer items-center justify-center gap-2 rounded-[14px] border-2 px-3 py-2 text-base font-bold aria-disabled:cursor-not-allowed aria-disabled:opacity-55 ${
         selected
           ? 'ca-selected border-selected-text/60 bg-selected text-selected-text'
           : 'border-border-control bg-surface text-ink hover:bg-surface-subtle'
@@ -115,7 +119,7 @@ function TextField({
         onChange={(event) => onChange(event.target.value)}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${id}-error` : hint ? `${id}-hint` : undefined}
-        className="mt-1.5 min-h-12 w-full rounded-xl border border-border-control bg-surface px-4 text-base text-ink"
+        className="mt-1.5 min-h-12 w-full scroll-mt-24 rounded-xl border border-border-control bg-surface px-4 text-base text-ink"
       />
       {error ? (
         <p id={`${id}-error`} role="alert" className="m-0 mt-1.5 text-sm font-semibold text-destructive">
@@ -132,17 +136,18 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
   const [step, setStep] = useState(0)
   const [location, setLocation] = useState(initial.location)
   const [cuisine, setCuisine] = useState(initial.cuisine)
-  const [topics, setTopics] = useState(initial.topics)
+  // Until the diner ticks something, follow the saved needs, which can arrive while this is open.
+  const [editedTopics, setEditedTopics] = useState<Topic[] | null>(null)
+  const topics = editedTopics ?? initial.topics
   const [nameOpen, setNameOpen] = useState(false)
   const [name, setName] = useState(initial.name)
   const [nameError, setNameError] = useState(false)
   const [otherCityOpen, setOtherCityOpen] = useState(false)
   const [cityInput, setCityInput] = useState('')
   const [cityError, setCityError] = useState(false)
-  // Start open when one of these is already ticked, so that no choice is hidden.
-  const [moreOpen, setMoreOpen] = useState(() =>
-    initial.topics.some((topic) => MORE_ALLERGIES.includes(topic)),
-  )
+  const [moreOpened, setMoreOpened] = useState(false)
+  // Also open when one of these is already ticked, so that no choice is hidden.
+  const moreOpen = moreOpened || initial.topics.some((topic) => MORE_ALLERGIES.includes(topic))
   const myLocation = useMyLocation(chooseLocation)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const cityInputRef = useRef<HTMLInputElement>(null)
@@ -175,8 +180,31 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
 
   function chooseLocation(next: LocationSelection) {
     setLocation(next)
-    setOtherCityOpen(false)
+    closeOtherCity()
     goTo(1)
+  }
+
+  function closeOtherCity() {
+    setOtherCityOpen(false)
+    setCityInput('')
+    setCityError(false)
+  }
+
+  function openOtherCity() {
+    // A late location answer must not interrupt the typing.
+    myLocation.cancel()
+    setOtherCityOpen(true)
+  }
+
+  function handleNext() {
+    const typedCity = cityInput.trim()
+    if (isLast) onFinish({ location, cuisine, name: '', topics: editedTopics })
+    // A typed city counts, also when the diner taps Next instead of "Use this city".
+    else if (otherCityOpen && typedCity) chooseLocation({ mode: 'city', city: typedCity })
+    else {
+      closeOtherCity()
+      goTo(step + 1)
+    }
   }
 
   function openName() {
@@ -214,6 +242,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
     const city = cityInput.trim()
     if (!city) {
       setCityError(true)
+      cityInputRef.current?.focus()
       return
     }
     chooseLocation({ mode: 'city', city })
@@ -233,9 +262,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
         label={TOPICS[topic].label}
         checked={topics.includes(topic)}
         onChange={(checked) =>
-          setTopics((current) =>
-            checked ? [...current, topic] : current.filter((item) => item !== topic),
-          )
+          setEditedTopics(checked ? [...topics, topic] : topics.filter((item) => item !== topic))
         }
       />
     ))
@@ -244,7 +271,6 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
   return (
     <Dialog
       open
-      tall
       title={t('explore.find.title')}
       onClose={onClose}
       footer={
@@ -272,9 +298,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
             <Button
               key="next"
               className="flex-1"
-              onClick={() =>
-                isLast ? onFinish({ location, cuisine, name: '', topics }) : goTo(step + 1)
-              }
+              onClick={handleNext}
             >
               {isLast ? t('explore.find.show') : t('explore.find.next')}
             </Button>
@@ -319,7 +343,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
             {STEPS.map((name, index) => (
               <span
                 key={name}
-                className={`h-1.5 flex-1 rounded-full ${index <= step ? 'bg-action' : 'bg-border-subtle'}`}
+                className={`h-1.5 flex-1 rounded-full border border-transparent ${index <= step ? 'ca-selected bg-action' : 'bg-border-subtle'}`}
               />
             ))}
           </div>
@@ -340,7 +364,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
               <Choice
                 wide
                 selected={location.mode === 'coordinates'}
-                disabled={myLocation.status === 'locating'}
+                busy={myLocation.status === 'locating'}
                 onClick={myLocation.locate}
               >
                 <PinIcon size={20} />
@@ -399,7 +423,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
                 ) : null}
               </form>
             ) : (
-              <Button variant="ghost" fullWidth onClick={() => setOtherCityOpen(true)}>
+              <Button variant="ghost" fullWidth onClick={openOtherCity}>
                 {t('explore.find.otherCity')}
               </Button>
             )}
@@ -433,7 +457,7 @@ export function FindWizard({ initial, onFinish, onClose }: FindWizardProps) {
                 variant="ghost"
                 fullWidth
                 onClick={() => {
-                  setMoreOpen(true)
+                  setMoreOpened(true)
                   // This button goes away, so give the keyboard a place to continue from.
                   document.getElementById(`find-topic-${COMMON_ALLERGIES.at(-1)}`)?.focus()
                 }}

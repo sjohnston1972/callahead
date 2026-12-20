@@ -10,8 +10,6 @@ export interface DialogProps {
   dismissible?: boolean
   children: ReactNode
   footer?: ReactNode
-  /** For long content: keeps room for it at very large text sizes, where the whole dialog then scrolls. */
-  tall?: boolean
 }
 
 const FOCUSABLE_SELECTOR =
@@ -28,7 +26,6 @@ export function Dialog({
   dismissible = true,
   children,
   footer,
-  tall = false,
 }: DialogProps) {
   const { t } = useTranslation()
   const titleId = useId()
@@ -78,7 +75,11 @@ export function Dialog({
       const last = focusable[focusable.length - 1]
       if (!first || !last) return
 
-      if (event.shiftKey && document.activeElement === first) {
+      // Focus can fall out when the focused control goes away. Bring it back inside.
+      if (!panelRef.current.contains(document.activeElement)) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first).focus()
+      } else if (event.shiftKey && document.activeElement === first) {
         event.preventDefault()
         last.focus()
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -99,7 +100,7 @@ export function Dialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-ink/50 p-0 sm:items-center sm:p-5"
+      className="ca-dialog-backdrop fixed inset-0 z-50 flex items-end justify-center bg-ink/50 p-0 sm:items-center sm:p-5"
       onClick={(event) => {
         if (event.target === event.currentTarget && dismissible) {
           onClose()
@@ -111,7 +112,7 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="ca-dialog flex max-h-[90dvh] w-full max-w-lg flex-col overflow-y-auto rounded-t-2xl bg-canvas text-ink shadow-xl sm:rounded-2xl"
+        className="ca-dialog ca-dialog-panel flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl bg-canvas text-ink shadow-xl sm:rounded-2xl"
       >
         <div className="flex shrink-0 flex-wrap-reverse items-center justify-between gap-3 border-b border-border-subtle px-5 py-3.5">
           <h2 id={titleId} className="m-0 flex-[1_1_min-content] text-xl font-bold text-ink [overflow-wrap:break-word]">
@@ -131,7 +132,7 @@ export function Dialog({
           </button>
         </div>
 
-        <div className={`flex-1 overflow-y-auto px-5 py-4 ${tall ? 'min-h-[14rem]' : ''}`}>{children}</div>
+        <div className="ca-dialog-body flex-1 overflow-y-auto px-5 py-4">{children}</div>
 
         {footer ? (
           <div className="shrink-0 border-t border-border-subtle bg-canvas px-5 py-3.5">{footer}</div>

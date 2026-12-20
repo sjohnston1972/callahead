@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 test.use({ viewport: { width: 390, height: 844 } })
 async function checkShell(page: Page) {
   const heading = page.getByRole('heading', { level: 1 })
@@ -118,6 +118,49 @@ test('wordmark and tab labels stay on one line at double text size', async ({ pa
   }
 })
 
+/** Nothing in a dialog may be wider than its place, and the middle must have room to read. */
+async function checkDialog(dialog: Locator, where: string) {
+  const faults = await dialog.evaluate((el) => {
+    const wide = Array.from(el.querySelectorAll('button, label, h2, h3, p, input'))
+      .filter((item) => {
+        const rect = item.getBoundingClientRect()
+        return (
+          rect.left < -1 ||
+          rect.right > innerWidth + 1 ||
+          (item.tagName !== 'INPUT' && item.scrollWidth > item.clientWidth + 1)
+        )
+      })
+      .map((item) => `too wide: ${item.textContent}`)
+    const body = el.querySelector('.ca-dialog-body')
+    if (!body) return ['no body']
+    const scrollers = [el, body].filter(
+      (item) =>
+        getComputedStyle(item).overflowY === 'auto' && item.scrollHeight > item.clientHeight + 1,
+    )
+    if (scrollers.length > 1) wide.push('two scroll areas inside each other')
+    const room = Math.min(body.scrollHeight, parseFloat(getComputedStyle(body).fontSize) * 8)
+    if (body.clientHeight < room - 1) wide.push(`only ${body.clientHeight}px to read`)
+    return wide
+  })
+  expect(faults, where).toEqual([])
+}
+
+test('other dialogs stay readable on a small phone with double text size', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  const big = () => page.evaluate(() => (document.documentElement.style.fontSize = '200%'))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Topics' }).waitFor()
+  await big()
+  await page.getByRole('button', { name: 'Topics' }).click()
+  await checkDialog(page.getByRole('dialog'), 'Topics')
+  await page.goto('/preferences')
+  const clear = page.getByRole('button', { name: /^Clear/ }).first()
+  await clear.waitFor()
+  await big()
+  await clear.click()
+  await checkDialog(page.getByRole('dialog'), 'Clear preferences')
+})
+
 test('the find steps fit a phone, also a small one with double text size', async ({ page }) => {
   await page.goto('/')
   for (const { width, height, text } of [
@@ -130,6 +173,7 @@ test('the find steps fit a phone, also a small one with double text size', async
     const dialog = page.getByRole('dialog', { name: 'Find a restaurant' })
     await dialog.getByRole('button', { name: 'I know the name' }).click()
     await expect(dialog.getByLabel('Restaurant name')).toBeInViewport({ ratio: 1 })
+    await checkDialog(dialog, `name at ${width}px`)
     expect(
       (await new AxeBuilder({ page }).include('[role=dialog]').analyze()).violations,
     ).toEqual([])
@@ -144,17 +188,9 @@ test('the find steps fit a phone, also a small one with double text size', async
         await forward.scrollIntoViewIfNeeded()
         await expect(forward).toBeInViewport({ ratio: 1 })
       }
-      const tooWide = await dialog.evaluate((el) =>
-        Array.from(el.querySelectorAll('button, label, h3'))
-          .filter((item) => {
-            const rect = item.getBoundingClientRect()
-            return (
-              rect.left < -1 || rect.right > innerWidth + 1 || item.scrollWidth > item.clientWidth + 1
-            )
-          })
-          .map((item) => item.textContent),
-      )
-      expect(tooWide, `step ${step} at ${width}px`).toEqual([])
+      if (step === 1) await dialog.getByRole('button', { name: 'Another city' }).click()
+      if (step === 3) await dialog.getByRole('button', { name: /^Show more/ }).click()
+      await checkDialog(dialog, `step ${step} at ${width}px`)
       const { violations } = await new AxeBuilder({ page }).include('[role=dialog]').analyze()
       expect(violations).toEqual([])
       await forward.click()

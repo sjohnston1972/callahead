@@ -28,7 +28,7 @@ import {
   SearchIcon,
   SlidersIcon,
 } from '../../ui'
-import { FindWizard, type FindChoices } from './FindWizard'
+import { FindWizard, type FindResult } from './FindWizard'
 import { LocationDialog } from './LocationDialog'
 import { RestaurantCard } from './RestaurantCard'
 import { TopicFilterDialog } from './TopicFilterDialog'
@@ -50,11 +50,14 @@ export function ExploreScreen() {
     removeTopic,
     clearFilters,
     scrollYRef,
+    resetCount,
   } = useExploreState()
   const { savedNeeds } = usePreferences()
   const [locationDialogOpen, setLocationDialogOpen] = useState(false)
   const [topicsDialogOpen, setTopicsDialogOpen] = useState(false)
-  const [findOpen, setFindOpen] = useState(false)
+  // Open only for the account it was opened for: a sign-out closes it with everything in it.
+  const [findOpenFor, setFindOpenFor] = useState<number | null>(null)
+  const findOpen = findOpenFor === resetCount
 
   // Offer saved preference needs as a starting point on Explore, and clear previously
   // seeded topics if saved preferences are cleared (Finding 9). Any manual edits stay temporary.
@@ -273,13 +276,18 @@ export function ExploreScreen() {
     setName('')
   }
 
-  function handleFindFinished(choices: FindChoices) {
+  function handleFindFinished(choices: FindResult) {
     setLocation(choices.location)
     setCuisine(choices.cuisine)
     setName(choices.name)
+    const { topics } = choices
     // Untouched saved needs stay "saved needs" instead of becoming a temporary change.
-    if (choices.topics.join() !== state.topics.join()) setTopics(choices.topics)
-    setFindOpen(false)
+    const changed =
+      topics !== null &&
+      (topics.length !== state.topics.length || topics.some((item) => !state.topics.includes(item)))
+    // After a name search, saved needs that arrive late must not filter the result either.
+    if (topics && (changed || choices.name)) setTopics(topics)
+    setFindOpenFor(null)
   }
 
   function handleRemoveTopic(topic: Topic) {
@@ -353,8 +361,8 @@ export function ExploreScreen() {
           id="find-restaurant"
           type="button"
           aria-haspopup="dialog"
-          onClick={() => setFindOpen(true)}
-          className="flex min-h-12 w-full cursor-pointer flex-wrap items-center justify-center gap-x-2.5 rounded-[28px] bg-action px-3 py-2.5 md:w-auto md:min-w-80 text-base font-bold text-action-text hover:bg-action-hover"
+          onClick={() => setFindOpenFor(resetCount)}
+          className="flex min-h-[52px] w-full cursor-pointer flex-wrap border border-transparent items-center justify-center gap-x-2.5 rounded-[28px] bg-action px-3 py-2.5 md:w-auto md:min-w-80 text-base font-bold text-action-text hover:bg-action-hover"
         >
           <SearchIcon size={20} />
           <span>{t('explore.find.title')}</span>
@@ -685,7 +693,7 @@ export function ExploreScreen() {
         <FindWizard
           initial={{ location: state.location, cuisine: state.cuisine, name: state.name, topics: state.topics }}
           onFinish={handleFindFinished}
-          onClose={() => setFindOpen(false)}
+          onClose={() => setFindOpenFor(null)}
         />
       ) : null}
 

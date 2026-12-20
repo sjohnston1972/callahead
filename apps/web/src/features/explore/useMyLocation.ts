@@ -22,6 +22,7 @@ export function useMyLocation(onFound: (location: LocationSelection) => void) {
   )
 
   function locate() {
+    if (status === 'locating') return
     if (!('geolocation' in navigator) || !navigator.geolocation) {
       setStatus('unavailable')
       return
