@@ -209,7 +209,7 @@ describe('the pretend call', () => {
     expect(twilioCalls).toMatchObject([{ url: expect.stringContaining('/Calls/CA1.json'), body: 'TimeLimit=510' }])
     await wait(481_000)
     // Twilio is down, our login is refused, or it did not understand us: the call may still go on.
-    for (const [status, code] of [[503, undefined], [401, 20003], [400, 20001]] as const) {
+    for (const [status, code] of [[503, undefined], [401, 20003], [400, 20001], [404, undefined]] as const) {
       twilioStatus = status
       twilioCode = code
       await call.alarm()

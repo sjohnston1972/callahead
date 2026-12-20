@@ -1912,8 +1912,8 @@ function resultAloud({ findings: all, summaryText, plan }: StoredCall): string {
 /** How long the welcome of the phone-in demo still takes, at most. */
 const explaining = ({ explainingUntil = 0 }: StoredCall) => Math.max(explainingUntil - Date.now(), 0)
 
-/** Twilio does not know this call (404), or says that it has ended (21220). After any other error it may still go on. */
-const isOver = (error: unknown) => error instanceof TwilioRefusal && / (404\/\w+|400\/21220)$/.test(error.message)
+/** Twilio does not know this call (20404), or says that it has ended (21220). After any other error it may still go on. */
+const isOver = (error: unknown) => error instanceof TwilioRefusal && / (404\/20404|400\/21220)$/.test(error.message)
 
 function followUpReply({ messageId, status }: TypedQuestion): Response {
   return Response.json({ messageId, status }, { status: 202 })
