@@ -4,7 +4,7 @@ import { startCall } from '../voice/session'
 import { counted, switchedOn, TEST_CALLS_PER_DAY, testId, testPhone } from '../test-restaurant'
 import type { Session } from './auth'
 import { defaults, demoId, venue, zone } from './branch'
-import { Failure, input, iso, limit } from './common'
+import { Failure, input, iso, limit, numberKey } from './common'
 import { schedule } from './hours'
 import { insertBooking, prepareBooking } from './bookings'
 import { branchNumber, demoNumber } from './numbers'
@@ -18,7 +18,7 @@ export const abandoned = `((state='queued' AND ${lastActivity}<=?) OR (${running
 export const active = `(state='queued' OR ${running}) AND NOT ${abandoned}`
 export const cutoffs = (now: number) => [iso(now - 10 * 60000), iso(now - 30 * 60000)]
 
-async function destination(env: Env, s: Session, id: string, ip: string, demoPhone?: string) {
+async function destination(env: Env, s: Session, id: string, ip: string, preflight: () => Promise<void>, demoPhone?: string) {
   const test = id === testId && testPhone(env, s.user_id)
   if (id === testId && !test) throw new Failure('not_found')
   const row = await venue(env, id)
@@ -27,8 +27,12 @@ async function destination(env: Env, s: Session, id: string, ip: string, demoPho
     return { to: demoPhone, timeZone: zone(row.timezone) ?? 'Europe/Lisbon', scheduledFor: undefined }
   }
   if (test) return { to: test, timeZone: zone(row.timezone) ?? 'Europe/London', scheduledFor: undefined }
-  if (!row.google_place_id || row.do_not_call) throw new Failure('not_allowed')
-  const p = await details(env, row.google_place_id, ip)
+  if (row.do_not_call) throw new Failure('do_not_call')
+  if (!row.google_place_id) throw new Failure('not_allowed')
+  if (!s.user_id) throw new Failure('sign_in_required')
+  if (!switchedOn(env, 'real', undefined)) throw new Failure('calls_disabled')
+  await preflight()
+  const p = await details(env, row.google_place_id, { account: s.user_id, ip })
   const country = p.country ?? row.country_code ?? ''
   const to = branchNumber(country, p.phone)
   const timeZone = zone(p.zone) ?? zone(row.timezone) ?? defaults.get(country)
@@ -47,19 +51,12 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
   const { readingLang, questionIds, customQuestion, introduceAs, branchId } = data
   if (questionIds.length > 24 || !env.SUPPORTED_LANGUAGES.split(',').some(l => l.trim() === spokenLang))
     throw new Failure('invalid_request')
-  const { to, timeZone, scheduledFor } = await destination(env, s, branchId, ip, 'phoneNumber' in data ? data.phoneNumber : undefined)
-  if (!switchedOn(env, demo ? 'demo' : 'real', to)) throw new Failure('calls_disabled')
-  if (demo) await limit(env, 'demo-start', ip, 10, 86400)
-
-  const now = Date.now()
-  const booking = prepareBooking(data.booking, timeZone, now, scheduledFor)
-  const today = iso(now).slice(0, 10)
-  const month = today.slice(0, 7)
   const callId = crypto.randomUUID()
   // Reuse this ordered decision to explain a rejected insert. Only the insert
   // authorises a dial. No read followed by an unconditional write.
   const decision = `CASE
-    WHEN EXISTS(SELECT 1 FROM venues WHERE id=? AND do_not_call=1) THEN 'not_allowed'
+    WHEN EXISTS(SELECT 1 FROM venues WHERE id=? AND do_not_call=1) THEN 'do_not_call'
+    WHEN EXISTS(SELECT 1 FROM do_not_call_numbers WHERE number_hash=?) THEN 'do_not_call'
     WHEN EXISTS(SELECT 1 FROM calls WHERE user_id=? AND is_demo=? AND (?=0 OR session_id=?) AND ${active}) THEN 'conflict'
     WHEN ?=0 AND EXISTS(SELECT 1 FROM calls WHERE venue_id=? AND is_demo=0 AND state='complete'
       AND ended_at>=?) THEN 'recent_check_exists'
@@ -68,26 +65,48 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       : `(SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?
       OR (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?`} THEN 'quota_reached'
     WHEN ?=0 AND (SELECT count(*) FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?)>=? THEN 'global' END`
-  const args = [branchId, s.user_id, +demo, +demo, s.id_hash, ...cutoffs(now),
-    Number(demo || !!data.confirmRecentCheck), branchId, iso(now - 14 * 86400000),
-    ...demo ? [to, today, Number(env.DEMO_CALLS_PER_NUMBER_PER_DAY)]
-      : branchId === testId ? [testId, today, TEST_CALLS_PER_DAY]
-      : [s.user_id, today, Number(env.USER_CALLS_PER_DAY), s.user_id, month, Number(env.USER_CALLS_PER_MONTH)],
-    Number(branchId === testId), +demo, today, Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY)]
-  const insert = env.DB.prepare(`INSERT INTO calls(id,user_id,venue_id,idempotency_key,to_number,is_demo,
-    session_id,spoken_lang,reading_lang,question_ids_json,custom_question,state,scheduled_for,created_at)
-    SELECT ?,?,?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (${decision}) IS NULL RETURNING id`)
-    .bind(callId, s.user_id, branchId, key, branchId === testId ? null : to, +demo, s.id_hash, spokenLang, readingLang, JSON.stringify(questionIds),
-      customQuestion ?? null, scheduledFor ?? null, iso(now), ...args)
-  const [inserted] = await env.DB.batch([insert, ...booking ? [insertBooking(env, callId, booking)] : []])
-  if (!inserted?.results.length) {
+  function parameters(now: number, hash: string | null, to?: string) {
+    const today = iso(now).slice(0, 10)
+    const month = today.slice(0, 7)
+    return [branchId, hash, s.user_id, +demo, +demo, s.id_hash, ...cutoffs(now),
+      Number(demo || !!data.confirmRecentCheck), branchId, iso(now - 14 * 86400000),
+      ...demo ? [to, today, Number(env.DEMO_CALLS_PER_NUMBER_PER_DAY)]
+        : branchId === testId ? [testId, today, TEST_CALLS_PER_DAY]
+        : [s.user_id, today, Number(env.USER_CALLS_PER_DAY), s.user_id, month, Number(env.USER_CALLS_PER_MONTH)],
+      Number(branchId === testId), +demo, today, Number(demo ? env.DEMO_CALLS_PER_DAY : env.GLOBAL_CALLS_PER_DAY)]
+  }
+  async function checkDecision(args: ReturnType<typeof parameters>, now: number) {
     const reason = await env.DB.prepare('SELECT ' + decision + ' AS reason').bind(...args)
-      .first<'global' | 'quota_reached' | 'conflict' | 'not_allowed' | 'recent_check_exists'>('reason')
+      .first<'global' | 'do_not_call' | 'quota_reached' | 'conflict' | 'recent_check_exists'>('reason')
+    if (!reason) return
     if (reason === 'global' || reason === 'quota_reached') {
       const retry = Math.ceil((86400000 - now % 86400000) / 1000)
       throw new Failure('quota_reached', retry, reason === 'global' ? 'Daily call limit reached' : undefined)
     }
-    throw new Failure(reason ?? 'conflict')
+    throw new Failure(reason)
+  }
+
+  async function preflight() {
+    const now = Date.now()
+    await checkDecision(parameters(now, null), now)
+  }
+  const { to, timeZone, scheduledFor } = await destination(env, s, branchId, ip, preflight, 'phoneNumber' in data ? data.phoneNumber : undefined)
+  if (!switchedOn(env, demo ? 'demo' : 'real', to)) throw new Failure('calls_disabled')
+  if (demo) await limit(env, 'demo-start', ip, 10, 86400)
+
+  const now = Date.now()
+  const booking = prepareBooking(data.booking, timeZone, now, scheduledFor)
+  const hash = branchId === testId ? null : await numberKey(env, to)
+  const args = parameters(now, hash, to)
+  const insert = env.DB.prepare(`INSERT INTO calls(id,user_id,venue_id,idempotency_key,to_number,number_hash,is_demo,
+    session_id,spoken_lang,reading_lang,question_ids_json,custom_question,state,scheduled_for,created_at)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (${decision}) IS NULL RETURNING id`)
+    .bind(callId, s.user_id, branchId, key, branchId === testId ? null : to, hash, +demo, s.id_hash, spokenLang, readingLang, JSON.stringify(questionIds),
+      customQuestion ?? null, scheduledFor ?? null, iso(now), ...args)
+  const [inserted] = await env.DB.batch([insert, ...booking ? [insertBooking(env, callId, booking)] : []])
+  if (!inserted?.results.length) {
+    await checkDecision(args, now)
+    throw new Failure('conflict')
   }
   const result = await startCall(env, {callId, kind: demo ? 'demo' : 'real', to, timeZone,
     ...booking && { booking },

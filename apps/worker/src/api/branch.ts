@@ -5,8 +5,8 @@ import {
 import type { Env } from '../env'
 import { automatic, evidence, start } from './checks'
 import { address } from './crawl'
-import { screenContact, Failure, iso, limit } from './common'
-import { details, spokenLanguage } from './places'
+import { screenContact, Failure, iso, limit, refused } from './common'
+import { details, missingName, placeNames, spokenLanguage } from './places'
 
 import { branchNumber } from './numbers'
 import { counted, testAddress, testId, testName } from '../test-restaurant'
@@ -52,14 +52,19 @@ export async function branch(env: Env, ctx: ExecutionContext, id: string, ip: st
   const row = await venue(env, id)
   const place = row.google_place_id
   await limit(env, 'details', ip, 60, 60)
-  const p = place ? await details(env, place, ip) : null
-  const country = p?.country ?? row.country_code ?? ''
+  const p = place ? await details(env, place, { ip }).catch(error => {
+    if (error instanceof Failure && error.code === 'not_found') throw error
+    return null
+  }) : null
+  const missing = !!place && !p
+  const fallback = missing ? (await placeNames(env, [place], ip, true)).get(place) : undefined
+  const country = p?.country || row.country_code || ''
   const knownZone = zone(p?.zone) ?? zone(row.timezone)
   const timeZone = knownZone ?? defaults.get(country)
-  if (!timeZone) throw new Failure('internal')
-  const defaultSpokenLang = place && country ? spokenLanguage(env, country) : row.default_spoken_lang
+  const defaultSpokenLang = p && country ? spokenLanguage(env, country) : row.default_spoken_lang
   if (place && p) {
-    await env.DB.prepare('UPDATE venues SET country_code=?,timezone=?,default_spoken_lang=? WHERE id=?')
+    await env.DB.prepare(`UPDATE venues SET country_code=coalesce(?,country_code),
+      timezone=coalesce(?,timezone),default_spoken_lang=coalesce(?,default_spoken_lang) WHERE id=?`)
       .bind(country || null, knownZone ?? null, defaultSpokenLang, id).run()
     await automatic(env, ctx, ip, id, place, p.site)
   }
@@ -68,18 +73,22 @@ export async function branch(env: Env, ctx: ExecutionContext, id: string, ip: st
   const count = await env.DB.prepare(`SELECT count(*) AS n FROM calls WHERE is_demo=0 AND ${counted} AND created_at>=?`)
     .bind(iso().slice(0,10)).first<number>('n')
   const test = id === testId
-  const reason = test ? undefined : !p?.phone ? 'no_phone_number' : row.do_not_call ? 'do_not_call'
+  const blocked = row.do_not_call || (p?.phone && await refused(env, p.phone))
+  const reason = blocked ? 'do_not_call' : test ? undefined : missing || !timeZone ? 'details_unavailable' : !p?.phone ? 'no_phone_number'
     : !branchNumber(country,p.phone) || !defaultSpokenLang ? 'unsupported_country' : env.REAL_CALLS_ENABLED !== 'true' ? 'calls_disabled'
     : (count ?? 0) >= Number(env.GLOBAL_CALLS_PER_DAY) ? 'daily_cap_reached' : undefined
   const corrections = await env.DB.prepare(`SELECT id,target_type AS targetType,target_id AS targetId,
     topic,text,created_at AS createdAt FROM community_corrections WHERE venue_id=? AND hidden=0 ORDER BY created_at DESC`)
     .bind(id).all()
   return Response.json(BranchDetailSchema.parse({
-    id, name: ownNames.get(id) ?? p?.name ?? '', address: test ? testAddress : p?.address ?? '', neighbourhood: p?.neighbourhood ?? null,
+    detailsMissing: missing || undefined,
+    id, name: ownNames.get(id) ?? p?.name ?? fallback?.name ?? missingName,
+    address: test ? testAddress : p?.address ?? fallback?.address ?? '', neighbourhood: p?.neighbourhood ?? null,
     cuisine: p?.cuisine ?? null, photo: p?.photo ?? null, googleListing: p?.googleListing ?? null,
-    websiteUrl: p?.site ? address(p.site, undefined, env.APP_HOST)?.href ?? null : null, timeZone, defaultSpokenLang, isDemo: !place && !test,
+    websiteUrl: p?.site ? address(p.site, undefined, env.APP_HOST)?.href ?? null : null, timeZone: timeZone ?? 'UTC', defaultSpokenLang, isDemo: !place && !test,
     calling: { available: !reason, reason, lastPhoneCheckAt },
-    website: test ? { status: 'no_website', checkedAt: null, claims: [], pdfTexts: [] } : await evidence(env, id), reports: await reports(env, id),
+    website: test ? { status: 'no_website', checkedAt: null, claims: [], pdfTexts: [] } : await evidence(env, id),
+    reports: await reports(env, id),
     corrections: corrections.results.map(c => ({ ...c, targetId: c.targetId ?? undefined, topic: c.topic ?? undefined })),
   }), { headers: { 'Cache-Control': 'no-store' } })
 }

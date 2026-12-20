@@ -272,6 +272,7 @@ export function cachedDetails(env: Env, id: string) {
   return entry && entry.until > Date.now() ? entry.value : undefined
 }
 
+export const missingName = 'Restaurant (name not available)'
 const nameFields = detail.pick({ displayName: true }).extend({ formattedAddress: z.string().default('') })
 type PlaceName = Pick<Details, 'name' | 'address' | 'zone'>
 const names = new WeakMap<D1Database, Map<string, { until: number; value: PlaceName }>>()
@@ -294,7 +295,7 @@ async function placeName(env: Env, id: string, visitor: string, signal: AbortSig
 }
 
 // One deadline includes the limit checks and reading the response bodies.
-export async function placeNames(env: Env, ids: string[], visitor: string) {
+export async function placeNames(env: Env, ids: string[], visitor: string, requirePlace = false) {
   const found = new Map<string, PlaceName>()
   const controller = new AbortController()
   const deadline = new Promise<void>(resolve => {
@@ -305,26 +306,40 @@ export async function placeNames(env: Env, ids: string[], visitor: string) {
     const value = await placeName(env, id, visitor, controller.signal)
     found.set(id, value)
   })
-  await Promise.race([Promise.allSettled(work), deadline])
+  const results = await Promise.race([Promise.allSettled(work), deadline])
   clearTimeout(timer)
+  if (requirePlace && results?.some(r => r.status === 'rejected' &&
+    r.reason instanceof Failure && r.reason.code === 'not_found')) throw new Failure('not_found')
   return found
 }
 
-export async function details(env: Env, id: string, ip: string): Promise<Details> {
+export async function details(env: Env, id: string, visitor: { ip: string } | { account: string; ip?: string }): Promise<Details> {
   const known = recent.get(env.DB) ?? new Map<string, { until: number; value: Details }>()
   recent.set(env.DB, known)
   const now = Date.now()
   for (const [key, { until }] of known) if (until <= now) known.delete(key)
   const found = known.get(id)
   if (found) return found.value
-  await dailyLimit(env, 'details', ip)
-  const value = await lookUpDetails(env, id)
+  // Confirmation runs without a browser. Charge the same account as the call.
+  if ('account' in visitor) {
+    if (visitor.ip) await limit(env, 'call-details-ip', visitor.ip, 8, 86400)
+    await dailyLimit(env, 'callDetails', visitor.account)
+  } else {
+    await dailyLimit(env, 'details', visitor.ip)
+  }
+  const controller = new AbortController()
+  const timeout = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(new Failure('internal')), { once: true })
+  })
+  const timer = setTimeout(() => controller.abort(), 3000)
+  const value = await Promise.race([lookUpDetails(env, id, controller.signal), timeout])
+    .finally(() => clearTimeout(timer))
   known.set(id, { until: now + 60000, value })
   return value
 }
 
-async function lookUpDetails(env: Env, id: string) {
-  const p = detail.parse(await lookup(env, id, DETAIL_FIELDS))
+async function lookUpDetails(env: Env, id: string, signal: AbortSignal) {
+  const p = detail.parse(await lookup(env, id, DETAIL_FIELDS, signal))
   const flags = p.accessibilityOptions
   return {
     ...await presentation(p, await encryptionKey(env.SESSION_SECRET)),

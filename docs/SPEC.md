@@ -96,6 +96,8 @@ ConversationRelay is used rather than Agent Connect because Agent Connect's SDK 
 
 **Scenario C:** staff say "we're busy, call back after 4". The agent agrees, ends politely, and the call is rescheduled.
 
+**Scenario D:** If restaurant details are temporarily unavailable, the page still shows saved website findings, reports, corrections and the last phone check. It tries to show the name and address separately. Calling waits until details are available. If no local time zone can be determined, the page uses UTC for display only and reports `details_unavailable`.
+
 ## 5. Scope
 
 ### In scope (v1)
@@ -191,7 +193,7 @@ website_checks (
 calls (
   id TEXT PRIMARY KEY, user_id TEXT, venue_id TEXT,
   idempotency_key TEXT UNIQUE,
-  to_number TEXT, is_demo INTEGER DEFAULT 0,
+  to_number TEXT, number_hash TEXT, is_demo INTEGER DEFAULT 0,
   session_id TEXT,             -- browser session; separates judges on the demo account
   spoken_lang TEXT, reading_lang TEXT,
   question_ids_json TEXT, custom_question TEXT,
@@ -486,16 +488,21 @@ The confirmation before "Start call" shows quota use, for example "Uses 1 of you
 - Accept the "Predictive and Generative AI/ML Features Addendum" in the console (Voice settings, Privacy & Security). ConversationRelay does not work without it.
 - Set a spending limit or usage alert in the Twilio console.
 
+Before each outgoing call, including a demo or a retry, CallAhead checks whether the restaurant or the number has asked for no more calls.
+
 ## 15. Abuse and cost controls
 
 - Real calls require sign-in. Quota: 3 calls per user per day, 10 per month.
 - Global cap: 30 real calls per day (config). When reached, "Start call" is disabled with an explanation.
 - Demo calls, web and phone-in together: 5 per number per day and 50 per day in total. From 24 Jan 2027 until judging ends on 17 Feb 2027, 01:00 GMT: 20 per number and 100 in total. Then back to 5 and 50. Measure the real cost of a call before raising them, and keep enough Twilio credit for judging.
 - A branch checked by phone in the last 14 days shows existing reports first; calling again needs explicit confirmation.
-- Respect `do_not_call`.
+- A request for no more calls applies to the number wherever it appears, including in demos. The permanent list stores keyed hashes. Each call except our test restaurant keeps its hash until 30 days after the call ends, even though demo numbers are cleared after 24 hours.
+- Changing `SESSION_SECRET` effectively empties the list of refused numbers, so never change it without a plan to preserve the list.
 - Validate `X-Twilio-Signature` on every Twilio webhook and on the ConversationRelay WebSocket upgrade where Twilio supplies it.
 - Searches per UTC day: 80 for each visitor (one internet address) and 150 for the whole site, which stays below Google's 5,000 free searches a month. Explore keeps its results for 15 minutes.
-- Restaurant name and address lookups per UTC day across Calls and Saved: 60 per visitor and 150 for the whole site. These are separate from restaurant page details.
+- Restaurant name and address lookups per UTC day across Calls, Saved, restaurant pages and booking confirmations: 60 per visitor and 150 for the whole site. These are separate from restaurant page details.
+- Each UTC day, restaurant pages can look up full details 60 times per visitor and 160 times across the site. Calls and bookings share a separate allowance of 8 per account and 40 across the site. Browser requests for calls and bookings also have a limit of 8 per internet address. Confirmation emails request full details only if the name or stored phone number is missing.
+- Each UTC day, sign-in emails have a limit of 10 per visitor and 60 across the site. Booking confirmations have a separate limit of 10 per account and 30 across the site.
 - Rate limits on search, checks, corrections and sign-in emails; 429 responses include `Retry-After`.
 - Idempotency keys stored for 24 hours.
 

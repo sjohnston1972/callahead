@@ -1,5 +1,6 @@
 import type { CallReport } from '../call-port'
 import type { Env } from '../env'
+import { testId } from '../test-restaurant'
 import { iso } from './common'
 import { sendConfirmation, storeBooking } from './bookings'
 
@@ -10,8 +11,13 @@ export async function recordCall(env: Env, r: CallReport): Promise<void> {
   const statements: D1PreparedStatement[] = []
   const guard = 'FROM calls WHERE id=? AND last_seq<?'
   const args = [r.callId, r.lastSeq]
-  if (r.doNotCall) statements.push(DB.prepare(`UPDATE venues SET do_not_call=1 WHERE google_place_id IS NOT NULL
-    AND id=(SELECT venue_id FROM calls WHERE id=? AND is_demo=0)`).bind(r.callId))
+  if (r.doNotCall) {
+    // A late refusal counts even after the final report.
+    statements.push(DB.prepare(`INSERT OR IGNORE INTO do_not_call_numbers(number_hash,created_at)
+      SELECT number_hash,? FROM calls WHERE id=? AND number_hash IS NOT NULL`).bind(iso(), r.callId))
+    statements.push(DB.prepare(`UPDATE venues SET do_not_call=1 WHERE google_place_id IS NOT NULL
+      AND id=(SELECT venue_id FROM calls WHERE id=? AND is_demo=0)`).bind(r.callId))
+  }
   if (r.result) {
     if (r.result.booking) statements.push(storeBooking(env, r.callId, r.lastSeq, r.result.booking))
     for (const table of ['findings', 'follow_ups']) {
@@ -40,10 +46,11 @@ export async function recordCall(env: Env, r: CallReport): Promise<void> {
   }
 }
 
-/** Asked again right before every real call, because the branch may have opted out while the call was waiting. */
+/** Asked again right before every dial, because the branch may have opted out while the call was waiting. */
 export async function mayRing(env: Env, callId: string): Promise<boolean> {
-  const row = await env.DB.prepare('SELECT v.do_not_call FROM calls c JOIN venues v ON v.id = c.venue_id WHERE c.id = ?')
-    .bind(callId)
-    .first<{ do_not_call: number }>()
+  const row = await env.DB.prepare(`SELECT v.do_not_call FROM calls c JOIN venues v ON v.id=c.venue_id
+    WHERE c.id=? AND (c.venue_id=? OR c.number_hash IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM do_not_call_numbers WHERE number_hash=c.number_hash)`)
+    .bind(callId, testId).first<{ do_not_call: number }>()
   return row?.do_not_call === 0
 }
