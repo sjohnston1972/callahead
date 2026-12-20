@@ -80,9 +80,9 @@ const DEMO_EXTRA_SECONDS = 180
 /** Our voice never speaks faster or slower than this. */
 const FASTEST_MS_PER_LETTER = 45
 const SLOWEST_MS_PER_LETTER = 100
-/** If a hang-up fails, we try again this often, for this long. */
+/** If a hang-up fails, we try again this often. After 4 hours, Twilio itself ends every call. */
 const HANG_UP_AGAIN_MS = 30_000
-const HANG_UP_WITHIN_MS = 60 * 60_000
+const HANG_UP_WITHIN_MS = 4 * 60 * 60_000
 /** How long staff get to add something after our introduction, if they spoke during it. */
 const AFTER_INTRO_MS = 1_500
 /** "Hello?" is not an answer. Staff heard our question at the end, so give them time to answer it. */
@@ -1897,7 +1897,7 @@ function resultAloud({ findings: all, summaryText, plan }: StoredCall): string {
   const findings = Object.values(all)
   const words = RESULT_WORDS[plan.readingLang]
   const answered = findings.filter(({ status }) => status === 'answered')
-  const unclear = findings.filter(({ status }) => status !== 'answered').map(({ topic }) => (topic === 'custom' ? 'your question' : TOPICS[topic].label))
+  const unclear = findings.filter(({ status, value }) => status !== 'answered' || value === 'unknown').map(({ topic }) => (topic === 'custom' ? 'your question' : TOPICS[topic].label))
   const warnings = findings.flatMap(({ caveats }) => caveats)
   // If the checks found a mistake, the summary only counts the answers. Then we read out the checked answers with their warnings.
   const isSummary = summaryText && summaryText !== words.partSummary(answered.length, findings.length)
@@ -1912,8 +1912,8 @@ function resultAloud({ findings: all, summaryText, plan }: StoredCall): string {
 /** How long the welcome of the phone-in demo still takes, at most. */
 const explaining = ({ explainingUntil = 0 }: StoredCall) => Math.max(explainingUntil - Date.now(), 0)
 
-/** Twilio does not know this call any more, or it has ended already. Any other error may mean that it goes on. */
-const isOver = (error: unknown) => error instanceof TwilioRefusal && / (400|404)\//.test(error.message)
+/** Twilio does not know this call (404), or says that it has ended (21220). After any other error it may still go on. */
+const isOver = (error: unknown) => error instanceof TwilioRefusal && / (404\/\w+|400\/21220)$/.test(error.message)
 
 function followUpReply({ messageId, status }: TypedQuestion): Response {
   return Response.json({ messageId, status }, { status: 202 })
