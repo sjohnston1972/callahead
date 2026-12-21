@@ -62,7 +62,7 @@ export async function erase(env: Env, s: Session, user: string, call?: Row) {
         OR json_extract(json_extract(response_json,'$.body'),'$.callId')=id))` : ready}`)
       .bind(owner, ...id ? args : [user]),
     db.prepare(`DELETE FROM reports WHERE call_id IN (${ids})`).bind(...args),
-    db.prepare(`DELETE FROM calls WHERE ${where} RETURNING id`).bind(...args),
+    db.prepare(`DELETE FROM calls WHERE ${where} RETURNING id,ended_at`).bind(...args),
   ]
   if (!id) statements.push(
     db.prepare(`DELETE FROM community_corrections WHERE user_id=? AND ${ready}`).bind(user, user),
@@ -73,6 +73,8 @@ export async function erase(env: Env, s: Session, user: string, call?: Row) {
   if (!result.at(-1)?.results.length) throw new Failure('conflict')
   // What each call keeps itself, the captions and the call log, goes now too.
   // A call that is still busy there deletes them itself 30 days after it ends.
-  const deleted = (result[counters.length + 2]?.results ?? []) as { id: string }[]
-  await Promise.allSettled(deleted.map(({ id: callId }) => eraseCall(env, callId)))
+  // Older calls have deleted these already, and one request per call could pass the Worker's limit.
+  const deleted = (result[counters.length + 2]?.results ?? []) as { id: string; ended_at: string | null }[]
+  const kept = iso(now - 31 * 86400000)
+  await Promise.allSettled(deleted.filter((c) => !c.ended_at || c.ended_at >= kept).map(({ id: callId }) => eraseCall(env, callId)))
 }
