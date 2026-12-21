@@ -55,6 +55,24 @@ export function namesDay(text: string, date: string): boolean {
   return new RegExp(`(?<!\\d)0?${Number(date.slice(8))}(?!\\d)`).test(rest)
 }
 
+/** Number words for 1 to 12 in the call languages, so that "two people" counts like "2 people". */
+const COUNTS: string[][] = [
+  ['one', 'um', 'uma', 'uno', 'una', 'un', 'une'], ['two', 'dois', 'duas', 'dos', 'deux'], ['three', 'três', 'tres', 'trois'],
+  ['four', 'quatro', 'cuatro', 'quatre'], ['five', 'cinco', 'cinq'], ['six', 'seis'], ['seven', 'sete', 'siete', 'sept'],
+  ['eight', 'oito', 'ocho', 'huit'], ['nine', 'nove', 'nueve', 'neuf'], ['ten', 'dez', 'diez', 'dix'],
+  ['eleven', 'onze', 'once'], ['twelve', 'doze', 'doce', 'douze'],
+]
+
+/** Does it name the number of people? "for 2", "a table of two", "duas pessoas", "deux personnes". */
+export function namesPeople(text: string, partySize: number): boolean {
+  const n = `(?:${partySize}|${(COUNTS[partySize - 1] ?? []).join('|')})`
+  return new RegExp(
+    `(?<![\\p{L}\\p{N}])(?:for|para|pour|party of|table of|group of|mesa de|groupe de|grupo de)\\s+(?:a\\s+)?${n}(?![\\p{L}\\p{N}:]|[.,]\\d|\\s*(?:pm|am|p\\.m|a\\.m|h|o'clock|horas|heures)(?!\\p{L}))(?!${MONTH})` +
+      `|(?<![\\p{L}\\p{N}:])${n}\\s+(?:people|persons?|guests|adults|pessoas|personas|personnes|pers|comensales|convives)(?!\\p{L})`,
+    'iu',
+  ).test(text)
+}
+
 /** "8 am" and "20:00" are exact. "8" and "8:00" can be morning or evening, so they fit both. */
 function clockTimes(text: string, agreed: string): { words: string; same: boolean }[] {
   const [hours = 0, minutes = 0] = agreed.split(':').map(Number)

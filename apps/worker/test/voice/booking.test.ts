@@ -2,7 +2,7 @@
 import type { Finding } from '@callahead/contract'
 import { describe, expect, it } from 'vitest'
 import { clockExists } from '../../src/voice/times'
-import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, namesTime, otherTimes, tableInWords } from '../../src/voice/booking'
+import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, namesPeople, namesTime, otherTimes, tableInWords } from '../../src/voice/booking'
 import { RESULT_WORDS } from '../../src/voice/phrases'
 import { labelRemover } from '../../src/voice/agent'
 import { beforeSecrets, fill, heardOf, hide, secretsOf } from '../../src/voice/placeholders'
@@ -58,6 +58,13 @@ it('knows if a sentence names the day', () => {
     expect(namesDay(text, '2027-01-02')).toBe(false)
   }
   for (const text of ['para 2 de enero', 'for 2 Jan.', 'pour 2 février', 'para 2 de março', 'for 2 December']) expect(namesDay(text, text.includes('ec') ? '2027-12-02' : text.includes('é') || text.includes('ç') ? '2027-02-02' : '2027-01-02')).toBe(true)
+})
+
+it('knows when the number of people was said (#31)', () => {
+  for (const text of ['15 January at 20:00 for 2, under [NAME].', 'a table for two', 'para duas pessoas', 'mesa de 2 às 20h', 'deux personnes le 15', '2 people at 8 pm', 'pour 2.'])
+    expect(namesPeople(text, 2), text).toBe(true)
+  for (const text of ['15 January at 20:00 under [NAME].', 'for 2 January', 'at 20:00', 'for 2 pm', 'for 12 people', 'a table for 3', 'for 2:30'])
+    expect(namesPeople(text, 2), text).toBe(false)
 })
 
 it('tells morning from evening when the words do', () => {

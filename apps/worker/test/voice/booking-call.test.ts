@@ -430,6 +430,24 @@ describe('after the tap', () => {
     expect((await booking(call)).status).toBe('booking')
   })
 
+  it('does not finish while a second typed question has not been asked (#31)', async () => {
+    const { call } = await booked()
+    await call.followUp('Is the table near the toilet?')
+    const finish = { text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] }
+    turns.push(finish, { text: '[F1] Is the table near the toilet?' })
+    await call.staffSay('Yes, that works.')
+    await vi.waitFor(() => expect(call.spoken()).toContain('Is the table near the toilet?'))
+    await call.voice('on')
+    await call.voice('off')
+    await call.followUp('Is there a high chair?', 'm2')
+    turns.push(finish, { text: '[F2] Is there a high chair?' })
+    const refusals = () => JSON.stringify(requests.at(-1)?.messages).split('Ask staff that first').length - 1
+    const before = refusals()
+    await call.staffSay('The toilet is close, yes.')
+    expect(refusals()).toBe(before + 1)
+    expect((await booking(call)).status).toBe('booking')
+  })
+
   it('changes to the more careful model at the yes, and keeps none of its thinking', async () => {
     const { call, offerId } = await offered()
     expect(requests.at(-1)?.model).toBe('claude-haiku-5-5')
