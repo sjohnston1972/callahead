@@ -43,8 +43,12 @@ function unsafe(text: string, warning: boolean): boolean {
     const riskObject = new RegExp(refusal.source + ' (?:that |que )?(?:a |an |the |um |uma |un |una |o |el |la )?' +
       '(?:risk free|(?:no|sem|sin) ' + risk + '|' + risk + ' (?:is |e |es |seja |sea )?(?:very |muito |muy )?' + low + '|' + low + ' ' + risk + ')\\b', 'g')
     // "cannot guarantee that, although we take care, our dishes are nut free": the aside is not a new clause.
-    const clauses = text.replace(/\b(guarantee that|garant\w* que),\s*(?:although|though|even|despite|embora|mesmo|apesar|aunque|incluso|a pesar)\b[^,.;!?]*,/giu, '$1 ')
-      .replace(/\b(?:guarantee (?:(?:it|this|anything)(?: (?:100\s*%|completely|fully))?|100\s*%|completely|fully)|garant\w* (?:isso|isto|nada|esto|eso|lo)|garantizarlo|lo garantizamos|garanti-lo)\s*[,:\p{Pd}]|\b(?:guarantee that|garant\w* aquilo)\s*[:\p{Pd}]/giu, '$&;')
+    // An aside that reassures stays, so that it is checked as a clause of its own.
+    const clauses = text.replace(/\b(guarantee that|garant\w* que),\s*((?:although|though|even|despite|embora|mesmo|apesar|aunque|incluso|a pesar)\b[^,.;!?]*),/giu,
+      (whole: string, start: string, aside: string) => unsafe(aside, false) ? whole : start + ' ')
+      // "Although we cannot guarantee that, ...": here "that" is the object, as "it" would be.
+      .replace(/\b(?:although|though|even if|embora|aunque)\b[^,.;!?]*\b(?:guarantee that|garant\w* (?:isso|eso))\s*,/giu, '$&;')
+      .replace(/\b(?:guarantee (?:(?:it|this|anything)(?: (?:100\s*%|completely|fully))?|100\s*%|completely|fully)|garant\w* (?:isso|isto|nada|esto|eso|lo|(?:a |al )?100\s*%)|garantizarlo|lo garantizamos|garanti-lo)\s*[,:\p{Pd}]|\b(?:guarantee that|garant\w* aquilo)\s*[:\p{Pd}]/giu, '$&;')
     return clauses.split(/[.!?;]|\b(?:but|however|mas|pero|yet|although|though|even\s+so|embora|contudo|no\s+entanto|todavia|aunque|sin\s+embargo)\b/iu).some(part => {
       const words = part.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
         .replace(/\blow allergen\b/g, 'allergen')

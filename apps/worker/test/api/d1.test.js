@@ -965,6 +965,8 @@ it.each(['No shared utensils. Safe for everyone.', 'We use shared fryers but are
   'Adequado para pessoas com alergia a nozes.', 'Libre de frutos secos.',
   'Apto para personas alérgicas a los cacahuetes.', 'Contains no peanuts.',
   'We cannot guarantee 100%, our dishes are safe for nut allergies.',
+  'We cannot guarantee that, although our dishes are safe, traces may occur.', 'Although we cannot guarantee that, our dishes are safe.',
+  'N\u00e3o podemos garantir a 100%, os pratos s\u00e3o seguros.',
   'We cannot guarantee it: risk is negligible.', 'We cannot guarantee anything: our dishes are safe.',
   'N\u00e3o podemos garantir isso: os pratos s\u00e3o seguros.', 'No podemos garantizarlo: son seguros.',
   'We cannot guarantee a risk-free kitchen, traces are unlikely.',
