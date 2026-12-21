@@ -194,3 +194,10 @@ export async function withdrawReport(reportId: string, signal?: AbortSignal): Pr
     signal,
   })
 }
+
+export async function deleteCall(callId: string, signal?: AbortSignal): Promise<void> {
+  await apiRequestVoid(`/calls/${encodeURIComponent(callId)}`, {
+    method: 'DELETE',
+    signal,
+  })
+}

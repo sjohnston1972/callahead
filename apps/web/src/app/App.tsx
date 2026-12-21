@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { BrowserRouter, MemoryRouter } from 'react-router'
+import { BrowserRouter, MemoryRouter, type InitialEntry } from 'react-router'
 import { getSessionScope, queryKeys, subscribeSessionUpdates, useSessionQuery } from '../api'
 import '../i18n'
 import { CallSessionMemoryProvider, useCallSessionMemory } from './CallSessionMemoryContext'
@@ -79,7 +79,7 @@ export function createAppQueryClient(): QueryClient {
 
 export interface AppProps {
   queryClient?: QueryClient
-  initialEntries?: string[]
+  initialEntries?: InitialEntry[]
 }
 
 export function App({ queryClient: externalQueryClient, initialEntries }: AppProps = {}) {

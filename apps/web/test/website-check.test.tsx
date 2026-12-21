@@ -81,9 +81,14 @@ describe('Website check screen and app routes', () => {
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
-    // Report an error button announces coming soon.
+    // Report an error button opens the inline error report form.
     await user.click(screen.getByRole('button', { name: 'Report an error' }))
-    expect(screen.getByText(/Reporting an error is coming soon/i)).toBeInTheDocument()
+    expect(screen.getByRole('form', { name: 'Report an error' })).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'We read every report. Reports are not shown on this page. Do not include names, phone numbers, email addresses or links.',
+      ),
+    ).toBeInTheDocument()
 
     // Call Ahead link points to ask route.
     expect(screen.getByRole('link', { name: /Call Ahead/ })).toHaveAttribute(

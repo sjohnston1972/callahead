@@ -3,21 +3,32 @@ import { TopicIcon, TopicRow, StickyActions, SectionBand } from '../../ui'
 import {
   isTerminalState,
   TOPICS,
+  type CallListResponse,
   type CallSnapshot,
   type Finding,
   type SessionResponse,
   type Topic,
 } from '@callahead/contract'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+} from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useParams } from 'react-router'
+import { useNavigate, useParams } from 'react-router'
 import {
   ApiError,
   buildSignInPath,
+  deleteCall,
+  getAuthEpoch,
   getCallSnapshot,
+  getCsrfToken,
   getSessionScope,
   queryKeys,
+  refreshSession,
   useSessionQuery,
 } from '../../api'
 import { BookingResult } from '../booking/BookingResult'
@@ -31,6 +42,8 @@ import {
 } from '../../lib/format'
 import {
   AlertIcon,
+  Button,
+  Dialog,
   DocumentIcon,
   EmptyState,
   ErrorNotice,
@@ -50,9 +63,35 @@ function getUnresolvedTopics(snapshot: CallSnapshot): Topic[] {
   return unresolved.length > 0 ? unresolved : [...snapshot.questionIds]
 }
 
+function removeCallFromListCaches(queryClient: QueryClient, callId: string): void {
+  queryClient.setQueriesData<InfiniteData<CallListResponse> | CallListResponse>(
+    { queryKey: ['calls', 'list'] },
+    (existing) => {
+      if (!existing) return existing
+      if ('pages' in existing && Array.isArray(existing.pages)) {
+        let changed = false
+        const pages = existing.pages.map((page) => {
+          const nextCalls = page.calls.filter((call) => call.id !== callId)
+          if (nextCalls.length === page.calls.length) return page
+          changed = true
+          return { ...page, calls: nextCalls }
+        })
+        return changed ? { ...existing, pages } : existing
+      }
+      if ('calls' in existing && Array.isArray(existing.calls)) {
+        const nextCalls = existing.calls.filter((call) => call.id !== callId)
+        if (nextCalls.length === existing.calls.length) return existing
+        return { ...existing, calls: nextCalls }
+      }
+      return existing
+    },
+  )
+}
+
 export function CallSummaryScreen() {
   const { id: callId = '' } = useParams()
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { setAskPreselect } = useCallSessionMemory()
 
@@ -60,6 +99,12 @@ export function CallSummaryScreen() {
   const sessionQuery = useSessionQuery()
   const sessionScope = getSessionScope(sessionQuery.data)
   const emailPollStartedAtRef = useRef<number | null>(null)
+  const deleteCancelRef = useRef<HTMLButtonElement>(null)
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
+  const [deleteError, setDeleteError] = useState<{
+    message: string
+    requiresSignIn: boolean
+  } | null>(null)
 
   const snapshotQuery = useQuery({
     queryKey: queryKeys.callSnapshot(sessionScope, callId),
@@ -100,6 +145,81 @@ export function CallSummaryScreen() {
     })
     void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
   }, [activeSessionCallId, queryClient, sessionScope, snapshotId, snapshotState])
+
+  const deleteCallMutation = useMutation({
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async (vars: { targetCallId: string; startedEpoch: number }) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('offline')
+      }
+      if (!getCsrfToken()) {
+        await refreshSession()
+      }
+      try {
+        await deleteCall(vars.targetCallId)
+      } catch (error) {
+        // A 404 means the call is already gone; treat it as deleted.
+        if (error instanceof ApiError && (error.status === 404 || error.code === 'not_found')) {
+          return
+        }
+        throw error
+      }
+    },
+    onMutate: () => {
+      setDeleteError(null)
+    },
+    onSuccess: (_data, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
+      setDeleteDialogOpen(false)
+      queryClient.removeQueries({
+        queryKey: queryKeys.callSnapshot(sessionScope, vars.targetCallId),
+      })
+      removeCallFromListCaches(queryClient, vars.targetCallId)
+      void queryClient.invalidateQueries({ queryKey: ['calls'] })
+      void queryClient.invalidateQueries({ queryKey: ['restaurants'] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
+      void navigate('/calls', { replace: true, state: { flashNotice: 'call_deleted' } })
+    },
+    onError: (error, vars) => {
+      if (getAuthEpoch() !== vars.startedEpoch) return
+      setDeleteDialogOpen(false)
+      if (
+        (error instanceof Error && error.message === 'offline') ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
+        setDeleteError({ message: t('errors.offlineBody'), requiresSignIn: false })
+        return
+      }
+      if (error instanceof ApiError) {
+        if (error.status === 401 || error.code === 'sign_in_required') {
+          setDeleteError({ message: t('errors.signInRequired'), requiresSignIn: true })
+          return
+        }
+        if (error.status === 403 || error.code === 'not_allowed') {
+          setDeleteError({
+            message: error.sessionRefreshed
+              ? t('errors.sessionRefreshedRetry')
+              : t('errors.forbidden'),
+            requiresSignIn: false,
+          })
+          return
+        }
+        if (error.status === 409 || error.code === 'conflict') {
+          setDeleteError({ message: t('summary.deleteConflictError'), requiresSignIn: false })
+          void snapshotQuery.refetch()
+          return
+        }
+        setDeleteError({ message: t('summary.deleteError'), requiresSignIn: false })
+        return
+      }
+      if (error instanceof TypeError) {
+        setDeleteError({ message: t('errors.connectionFailedBody'), requiresSignIn: false })
+        return
+      }
+      setDeleteError({ message: t('summary.deleteError'), requiresSignIn: false })
+    },
+  })
 
   if (sessionQuery.isPending || snapshotQuery.isPending) {
     return (
@@ -573,12 +693,44 @@ export function CallSummaryScreen() {
               </div>
             </section>
           </details>
+          {deleteError ? (
+            <div className="mt-4">
+              <ErrorNotice
+                title={t('summary.deleteErrorTitle')}
+                message={deleteError.message}
+                action={
+                  deleteError.requiresSignIn ? (
+                    <LinkButton to={buildSignInPath(`/calls/${snapshot.id}`)} variant="primary">
+                      {t('common.signIn')}
+                    </LinkButton>
+                  ) : undefined
+                }
+              />
+            </div>
+          ) : null}
+
           {isDemoCall ? (
-            <StickyActions>
-              <LinkButton to="/demo" variant="primary" fullWidth>
-                {t('summary.tryAnotherDemoCall')}
-              </LinkButton>
-            </StickyActions>
+            <>
+              <div className="mt-4 border-t border-border-subtle pt-4">
+                <Button
+                  variant="secondary"
+                  fullWidth
+                  aria-disabled={deleteCallMutation.isPending || undefined}
+                  onClick={() => {
+                    if (deleteCallMutation.isPending) return
+                    setDeleteError(null)
+                    setDeleteDialogOpen(true)
+                  }}
+                >
+                  {t('summary.deleteButton')}
+                </Button>
+              </div>
+              <StickyActions>
+                <LinkButton to="/demo" variant="primary" fullWidth>
+                  {t('summary.tryAnotherDemoCall')}
+                </LinkButton>
+              </StickyActions>
+            </>
           ) : (
             <>
               <div className="mt-2 text-sm">{sharingVisibilityNotice}</div>
@@ -610,6 +762,20 @@ export function CallSummaryScreen() {
                   </div>
                 </>
               )}
+              <div className="mt-4 border-t border-border-subtle pt-4">
+                <Button
+                  variant="secondary"
+                  fullWidth
+                  aria-disabled={deleteCallMutation.isPending || undefined}
+                  onClick={() => {
+                    if (deleteCallMutation.isPending) return
+                    setDeleteError(null)
+                    setDeleteDialogOpen(true)
+                  }}
+                >
+                  {t('summary.deleteButton')}
+                </Button>
+              </div>
               <StickyActions>
                 {hasShareableFindings ? (
                   <LinkButton to={`/calls/${snapshot.id}/share`} variant="primary" fullWidth>
@@ -622,6 +788,46 @@ export function CallSummaryScreen() {
               </StickyActions>
             </>
           )}
+
+          <Dialog
+            open={deleteDialogOpen}
+            title={t('summary.deleteDialogTitle')}
+            dismissible={!deleteCallMutation.isPending}
+            initialFocusRef={deleteCancelRef}
+            onClose={() => {
+              if (!deleteCallMutation.isPending) {
+                setDeleteDialogOpen(false)
+              }
+            }}
+            footer={
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-end">
+                <Button
+                  ref={deleteCancelRef}
+                  variant="secondary"
+                  disabled={deleteCallMutation.isPending}
+                  onClick={() => setDeleteDialogOpen(false)}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button
+                  variant="destructive"
+                  disabled={deleteCallMutation.isPending}
+                  onClick={() =>
+                    deleteCallMutation.mutate({
+                      targetCallId: snapshot.id,
+                      startedEpoch: getAuthEpoch(),
+                    })
+                  }
+                >
+                  {deleteCallMutation.isPending
+                    ? t('summary.deletingButton')
+                    : t('summary.deleteConfirmButton')}
+                </Button>
+              </div>
+            }
+          >
+            <p className="m-0 text-base text-ink">{t('summary.deleteDialogBody')}</p>
+          </Dialog>
         </>
       ) : !isDemoCall ? (
         <div className="mt-6">

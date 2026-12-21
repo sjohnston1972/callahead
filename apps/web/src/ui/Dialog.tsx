@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef } from 'react'
+import { type ReactNode, type RefObject, useEffect, useId, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CloseIcon } from './Icons'
 
@@ -12,6 +12,8 @@ export interface DialogProps {
   footer?: ReactNode
   /** For text without any control: lets the keyboard reach the text to scroll it. */
   textOnly?: boolean
+  /** Optional element to receive initial focus when the dialog opens (defaults to Close button). */
+  initialFocusRef?: RefObject<HTMLElement | null>
 }
 
 const FOCUSABLE_SELECTOR =
@@ -29,6 +31,7 @@ export function Dialog({
   children,
   footer,
   textOnly = false,
+  initialFocusRef,
 }: DialogProps) {
   const { t } = useTranslation()
   const titleId = useId()
@@ -37,6 +40,7 @@ export function Dialog({
   const triggerRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
   const dismissibleRef = useRef(dismissible)
+  const initialFocusRefHolder = useRef(initialFocusRef)
 
   useEffect(() => {
     onCloseRef.current = onClose
@@ -45,6 +49,10 @@ export function Dialog({
   useEffect(() => {
     dismissibleRef.current = dismissible
   }, [dismissible])
+
+  useEffect(() => {
+    initialFocusRefHolder.current = initialFocusRef
+  }, [initialFocusRef])
 
   // Run focus capture and restoration only when the dialog opens or closes.
   useEffect(() => {
@@ -56,8 +64,9 @@ export function Dialog({
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
 
-    // Move initial focus inside the dialog panel.
-    closeButtonRef.current?.focus()
+    // Move initial focus inside the dialog panel (or to a requested control such as Cancel).
+    const focusTarget = initialFocusRefHolder.current?.current ?? closeButtonRef.current
+    focusTarget?.focus()
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {

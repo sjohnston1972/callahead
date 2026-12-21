@@ -1,6 +1,7 @@
 export {
   buildSignInPath,
   DEFAULT_PREFERENCES,
+  deleteAccount,
   getPreferences,
   logout,
   parseReturnTo,
@@ -11,6 +12,7 @@ export {
 export {
   answerOffer,
   createReportPreview,
+  deleteCall,
   DEMO_BRANCH_ID,
   endCall,
   getCallSnapshot,
@@ -35,7 +37,13 @@ export {
   subscribeSessionUpdates,
 } from './client'
 export { getSessionScope, queryKeys } from './queryKeys'
-export { getRestaurant, photoUrl, searchRestaurants, startWebsiteCheck } from './restaurants'
+export {
+  getRestaurant,
+  photoUrl,
+  searchRestaurants,
+  startWebsiteCheck,
+  submitCorrection,
+} from './restaurants'
 export { getSession, useSessionQuery } from './session'
 export {
   defaultCallStreamAdapter,

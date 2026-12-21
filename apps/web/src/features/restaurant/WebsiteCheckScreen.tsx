@@ -63,6 +63,7 @@ import {
   WEBSITE_CHECK_POLL_TIMEOUT_MS,
 } from './evidenceHelpers'
 import { PdfTextDialog } from './PdfTextDialog'
+import { ReportErrorForm } from './ReportErrorForm'
 
 function syncSearchCacheWebsiteStatus(
   queryClient: QueryClient,
@@ -110,15 +111,28 @@ export function WebsiteCheckScreen() {
   } | null>(null)
   // Ticks belong to one account: another person on this device must not see them.
   const [pdfDialogOpen, setPdfDialogOpen] = useState(false)
-  const [reportErrorNoticeOpen, setReportErrorNoticeOpen] = useState(false)
+  const [reportErrorOpen, setReportErrorOpen] = useState(false)
+  const [reportErrorSubmitted, setReportErrorSubmitted] = useState(false)
   const [checkStartError, setCheckStartError] = useState<ActionErrorState | null>(null)
+  const [checkCooldown, setCheckCooldown] = useState<{
+    branchId: string
+    untilMs: number
+    announcedText: string
+  } | null>(null)
+  const [cooldownTick, setCooldownTick] = useState(0)
   const [pollTimedOut, setPollTimedOut] = useState(false)
   const [completedAnnouncement, setCompletedAnnouncement] = useState<string | null>(null)
 
+  const reportErrorButtonRef = useRef<HTMLButtonElement>(null)
   const pollAttemptRef = useRef(0)
   const pollStartedAtRef = useRef<number | null>(null)
   const autoCheckedBranchIdRef = useRef<string | null>(null)
   const previousStatusRef = useRef<{ branchId: string; status: WebsiteStatus } | null>(null)
+
+  useEffect(() => {
+    setReportErrorOpen(false)
+    setReportErrorSubmitted(false)
+  }, [id])
 
   const sessionQuery = useSessionQuery()
   const sessionScope = getSessionScope(sessionQuery.data)
@@ -134,6 +148,7 @@ export function WebsiteCheckScreen() {
     mutationFn: () => startWebsiteCheck(id),
     onMutate: () => {
       setCheckStartError(null)
+      setCheckCooldown(null)
       setPollTimedOut(false)
       setCompletedAnnouncement(null)
     },
@@ -141,6 +156,15 @@ export function WebsiteCheckScreen() {
       pollAttemptRef.current = 0
       pollStartedAtRef.current = result.status === 'checking' ? Date.now() : null
       setPollTimedOut(false)
+      if (result.retryAfter && result.retryAfter > 0) {
+        setCheckCooldown({
+          branchId: id,
+          untilMs: Date.now() + result.retryAfter * 1000,
+          announcedText: t('restaurant.checkRetryAfter', { count: result.retryAfter }),
+        })
+      } else {
+        setCheckCooldown(null)
+      }
       queryClient.setQueryData<BranchDetail>(branchQueryKey, (current) => {
         if (!current) return current
         return {
@@ -287,6 +311,36 @@ export function WebsiteCheckScreen() {
 
   const handleClosePdfDialog = useCallback(() => setPdfDialogOpen(false), [])
 
+  const activeCooldown = checkCooldown && checkCooldown.branchId === id ? checkCooldown : null
+  const cooldownRemainingMs = activeCooldown ? activeCooldown.untilMs - Date.now() : 0
+  const cooldownRemainingSeconds =
+    activeCooldown && cooldownRemainingMs > 0
+      ? Math.max(1, Math.ceil(cooldownRemainingMs / 1000))
+      : null
+  const isCooldownActive = cooldownRemainingSeconds !== null
+
+  useEffect(() => {
+    if (!activeCooldown) return
+    const remainingMs = activeCooldown.untilMs - Date.now()
+    if (remainingMs <= 0) {
+      setCheckCooldown((current) =>
+        current && current.branchId === activeCooldown.branchId ? null : current,
+      )
+      return
+    }
+    const delayMs = remainingMs <= 1000 ? remainingMs : ((remainingMs - 1) % 1000) + 1
+    const timer = window.setTimeout(() => {
+      if (Date.now() >= activeCooldown.untilMs) {
+        setCheckCooldown((current) =>
+          current && current.branchId === activeCooldown.branchId ? null : current,
+        )
+      } else {
+        setCooldownTick((tick) => tick + 1)
+      }
+    }, delayMs)
+    return () => window.clearTimeout(timer)
+  }, [activeCooldown, cooldownTick])
+
   function getBranchErrorDetails(error: unknown): ActionErrorState {
     const requiresSignIn =
       error instanceof ApiError &&
@@ -301,7 +355,7 @@ export function WebsiteCheckScreen() {
     isStartingCheck || (websiteStatus === 'checking' && !pollTimedOut && !branchQuery.isError)
 
   function handleCheckButtonClick() {
-    if (isCheckingActive) return
+    if (isCheckingActive || isCooldownActive) return
     if (!sessionQuery.isSuccess) {
       void sessionQuery.refetch().then((refreshed) => {
         if (refreshed.isSuccess) {
@@ -330,6 +384,8 @@ export function WebsiteCheckScreen() {
     liveStatusMessage = checkTimedOutMessage
   } else if (isStartingCheck) {
     liveStatusMessage = t('restaurant.startingCheck')
+  } else if (activeCooldown) {
+    liveStatusMessage = activeCooldown.announcedText
   } else if (websiteStatus === 'checking') {
     liveStatusMessage = t('restaurant.checkingHint')
   } else if (completedAnnouncement) {
@@ -760,15 +816,20 @@ export function WebsiteCheckScreen() {
             })}
           </p>
         )}
-        {/* Keep the check button mounted during checking so keyboard focus stays on a stable control */}
+        {/* Keep the check button mounted and focusable during checking and cooldown so keyboard focus stays put */}
         {branch.websiteUrl ? (
           <Button
             variant="secondary"
-            aria-disabled={isCheckingActive || undefined}
+            aria-disabled={isCheckingActive || isCooldownActive || undefined}
             onClick={handleCheckButtonClick}
           >
             {getCheckButtonLabel()}
           </Button>
+        ) : null}
+        {cooldownRemainingSeconds !== null ? (
+          <p data-testid="check-retry-after" className="m-0 text-sm text-ink-secondary">
+            {t('restaurant.checkRetryAfter', { count: cooldownRemainingSeconds })}
+          </p>
         ) : null}
       </div>
       <p className="mt-3 mb-0 border-t border-border-subtle pt-3 text-sm text-ink-secondary">
@@ -940,21 +1001,46 @@ export function WebsiteCheckScreen() {
 
           <div className="border-t border-border-subtle pt-3">
             <Button
+              ref={reportErrorButtonRef}
               variant="secondary"
-              onClick={() => setReportErrorNoticeOpen((open) => !open)}
-              aria-expanded={reportErrorNoticeOpen}
+              onClick={() => {
+                setReportErrorOpen((open) => {
+                  const next = !open
+                  if (next) {
+                    setReportErrorSubmitted(false)
+                  }
+                  return next
+                })
+              }}
+              aria-expanded={reportErrorOpen}
+              aria-controls={reportErrorOpen ? 'report-error-panel' : undefined}
             >
               {t('restaurant.reportError')}
             </Button>
 
-            {reportErrorNoticeOpen ? (
-              <p
-                role="status"
-                aria-live="polite"
-                className="mt-3 mb-0 rounded-xl border border-border-subtle bg-canvas px-3.5 py-2.5 text-sm font-medium text-ink"
-              >
-                {t('restaurant.reportErrorSoonBody')}
-              </p>
+            <div role="status" aria-live="polite">
+              {reportErrorSubmitted ? (
+                <p className="mt-3 mb-0 rounded-xl border border-action/40 bg-canvas px-3.5 py-2.5 text-sm font-semibold text-ink">
+                  {t('restaurant.reportErrorSuccess')}
+                </p>
+              ) : null}
+            </div>
+
+            {reportErrorOpen ? (
+              <ReportErrorForm
+                key={branch.id}
+                branchId={branch.id}
+                claims={branch.website.claims}
+                onSubmitted={() => {
+                  setReportErrorOpen(false)
+                  setReportErrorSubmitted(true)
+                  reportErrorButtonRef.current?.focus()
+                }}
+                onCancel={() => {
+                  setReportErrorOpen(false)
+                  reportErrorButtonRef.current?.focus()
+                }}
+              />
             ) : null}
           </div>
         </div>
