@@ -328,6 +328,64 @@ export function updateMockCallSharing(
   call.sharing = sharing
 }
 
+export function deleteMockCall(
+  callId: string,
+  owner?: MockCallOwner,
+): { deleted: boolean; conflict: boolean; branchId?: string; reportId?: string } {
+  const call = calls.get(callId)
+  if (!call || !isOwnedBy(call, owner)) {
+    return { deleted: false, conflict: false }
+  }
+  if (!isTerminalState(call.state)) {
+    return { deleted: false, conflict: true }
+  }
+  clearCallTimers(call)
+  for (const sub of call.subscribers) {
+    sub.close()
+  }
+  call.subscribers.clear()
+  calls.delete(callId)
+  for (const [key, value] of startCallIdempotency.entries()) {
+    if (value.callId === callId) {
+      startCallIdempotency.delete(key)
+    }
+  }
+  return {
+    deleted: true,
+    conflict: false,
+    branchId: call.branch.id,
+    reportId: call.sharing.reportId,
+  }
+}
+
+export function deleteMockCallsForUser(
+  userId: string,
+): Array<{ callId: string; branchId: string; reportId?: string }> {
+  const deleted: Array<{ callId: string; branchId: string; reportId?: string }> = []
+  const deletedIds = new Set<string>()
+  for (const call of [...calls.values()]) {
+    if (call.ownerUserId !== userId) continue
+    clearCallTimers(call)
+    for (const sub of call.subscribers) {
+      sub.close()
+    }
+    call.subscribers.clear()
+    calls.delete(call.id)
+    deletedIds.add(call.id)
+    deleted.push({
+      callId: call.id,
+      branchId: call.branch.id,
+      reportId: call.sharing.reportId,
+    })
+  }
+  for (const [key, value] of startCallIdempotency.entries()) {
+    if (deletedIds.has(value.callId)) {
+      startCallIdempotency.delete(key)
+    }
+  }
+  return deleted
+}
+
 /** Increments a call's revision to simulate updated findings invalidating an existing preview. */
 export function bumpMockCallRevision(callId: string): number | null {
   const call = calls.get(callId)

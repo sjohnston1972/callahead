@@ -7,9 +7,13 @@ export interface PrivateCleanupCallbacks {
 }
 
 export const LOGOUT_MUTATION_KEY = ['auth', 'logout'] as const
+export const DELETE_ACCOUNT_MUTATION_KEY = ['auth', 'delete-account'] as const
 
-function isLogoutMutationKey(key: readonly unknown[] | undefined): boolean {
-  return key?.[0] === LOGOUT_MUTATION_KEY[0] && key?.[1] === LOGOUT_MUTATION_KEY[1]
+function isAuthCleanupMutationKey(key: readonly unknown[] | undefined): boolean {
+  return (
+    (key?.[0] === LOGOUT_MUTATION_KEY[0] && key?.[1] === LOGOUT_MUTATION_KEY[1]) ||
+    (key?.[0] === DELETE_ACCOUNT_MUTATION_KEY[0] && key?.[1] === DELETE_ACCOUNT_MUTATION_KEY[1])
+  )
 }
 
 /**
@@ -40,7 +44,7 @@ export function clearPrivateClientState(
   // access codes, custom questions, and allergy preferences never linger after sign-out.
   const mutationCache = queryClient.getMutationCache()
   for (const mutation of mutationCache.getAll()) {
-    if (!isLogoutMutationKey(mutation.options.mutationKey)) {
+    if (!isAuthCleanupMutationKey(mutation.options.mutationKey)) {
       mutationCache.remove(mutation)
     }
   }

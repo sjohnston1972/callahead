@@ -207,6 +207,8 @@ export const enGB = {
     checkCompletedAnnouncement: 'Website check finished: {{status}}.',
     checkFailedStart: 'Could not start a website check right now. Please try again.',
     checkRateLimited: 'The limit for website checks is reached. Please try again in {{wait}}.',
+    checkRetryAfter_one: 'You can check again in about {{count}} second.',
+    checkRetryAfter_other: 'You can check again in about {{count}} seconds.',
     refreshFailedTitle: 'Could not refresh the latest check',
     refreshFailedBody:
       'Showing previously retrieved details. Try again to check for updates.',
@@ -240,9 +242,28 @@ export const enGB = {
     evidenceCommunityEmpty: 'No community corrections have been submitted for this restaurant.',
     correctionDate: 'Submitted {{date}}',
     reportError: 'Report an error',
-    reportErrorSoonTitle: 'Report an error',
-    reportErrorSoonBody:
-      'Reporting an error is coming soon. Until then, confirm details directly with staff.',
+    reportErrorAboutLabel: 'What is this about?',
+    reportErrorTargetBranch: 'The restaurant in general',
+    reportErrorTargetGoogle: 'The Google listing',
+    reportErrorTargetClaim: 'Website finding: {{topic}} ({{preview}})',
+    reportErrorTopicLabel: 'Topic (optional)',
+    reportErrorTopicNone: 'Not about a specific topic',
+    reportErrorGuidance:
+      'We read every report. Reports are not shown on this page. Do not include names, phone numbers, email addresses or links.',
+    reportErrorTextLabel: 'What is wrong?',
+    reportErrorTextPlaceholder: 'Describe what is wrong or out of date',
+    reportErrorTextCount: '{{count}} / {{max}} characters',
+    reportErrorTextRequired: 'Write what is wrong before sending your report.',
+    reportErrorSubmit: 'Send report',
+    reportErrorSubmitting: 'Sending...',
+    reportErrorSuccess: 'Thank you. We will read your report.',
+    reportErrorContactBlocked:
+      'Your report looks like it includes contact details or a link. Remove any names, phone numbers, email addresses or links and try again.',
+    reportErrorTargetRemoved:
+      'That website finding is no longer on this page. Check what your report is about and try again.',
+    reportErrorRateLimited: 'Too many reports sent. Please try again in {{wait}}.',
+    reportErrorRateLimitedGeneric: 'Too many reports sent. Please wait a while and try again.',
+    reportErrorFailed: 'Could not send your report right now. Please try again.',
     evidenceGoogleHeading: 'Google listing',
     evidenceGoogleEmpty: 'No wheelchair access details are listed on Google for this restaurant.',
     googleEntrance: 'Wheelchair-accessible entrance',
@@ -556,6 +577,15 @@ export const enGB = {
     askAgain: 'Ask again',
     tryAnotherDemoCall: 'Try another demo call',
     backToRestaurant: 'Back to restaurant',
+    deleteButton: 'Delete this call',
+    deletingButton: 'Deleting...',
+    deleteDialogTitle: 'Delete this call?',
+    deleteDialogBody:
+      'This deletes this call, its answers, summary, captions, follow-up questions, call log and any report published from it. This cannot be undone.',
+    deleteConfirmButton: 'Delete this call',
+    deleteErrorTitle: 'Could not delete this call',
+    deleteConflictError: 'This call has not ended yet and cannot be deleted.',
+    deleteError: 'Could not delete this call right now. Please try again.',
   },
   auth: {
     signedInAs: 'Signed in as {{email}}',
@@ -565,6 +595,7 @@ export const enGB = {
     signOut: 'Sign out',
     signingOut: 'Signing out...',
     signOutError: 'Could not sign out right now. Please try again.',
+    accountDeleted: 'Your account has been deleted.',
   },
   signIn: {
     heading: 'Sign in',
@@ -710,6 +741,7 @@ export const enGB = {
     cancelAlreadyComplete: 'The call to {{branch}} had already completed.',
     cancelAlreadyEnded: 'The call to {{branch}} had already ended ({{state}}).',
     cancelError: 'Could not cancel this scheduled call right now. Please try again.',
+    deletedSuccess: 'Call deleted.',
   },
   demo: {
     heading: 'Try a live demo call',
@@ -818,6 +850,19 @@ export const enGB = {
     errorTitle: 'Could not save preferences',
     saveError: 'Something went wrong while saving your preferences. Please try again.',
     offlineError: 'You appear to be offline. Connect to the internet and try again.',
+    deleteAccountHeading: 'Delete account',
+    deleteAccountHint:
+      'Remove your account and all calls, answers, preferences and published reports stored with it.',
+    deleteAccountButton: 'Delete my account',
+    deletingAccountButton: 'Deleting...',
+    deleteAccountDialogTitle: 'Delete your account?',
+    deleteAccountDialogBody:
+      'This deletes your account, saved preferences, all of your calls, answers, summaries, captions, follow-up questions, call logs and any reports you published. You will be signed out. This cannot be undone.',
+    deleteAccountConfirmButton: 'Delete my account',
+    deleteAccountErrorTitle: 'Could not delete your account',
+    deleteAccountConflictError:
+      'You have a call that is waiting or running. Delete your account after it ends.',
+    deleteAccountError: 'Could not delete your account right now. Please try again.',
   },
   saved: {
     heading: 'Saved restaurants',

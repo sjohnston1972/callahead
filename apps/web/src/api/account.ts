@@ -56,6 +56,14 @@ export async function logout(signal?: AbortSignal): Promise<void> {
   setCsrfToken(null)
 }
 
+export async function deleteAccount(signal?: AbortSignal): Promise<void> {
+  await apiRequestVoid('/account', {
+    method: 'DELETE',
+    signal,
+  })
+  setCsrfToken(null)
+}
+
 export async function submitDemoCode(
   request: DemoCodeRequest,
   signal?: AbortSignal,

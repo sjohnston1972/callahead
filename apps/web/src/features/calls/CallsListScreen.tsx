@@ -3,6 +3,7 @@ import { isTerminalState, type CallListItem } from '@callahead/contract'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useLocation, useNavigate } from 'react-router'
 import {
   ApiError,
   buildSignInPath,
@@ -19,10 +20,13 @@ import { Button, Dialog, EmptyState, ErrorNotice, LinkButton, StatusBadge } from
 
 export function CallsListScreen() {
   const { t } = useTranslation()
+  const location = useLocation()
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const sessionQuery = useSessionQuery()
   const sessionScope = getSessionScope(sessionQuery.data)
   const user = sessionQuery.data?.user ?? null
+  const incomingFlashNotice = (location.state as { flashNotice?: string } | null)?.flashNotice
 
   const [withdrawTarget, setWithdrawTarget] = useState<CallListItem | null>(null)
   const [cancelTarget, setCancelTarget] = useState<CallListItem | null>(null)
@@ -31,6 +35,16 @@ export function CallsListScreen() {
   const [actionError, setActionError] = useState<string | null>(null)
   const cancelKeyRef = useRef<{ callId: string; key: string } | null>(null)
   const statusRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (incomingFlashNotice !== 'call_deleted' || sessionQuery.isPending) return
+    const timer = window.setTimeout(() => {
+      // Announced by the live region only. Focus stays on the heading, or it would be read twice.
+      setStatusMessage(t('calls.deletedSuccess'))
+      void navigate(location.pathname, { replace: true, state: null })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [incomingFlashNotice, location.pathname, navigate, sessionQuery.isPending, t])
 
   useEffect(() => {
     if (statusMessage && statusFocusCount > 0) {
@@ -161,12 +175,32 @@ export function CallsListScreen() {
     [allCalls],
   )
 
+  // Keep the polite status live region mounted while empty so screen readers announce text inserted into it.
+  const statusBanner = (
+    <div
+      ref={statusRef}
+      tabIndex={-1}
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      data-testid="calls-live-status"
+      className={
+        statusMessage
+          ? 'ca-card mt-4 rounded-2xl border border-action/40 bg-surface p-3.5 text-sm font-semibold text-ink'
+          : 'sr-only'
+      }
+    >
+      {statusMessage ?? ''}
+    </div>
+  )
+
   if (sessionQuery.isPending) {
     return (
       <div className="mx-auto max-w-[680px] px-5 pt-5">
         <h1 tabIndex={-1} data-route-loading="true" className="m-0">
           {t('calls.heading')}
         </h1>
+        {statusBanner}
         <p className="mt-4 text-base text-ink-secondary">{t('calls.loading')}</p>
       </div>
     )
@@ -178,6 +212,7 @@ export function CallsListScreen() {
         <h1 tabIndex={-1} className="m-0">
           {t('calls.heading')}
         </h1>
+        {statusBanner}
         <div className="mt-5">
           <ErrorNotice
             title={t('calls.errorTitle')}
@@ -197,6 +232,7 @@ export function CallsListScreen() {
         <h1 tabIndex={-1} className="m-0">
           {t('calls.heading')}
         </h1>
+        {statusBanner}
         <div className="mt-5">
           <EmptyState
             image={emptyCalls}
@@ -319,17 +355,7 @@ export function CallsListScreen() {
         {t('calls.heading')}
       </h1>
 
-      {statusMessage ? (
-        <div
-          ref={statusRef}
-          tabIndex={-1}
-          role="status"
-          aria-live="polite"
-          className="ca-card mt-4 rounded-2xl border border-action/40 bg-surface p-3.5 text-sm font-semibold text-ink"
-        >
-          {statusMessage}
-        </div>
-      ) : null}
+      {statusBanner}
 
       {actionError ? (
         <div className="mt-4">

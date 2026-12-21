@@ -1,28 +1,60 @@
-import { TOPICS, type Language, type Preferences, type Topic } from '@callahead/contract'
-import { useMutation } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import {
+  TOPICS,
+  type Language,
+  type Preferences,
+  type SessionResponse,
+  type Topic,
+} from '@callahead/contract'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router'
 import {
   ApiError,
   buildSignInPath,
   DEFAULT_PREFERENCES,
+  deleteAccount,
   getAuthEpoch,
+  getCsrfToken,
+  getSession,
   getSessionScope,
+  queryKeys,
+  refreshSession,
   savePreferences,
+  setCsrfToken,
   useSessionQuery,
 } from '../../api'
+import { useCallSessionMemory } from '../../app/CallSessionMemoryContext'
+import { useExploreState } from '../../app/ExploreStateContext'
 import { usePreferences } from '../../app/PreferencesContext'
+import {
+  clearPrivateClientState,
+  DELETE_ACCOUNT_MUTATION_KEY,
+} from '../../app/privateStateCleanup'
 import { formatLanguageName, hasSevereAllergyTopic, topicsByGroup } from '../../lib/format'
-import { Button, CheckboxRow, Dialog, ErrorNotice, InfoIcon, LinkButton } from '../../ui'
+import {
+  Button,
+  CheckboxRow,
+  Dialog,
+  ErrorNotice,
+  InfoIcon,
+  LinkButton,
+} from '../../ui'
 
 import { AccountLine } from '../../app/AppShell'
 import { TopicIcon, SectionBand } from '../../ui'
 export function PreferencesScreen() {
   const { t } = useTranslation()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { clearAll } = useCallSessionMemory()
+  const { resetPrivateExploreState } = useExploreState()
   const sessionQuery = useSessionQuery()
   const session = sessionQuery.data
   const sessionScope = getSessionScope(session)
   const user = session?.user ?? null
+  const canDeleteAccount = Boolean(user && !user.isDemo)
+  const deleteAccountCancelRef = useRef<HTMLButtonElement>(null)
 
   const {
     displayPrefs,
@@ -40,8 +72,13 @@ export function PreferencesScreen() {
   const [readingLang, setReadingLang] = useState<Language>('en-GB')
   const [hydratedScope, setHydratedScope] = useState<string | null>(null)
   const [clearDialogOpen, setClearDialogOpen] = useState(false)
+  const [deleteAccountDialogOpen, setDeleteAccountDialogOpen] = useState(false)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<{
+    message: string
+    requiresSignIn: boolean
+  } | null>(null)
+  const [deleteAccountError, setDeleteAccountError] = useState<{
     message: string
     requiresSignIn: boolean
   } | null>(null)
@@ -150,6 +187,125 @@ export function PreferencesScreen() {
         return
       }
       setSaveError({ message: t('preferences.saveError'), requiresSignIn: false })
+    },
+  })
+
+  const deleteAccountMutation = useMutation({
+    mutationKey: DELETE_ACCOUNT_MUTATION_KEY,
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async (startedEpoch: number) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('offline')
+      }
+      if (!getCsrfToken()) {
+        await refreshSession()
+      }
+      await deleteAccount()
+      return startedEpoch
+    },
+    onMutate: () => {
+      setDeleteAccountError(null)
+      setStatusMessage(null)
+    },
+    onSuccess: async (startedEpoch) => {
+      if (getAuthEpoch() !== startedEpoch) return
+      setDeleteAccountDialogOpen(false)
+      setCsrfToken(null)
+      clearPrivateClientState(queryClient, {
+        clearCallMemory: clearAll,
+        resetExplore: resetPrivateExploreState,
+      })
+      const epochAfterDelete = getAuthEpoch()
+
+      queryClient.setQueryData<SessionResponse>(queryKeys.session(), (current) => {
+        if (!current) return current
+        return {
+          ...current,
+          user: null,
+          activeCallId: null,
+          calling: {
+            allowed: false,
+            reason: 'sign_in_required',
+            quota: null,
+          },
+        }
+      })
+
+      try {
+        const guestSession = await getSession()
+        if (getAuthEpoch() === epochAfterDelete) {
+          queryClient.setQueryData(queryKeys.session(), guestSession)
+        }
+      } catch {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
+      }
+
+      void navigate('/', { replace: true, state: { flashNotice: 'account_deleted' } })
+    },
+    onError: (error, startedEpoch) => {
+      if (getAuthEpoch() !== startedEpoch) return
+      setDeleteAccountDialogOpen(false)
+      if (
+        (error instanceof Error && error.message === 'offline') ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
+        setDeleteAccountError({ message: t('errors.offlineBody'), requiresSignIn: false })
+        return
+      }
+      if (error instanceof ApiError) {
+        if (error.status === 401 || error.code === 'sign_in_required') {
+          setDeleteAccountError({ message: t('errors.signInRequired'), requiresSignIn: true })
+          return
+        }
+        if (error.status === 403 || error.code === 'not_allowed') {
+          setDeleteAccountError({
+            message: error.sessionRefreshed
+              ? t('errors.sessionRefreshedRetry')
+              : t('errors.forbidden'),
+            requiresSignIn: false,
+          })
+          return
+        }
+        if (error.status === 409 || error.code === 'conflict') {
+          setDeleteAccountError({
+            message: t('preferences.deleteAccountConflictError'),
+            requiresSignIn: false,
+          })
+          return
+        }
+        setDeleteAccountError({
+          message: t('preferences.deleteAccountError'),
+          requiresSignIn: false,
+        })
+        return
+      }
+      if (error instanceof TypeError) {
+        setDeleteAccountError({
+          message: t('errors.connectionFailedBody'),
+          requiresSignIn: false,
+        })
+        return
+      }
+      setDeleteAccountError({
+        message: t('preferences.deleteAccountError'),
+        requiresSignIn: false,
+      })
+    },
+    onSettled: (_data, error) => {
+      if (!error) {
+        queueMicrotask(() => {
+          const cache = queryClient.getMutationCache()
+          for (const m of cache.getAll()) {
+            if (
+              m.options.mutationKey?.[0] === DELETE_ACCOUNT_MUTATION_KEY[0] &&
+              m.options.mutationKey?.[1] === DELETE_ACCOUNT_MUTATION_KEY[1]
+            ) {
+              cache.remove(m)
+            }
+          }
+        })
+      }
     },
   })
 
@@ -507,6 +663,48 @@ export function PreferencesScreen() {
         ) : null}
       </section>
 
+      {/* Delete account: only for signed-in non-demo accounts */}
+      {canDeleteAccount ? (
+        <section aria-labelledby="delete-account-heading" className="mt-8 space-y-3">
+          <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
+            <h2 id="delete-account-heading" className="m-0">
+              {t('preferences.deleteAccountHeading')}
+            </h2>
+          </div>
+
+          {deleteAccountError ? (
+            <ErrorNotice
+              title={t('preferences.deleteAccountErrorTitle')}
+              message={deleteAccountError.message}
+              action={
+                deleteAccountError.requiresSignIn ? (
+                  <LinkButton to={buildSignInPath('/preferences')} variant="primary">
+                    {t('common.signIn')}
+                  </LinkButton>
+                ) : undefined
+              }
+            />
+          ) : null}
+
+          <div className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-4">
+            <p className="m-0 text-sm text-ink-secondary">{t('preferences.deleteAccountHint')}</p>
+            <div>
+              <Button
+                variant="secondary"
+                aria-disabled={deleteAccountMutation.isPending || undefined}
+                onClick={() => {
+                  if (deleteAccountMutation.isPending) return
+                  setDeleteAccountError(null)
+                  setDeleteAccountDialogOpen(true)
+                }}
+              >
+                {t('preferences.deleteAccountButton')}
+              </Button>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
       <Dialog
         open={clearDialogOpen}
         title={t('preferences.clearDialogTitle')}
@@ -531,6 +729,41 @@ export function PreferencesScreen() {
         <p className="m-0 text-base text-ink">
           {user ? t('preferences.clearDialogBodySignedIn') : t('preferences.clearDialogBodyGuest')}
         </p>
+      </Dialog>
+
+      <Dialog
+        open={deleteAccountDialogOpen}
+        title={t('preferences.deleteAccountDialogTitle')}
+        dismissible={!deleteAccountMutation.isPending}
+        initialFocusRef={deleteAccountCancelRef}
+        onClose={() => {
+          if (!deleteAccountMutation.isPending) {
+            setDeleteAccountDialogOpen(false)
+          }
+        }}
+        footer={
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-end">
+            <Button
+              ref={deleteAccountCancelRef}
+              variant="secondary"
+              disabled={deleteAccountMutation.isPending}
+              onClick={() => setDeleteAccountDialogOpen(false)}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleteAccountMutation.isPending}
+              onClick={() => deleteAccountMutation.mutate(getAuthEpoch())}
+            >
+              {deleteAccountMutation.isPending
+                ? t('preferences.deletingAccountButton')
+                : t('preferences.deleteAccountConfirmButton')}
+            </Button>
+          </div>
+        }
+      >
+        <p className="m-0 text-base text-ink">{t('preferences.deleteAccountDialogBody')}</p>
       </Dialog>
     </div>
   )

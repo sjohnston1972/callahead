@@ -4,6 +4,7 @@ import { TOPICS, type BranchCard, type SearchRequest, type Topic } from '@callah
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useLocation, useNavigate } from 'react-router'
 import {
   ApiError,
   buildSignInPath,
@@ -42,6 +43,9 @@ export function ExploreScreen() {
   const [locationSlot, setLocationSlot] = useState<HTMLElement | null>(null)
   useLayoutEffect(() => setLocationSlot(document.getElementById('location-slot')), [])
   const { t, i18n } = useTranslation()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const incomingFlashNotice = (location.state as { flashNotice?: string } | null)?.flashNotice
   const {
     state,
     setLocation,
@@ -57,7 +61,22 @@ export function ExploreScreen() {
     resetCount,
   } = useExploreState()
   const { savedNeeds } = usePreferences()
-  const [introOpen, setIntroOpen] = useState(() => !isIntroSeen())
+  const [accountDeletedNotice, setAccountDeletedNotice] = useState<string | null>(null)
+  const accountDeletedRef = useRef<HTMLDivElement>(null)
+  const [introOpen, setIntroOpen] = useState(
+    () => !isIntroSeen() && incomingFlashNotice !== 'account_deleted',
+  )
+  useEffect(() => {
+    if (incomingFlashNotice !== 'account_deleted') return
+    setIntroOpen(false)
+    const timer = window.setTimeout(() => {
+      // Announced by the live region only, so that it is not read twice.
+      setAccountDeletedNotice(t('auth.accountDeleted'))
+      void navigate(location.pathname, { replace: true, state: null })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [incomingFlashNotice, location.pathname, navigate, t])
+
   // First explain the app, then let the browser ask for the location.
   useEffect(() => {
     if (!introOpen) findStartLocation()
@@ -382,6 +401,23 @@ export function ExploreScreen() {
 
         {locationSlot && createPortal(locationButton, locationSlot)}
         {!locationSlot && locationButton}
+      </div>
+
+      {/* Persistent polite status region kept mounted while empty so deletion notice is announced */}
+      <div
+        ref={accountDeletedRef}
+        tabIndex={-1}
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="account-deleted-status"
+        className={
+          accountDeletedNotice
+            ? 'ca-card mt-2 mb-3 rounded-2xl border border-action/40 bg-surface px-4 py-3 text-sm font-semibold text-ink'
+            : 'sr-only'
+        }
+      >
+        {accountDeletedNotice ?? ''}
       </div>
 
       {/* Opens the short questions that set the filters */}

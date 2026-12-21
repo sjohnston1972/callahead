@@ -1,6 +1,8 @@
 import {
   API_BASE,
   BookingAnswerRequestSchema,
+  CorrectionRequestSchema,
+  CorrectionSchema,
   CSRF_HEADER,
   DemoCodeRequestSchema,
   FollowUpRequestSchema,
@@ -37,6 +39,8 @@ import {
   answerMockBookingOffer,
   createMockCall,
   createMockDemoCall,
+  deleteMockCall,
+  deleteMockCallsForUser,
   getActiveMockCallId,
   getExistingStartCallResponse,
   getMockCallSnapshot,
@@ -73,11 +77,13 @@ const MAGIC_LINK_IP_LIMIT = 10
 const DEMO_PER_NUMBER_DAILY_LIMIT = 5
 const DEMO_TOTAL_DAILY_LIMIT = 50
 const DEMO_CODE_MAX_ATTEMPTS = 5
+const CORRECTIONS_HOURLY_LIMIT = 5
+const CORRECTIONS_WINDOW_SECONDS = 3600
 
 /**
- * Matches apps/worker/src/api/common.ts screenContact(..., 'report') verbatim:
+ * Matches apps/worker/src/api/common.ts screenContact(text, kind) verbatim:
  * strips invisible format characters, removes legitimate dates before checking
- * for 7+ digit phone numbers, and screens each text field individually.
+ * for 7+ digit phone numbers, and applies the 'report' or 'correction' domain rule.
  */
 const MOCK_PHOTO_FILES: Record<string, URL> = {
   'lisbon-casa-lima': new URL('./photos/casa-lima.webp', import.meta.url),
@@ -87,15 +93,19 @@ const MOCK_PHOTO_FILES: Record<string, URL> = {
   'lisbon-mouraria': new URL('./photos/mouraria.webp', import.meta.url),
 }
 
-function containsContactInfo(text: string): boolean {
+function containsContactInfo(text: string, kind: 'report' | 'correction' = 'report'): boolean {
   const normalized = text.normalize('NFKC').replace(/\p{Cf}/gu, '')
   const withoutDates = normalized.replace(
     /\b(?:\d{4}-\d\d-\d\d|\d{1,2}[/.-]\d{1,2}[/.-](?:\d{4}|\d\d))\b/g,
     ' ',
   )
+  const domain =
+    kind === 'report'
+      ? /[\p{L}\d-]+[.\u3002]\p{L}{2,}/u
+      : /[\p{L}\d-]+[.\u3002](?!\p{Lu}\p{Ll}+\b)\p{L}{2,}/u
   return (
     /@|https?:|www\.|:\/\//iu.test(normalized) ||
-    /[\p{L}\d-]+[.。]\p{L}{2,}/u.test(normalized) ||
+    domain.test(normalized) ||
     /(?:\p{Nd}[\s().+\p{Pd}/]*){7}/u.test(withoutDates)
   )
 }
@@ -1026,6 +1036,22 @@ export const handlers = [
       return HttpResponse.json({ status: 'no_website' }, { status: 202 })
     }
 
+    const mockRetryAfter = (globalThis as { __CALLAHEAD_MOCK_CHECK_RETRY_AFTER__?: number })
+      .__CALLAHEAD_MOCK_CHECK_RETRY_AFTER__
+    if (mockRetryAfter && mockRetryAfter > 0) {
+      record.detail = {
+        ...record.detail,
+        website: {
+          ...record.detail.website,
+          status: 'could_not_check',
+        },
+      }
+      return HttpResponse.json(
+        { status: 'could_not_check', retryAfter: mockRetryAfter },
+        { status: 202 },
+      )
+    }
+
     // Transition to checking; subsequent GET polls will resolve it.
     pollCounts.set(id, 0)
     if (!record.resolvedCheck) {
@@ -1048,6 +1074,93 @@ export const handlers = [
     }
 
     return HttpResponse.json({ status: 'checking' }, { status: 202 })
+  }),
+
+  http.post(`${API_BASE}/restaurants/:id/corrections`, async ({ params, request }) => {
+    const rejected = requireValidSessionAndCsrf(request)
+    if (rejected) return rejected
+
+    const retry = consumeRateLimitWindow(
+      'corrections',
+      'mock-ip',
+      CORRECTIONS_HOURLY_LIMIT,
+      CORRECTIONS_WINDOW_SECONDS,
+    )
+    if (retry !== null) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'rate_limited',
+            message: 'Too many error reports sent. Please wait before trying again.',
+            retryAfterSeconds: retry,
+          },
+        },
+        { status: 429, headers: { 'Retry-After': String(retry) } },
+      )
+    }
+
+    const id = String(params.id ?? '')
+    const record = findBranchRecord(id)
+    if (!record) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'Restaurant not found.' } },
+        { status: 404 },
+      )
+    }
+
+    const rawBody: unknown = await request.json().catch(() => null)
+    const parsed = CorrectionRequestSchema.safeParse(rawBody)
+    if (!parsed.success) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: parsed.error.issues[0]?.message ?? 'Invalid correction report.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    if (containsContactInfo(parsed.data.text, 'correction')) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Do not include contact details or links.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    const { targetType, targetId } = parsed.data
+    const validTarget =
+      targetType === 'report'
+        ? record.detail.reports.some((r) => r.id === targetId)
+        : targetType === 'website_claim'
+          ? record.detail.website.claims.some((c) => c.id === targetId)
+          : targetId === undefined || targetId === id
+    if (!validTarget) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Selected target does not belong to this restaurant.',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    const correction = CorrectionSchema.parse({
+      ...parsed.data,
+      id: generateClientId('corr'),
+      createdAt: nowIsoUtc(),
+    })
+
+    // Reports stay hidden in v1 and are not added to the public branch page.
+    return HttpResponse.json(correction, { status: 201 })
   }),
 
   // ---------- Calls ----------
@@ -1504,6 +1617,138 @@ export const handlers = [
         Date: new Date().toUTCString(),
       },
     })
+  }),
+
+  http.delete(`${API_BASE}/calls/:id`, ({ params, request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const owner = currentOwner()
+    if (!owner) {
+      return HttpResponse.json(
+        { error: { code: 'sign_in_required', message: 'Sign in to delete a call.' } },
+        { status: 401 },
+      )
+    }
+
+    const callId = String(params.id ?? '')
+    const result = deleteMockCall(callId, owner)
+    if (result.conflict) {
+      return HttpResponse.json(
+        { error: { code: 'conflict', message: 'Cannot delete a call that has not ended.' } },
+        { status: 409 },
+      )
+    }
+    if (!result.deleted) {
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'Call not found.' } },
+        { status: 404 },
+      )
+    }
+
+    for (const [previewId, preview] of [...previews.entries()]) {
+      if (preview.callId === callId) {
+        previews.delete(previewId)
+      }
+    }
+
+    for (const [reportId, meta] of [...publishedReports.entries()]) {
+      if (meta.callId === callId) {
+        publishedReports.delete(reportId)
+        const branchRecord = findBranchRecord(meta.branchId)
+        if (branchRecord) {
+          branchRecord.detail = {
+            ...branchRecord.detail,
+            reports: branchRecord.detail.reports.filter((r) => r.id !== reportId),
+          }
+        }
+      }
+    }
+    if (result.reportId && result.branchId) {
+      const branchRecord = findBranchRecord(result.branchId)
+      if (branchRecord) {
+        branchRecord.detail = {
+          ...branchRecord.detail,
+          reports: branchRecord.detail.reports.filter((r) => r.id !== result.reportId),
+        }
+      }
+    }
+
+    return new HttpResponse(null, { status: 204 })
+  }),
+
+  http.delete(`${API_BASE}/account`, ({ request }) => {
+    const csrfError = requireValidSessionAndCsrf(request)
+    if (csrfError) return csrfError
+
+    const authError = requireSignedIn()
+    if (authError) return authError
+
+    const owner = currentOwner()
+    if (!owner) {
+      return HttpResponse.json(
+        { error: { code: 'sign_in_required', message: 'Sign in to delete your account.' } },
+        { status: 401 },
+      )
+    }
+    if (owner.isDemo) {
+      return HttpResponse.json(
+        { error: { code: 'not_allowed', message: 'The demo account cannot be deleted.' } },
+        { status: 403 },
+      )
+    }
+    if (getActiveMockCallId(owner)) {
+      return HttpResponse.json(
+        { error: { code: 'conflict', message: 'Cannot delete account while a call is active.' } },
+        { status: 409 },
+      )
+    }
+
+    const deletedCalls = deleteMockCallsForUser(owner.userId)
+    for (const item of deletedCalls) {
+      if (item.reportId) {
+        const branchRecord = findBranchRecord(item.branchId)
+        if (branchRecord) {
+          branchRecord.detail = {
+            ...branchRecord.detail,
+            reports: branchRecord.detail.reports.filter((r) => r.id !== item.reportId),
+          }
+        }
+      }
+    }
+
+    for (const [reportId, meta] of [...publishedReports.entries()]) {
+      if (meta.ownerUserId === owner.userId) {
+        publishedReports.delete(reportId)
+        const branchRecord = findBranchRecord(meta.branchId)
+        if (branchRecord) {
+          branchRecord.detail = {
+            ...branchRecord.detail,
+            reports: branchRecord.detail.reports.filter((r) => r.id !== reportId),
+          }
+        }
+      }
+    }
+
+    for (const [previewId, preview] of [...previews.entries()]) {
+      if (preview.userId === owner.userId) {
+        previews.delete(previewId)
+      }
+    }
+
+    userPreferences.delete(preferencesKeyForOwner(owner))
+
+    sessionOverrides = {
+      ...sessionOverrides,
+      signedIn: false,
+      isDemo: false,
+    }
+    browserSessionId = generateClientId('sess')
+    rotateCsrfToken()
+    return new HttpResponse(null, { status: 204 })
   }),
 
   http.get(`${API_BASE}/calls/:id/events`, ({ params, request }) => {
