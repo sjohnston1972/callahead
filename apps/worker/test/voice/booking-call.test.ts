@@ -895,10 +895,26 @@ describe('what the second review found', () => {
     expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'deposit' })
   })
 
-  it('does not count talk about money before the yes as a deposit request (#27)', async () => {
+  it('counts a card asked for while the diner decides (#27)', async () => {
     const { call, offerId } = await offered()
+    turns.push({ text: 'Of course.' })
+    await call.staffSay('We would need a card number for that.')
+    turns.push(ASK)
+    await tap(call, offerId)
+    await vi.waitFor(() => expect(call.spoken()).toContain(LAST))
+    const deposit = { text: 'Then there is no booking, please do not keep the table. Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'deposit' } }] }
+    turns.push(deposit, { text: 'Goodbye.' })
+    await call.staffSay('So, what do you think?')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'deposit' })
+  })
+
+  it('does not count talk about money before the offer as a deposit request (#27)', async () => {
+    const call = await connected()
     turns.push({ text: 'Good to know.' })
     await call.staffSay('You can pay by card, by the way.')
+    turns.push(HOLD)
+    await call.staffSay('Yes, no problem.')
+    const offerId = (await until(call, 'offered')).offer?.id ?? ''
     turns.push(ASK)
     await tap(call, offerId)
     await vi.waitFor(() => expect(call.spoken()).toContain(LAST))

@@ -73,12 +73,14 @@ it('knows more ways to say the number of people (#31)', () => {
   for (const text of ['para um jantar', 'pour un dîner', 'para una cena', 'for one moment']) expect(namesPeople(text, 1), text).toBe(false)
   expect(namesPeople('a table for 5 May at 8 pm', 5)).toBe(false)
   expect(namesPeople('for 9/1', 9)).toBe(false)
+  for (const [text, n] of [['pour 2 février', 2], ['para 3 de março', 3], ['pour 8 décembre', 8]] as const) expect(namesPeople(text, n), text).toBe(false)
+  expect(namesPeople('dois adultos', 2)).toBe(true)
 })
 
 it('knows when staff ask for money (#27)', () => {
   for (const text of ['We need a deposit.', 'We take deposits for groups.', 'Can I take a card number?', 'precisamos de um depósito', 'precisamos de um deposito',
     'o cartao de credito', 'necesitamos una tarjeta', 'cobramos 10 euros por persona', 'un acompte de 20 euros', 'une empreinte bancaire',
-    'il faut régler 20 euros', 'a booking fee of £5', 'prepayment is required', 'pedimos un anticipo', 'there is a cancellation charge'])
+    'il faut régler 20 euros', 'a booking fee of £5', 'prepayment is required', 'pedimos un anticipo', 'there is a cancellation charge', 'you will need to pay when you book', 'es prepago', 'deixar sinal', 'des frais d’annulation'])
     expect(asksForMoney(text), text).toBe(true)
   for (const text of ['o sinal está mau', 'la señal es mala', 'le poisson est très frais', 'free of charge', 'you can pay at the end, no problem', 'Let me check the book.', 'with caution'])
     expect(asksForMoney(text), text).toBe(false)

@@ -73,8 +73,8 @@ export type StoredBooking = Omit<Booking, keyof Terms> &
     askedToSayNo?: boolean
     /** The typed questions that we have told the model once to ask before the end: once for each question. */
     askedForQuestion?: string[] | boolean
-    /** How many lines the call had at the diner's first yes. Staff ask for a deposit after that. */
-    firstYes?: number
+    /** How many lines the call had when the first offer was shown. Staff ask for a deposit after that. */
+    firstOffer?: number
     /** What the agent reported. */
     told?: 'agreed' | BookingReason
     askedForResult?: boolean
@@ -362,7 +362,7 @@ export class BookingDesk {
     }
     // Issue #27: a vague answer is no table, not a deposit. The checks above ran on what the agent said;
     // only the reason that the diner sees changes.
-    const paid = call.transcript.slice(booking.firstYes ?? 0).some(({ speaker, text }) => speaker === 'staff' && asksForMoney(text))
+    const paid = call.transcript.slice(booking.firstOffer ?? 0).some(({ speaker, text }) => speaker === 'staff' && asksForMoney(text))
     booking.told = input.data.result === 'deposit' && !paid ? 'full' : input.data.result
     if (booking.told !== 'agreed') Object.assign(booking, { status: 'not_booked', reason: booking.told })
     this.host.changed()
@@ -432,6 +432,7 @@ export class BookingDesk {
     booking.asked = questions.map(({ key }) => key)
     booking.shown = structuredClone(Object.fromEntries(questions.flatMap(({ key, draft }) => (draft ? [[key, draft]] : []))))
     booking.seen = this.host.lines()
+    booking.firstOffer ??= booking.seen
     booking.shownAt = ready ? this.host.lines() : undefined
     booking.offer = {
       id: crypto.randomUUID(),
@@ -489,7 +490,6 @@ export class BookingDesk {
       booking.before = booking.shown ?? {}
       this.compare(call)
       booking.since = this.host.lines()
-      booking.firstYes ??= booking.since
       delete booking.previous
       delete booking.staffReplied
       delete booking.askedForQuestion
