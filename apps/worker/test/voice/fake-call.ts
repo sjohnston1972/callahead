@@ -51,6 +51,7 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
       put: async (key: string, value: unknown) => void disk.set(key, structuredClone(value)),
       delete: async (key: string) => disk.delete(key),
       setAlarm: async (at: number) => void (alarmAt = at),
+      deleteAlarm: async () => void (alarmAt = undefined),
       deleteAll: async () => disk.clear(),
       list: async ({ prefix }: { prefix: string }) =>
         new Map([...disk].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b))),

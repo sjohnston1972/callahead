@@ -2,7 +2,7 @@
 import type { Finding } from '@callahead/contract'
 import { describe, expect, it } from 'vitest'
 import { clockExists } from '../../src/voice/times'
-import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, namesTime, otherTimes, tableInWords } from '../../src/voice/booking'
+import { asksForMoney, bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, namesPeople, namesTime, otherTimes, tableInWords } from '../../src/voice/booking'
 import { RESULT_WORDS } from '../../src/voice/phrases'
 import { labelRemover } from '../../src/voice/agent'
 import { beforeSecrets, fill, heardOf, hide, secretsOf } from '../../src/voice/placeholders'
@@ -58,6 +58,32 @@ it('knows if a sentence names the day', () => {
     expect(namesDay(text, '2027-01-02')).toBe(false)
   }
   for (const text of ['para 2 de enero', 'for 2 Jan.', 'pour 2 février', 'para 2 de março', 'for 2 December']) expect(namesDay(text, text.includes('ec') ? '2027-12-02' : text.includes('é') || text.includes('ç') ? '2027-02-02' : '2027-01-02')).toBe(true)
+})
+
+it('knows when the number of people was said (#31)', () => {
+  for (const text of ['15 January at 20:00 for 2, under [NAME].', 'a table for two', 'para duas pessoas', 'mesa de 2 às 20h', 'deux personnes le 15', '2 people at 8 pm', 'pour 2.'])
+    expect(namesPeople(text, 2), text).toBe(true)
+  for (const text of ['15 January at 20:00 under [NAME].', 'for 2 January', 'at 20:00', 'for 2 pm', 'for 12 people', 'a table for 3', 'for 2:30'])
+    expect(namesPeople(text, 2), text).toBe(false)
+})
+
+it('knows more ways to say the number of people (#31)', () => {
+  for (const text of ['deux couverts', 'the two of us', 'dos personas', 'duas pessoas']) expect(namesPeople(text, 2), text).toBe(true)
+  for (const text of ['Uma pessoa, dia 15', 'Reserva de una persona', 'une personne', 'for 1']) expect(namesPeople(text, 1), text).toBe(true)
+  for (const text of ['para um jantar', 'pour un dîner', 'para una cena', 'for one moment']) expect(namesPeople(text, 1), text).toBe(false)
+  expect(namesPeople('a table for 5 May at 8 pm', 5)).toBe(false)
+  expect(namesPeople('for 9/1', 9)).toBe(false)
+  for (const [text, n] of [['pour 2 février', 2], ['para 3 de março', 3], ['pour 8 décembre', 8]] as const) expect(namesPeople(text, n), text).toBe(false)
+  expect(namesPeople('dois adultos', 2)).toBe(true)
+})
+
+it('knows when staff ask for money (#27)', () => {
+  for (const text of ['We need a deposit.', 'We take deposits for groups.', 'Can I take a card number?', 'precisamos de um depósito', 'precisamos de um deposito',
+    'o cartao de credito', 'necesitamos una tarjeta', 'cobramos 10 euros por persona', 'un acompte de 20 euros', 'une empreinte bancaire',
+    'il faut régler 20 euros', 'a booking fee of £5', 'prepayment is required', 'pedimos un anticipo', 'there is a cancellation charge', 'you will need to pay when you book', 'es prepago', 'deixar sinal', 'des frais d’annulation'])
+    expect(asksForMoney(text), text).toBe(true)
+  for (const text of ['o sinal está mau', 'la señal es mala', 'le poisson est très frais', 'free of charge', 'you can pay at the end, no problem', 'Let me check the book.', 'with caution'])
+    expect(asksForMoney(text), text).toBe(false)
 })
 
 it('tells morning from evening when the words do', () => {

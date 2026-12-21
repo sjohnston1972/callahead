@@ -62,3 +62,15 @@ export async function endCall(env: Env, callId: string): Promise<CallState | nul
   const reply = await post(env, callId, 'end', {})
   return reply.ok ? (await reply.json<{ state: CallState }>()).state : null
 }
+
+/**
+ * Deletes what the call keeps itself: captions, the call log and its state. Safe to repeat.
+ * "busy": the call has not ended yet, so nothing was deleted.
+ */
+export async function eraseCall(env: Env, callId: string): Promise<'erased' | 'busy'> {
+  const reply = await post(env, callId, 'erase', {})
+  if (reply.status === 409) return 'busy'
+  // 404: unknown, or already deleted.
+  if (reply.ok || reply.status === 404) return 'erased'
+  throw new Error(`Erase failed: ${reply.status}`)
+}

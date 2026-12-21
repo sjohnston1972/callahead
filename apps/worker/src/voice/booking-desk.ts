@@ -11,7 +11,7 @@ import {
 } from '@callahead/contract'
 import type Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
-import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, namesTime, otherTimes, tableInWords, type Terms } from './booking'
+import { bookingResult, cannotOffer, concerns, asksForMoney, gotWorse, newWarnings, namesDay, namesPeople, namesTime, otherTimes, tableInWords, type Terms } from './booking'
 import { RESULT_WORDS } from './phrases'
 import { type Secrets, secretsOf } from './placeholders'
 import type { BookingCheck, QuestionToCheck, TranscriptLine } from './review'
@@ -71,8 +71,10 @@ export type StoredBooking = Omit<Booking, keyof Terms> &
     askedForOther?: boolean
     /** We have told the model once that staff must hear that there is no booking. */
     askedToSayNo?: boolean
-    /** We have told the model once that a typed question comes before the end. */
-    askedForQuestion?: boolean
+    /** The typed questions that we have told the model once to ask before the end: once for each question. */
+    askedForQuestion?: string[] | boolean
+    /** How many lines the call had when the first offer was shown. Staff ask for a deposit after that. */
+    firstOffer?: number
     /** What the agent reported. */
     told?: 'agreed' | BookingReason
     askedForResult?: boolean
@@ -109,6 +111,8 @@ export type Host = {
   timeLeft(): number
   /** The diner typed a question that staff have not heard yet. */
   questionWaiting(): boolean
+  /** The ids of those questions. */
+  questionsWaiting(): string[]
   lines(): number
   /** Saves, and shows the diner. */
   changed(status?: string): void
@@ -282,12 +286,12 @@ export class BookingDesk {
   /**
    * What staff have heard from us since the diner's last yes. An interrupted line keeps only what they heard.
    * The note above changes with it. With the same note in every turn, the agent asked for the same thing again and again.
-   * A read-back has the name, the day and the time. "It's [NAME]" or "the 8 pm one for [NAME]" may only answer a question of staff.
+   * A read-back has the name, the day, the time and the number of people. "It's [NAME]" or "the 8 pm one for [NAME]" may only answer a question of staff.
    */
   private heard({ booking, transcript }: BookingCall & { booking: StoredBooking }): 'nothing' | 'request' | 'read_back' {
     const named = transcript.slice(booking.since ?? 0).filter(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]'))
     if (!named.length) return 'nothing'
-    return named.slice(1).some(({ text }) => namesTime(text, booking.time) && namesDay(text, booking.date)) ? 'read_back' : 'request'
+    return named.slice(1).some(({ text }) => namesTime(text, booking.time) && namesDay(text, booking.date) && namesPeople(text, booking.partySize)) ? 'read_back' : 'request'
   }
 
   /** A time that staff or we named last, and that the diner has not said yes to. Nobody may book that for them. */
@@ -350,11 +354,16 @@ export class BookingDesk {
       return `You asked staff for ${other}, but the customer has said yes only to ${booking.time}. Say that you must ask the customer first, ask staff to hold, and call propose_change with that time in the same turn.`
     }
     // The last check, because the ones above look at what was said last. Once only: if the question was asked without its label, we cannot see that, and the booking must go on.
-    if (input.data.result === 'agreed' && this.host.questionWaiting() && !booking.askedForQuestion) {
-      booking.askedForQuestion = true
+    const asked = Array.isArray(booking.askedForQuestion) ? booking.askedForQuestion : []
+    const waiting = this.host.questionsWaiting()
+    if (input.data.result === 'agreed' && waiting.some((id) => !asked.includes(id))) {
+      booking.askedForQuestion = [...asked, ...waiting]
       return 'Not yet: the customer has just typed a question. Ask staff that first.'
     }
-    booking.told = input.data.result
+    // Issue #27: a vague answer is no table, not a deposit. The checks above ran on what the agent said;
+    // only the reason that the diner sees changes.
+    const paid = call.transcript.slice(booking.firstOffer ?? 0).some(({ speaker, text }) => speaker === 'staff' && asksForMoney(text))
+    booking.told = input.data.result === 'deposit' && !paid ? 'full' : input.data.result
     if (booking.told !== 'agreed') Object.assign(booking, { status: 'not_booked', reason: booking.told })
     this.host.changed()
     return undefined
@@ -423,6 +432,7 @@ export class BookingDesk {
     booking.asked = questions.map(({ key }) => key)
     booking.shown = structuredClone(Object.fromEntries(questions.flatMap(({ key, draft }) => (draft ? [[key, draft]] : []))))
     booking.seen = this.host.lines()
+    booking.firstOffer ??= booking.seen
     booking.shownAt = ready ? this.host.lines() : undefined
     booking.offer = {
       id: crypto.randomUUID(),

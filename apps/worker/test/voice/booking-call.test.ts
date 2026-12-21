@@ -352,6 +352,15 @@ describe('after the tap', () => {
     expect(lastNote()).toContain('in this turn')
   })
 
+  it('needs the number of people in the read-back (#31)', async () => {
+    const { call } = await booked()
+    turns.push({ text: 'So Friday the 15th at 8 pm, [NAME]. Is that right?' })
+    await call.staffSay('Yes, that works.')
+    turns.push({ text: 'And that is for two people.' })
+    await call.staffSay('Yes, that is right.')
+    expect(lastNote()).not.toContain('you have already read the booking back')
+  })
+
   it('does not take a repeated name for the read-back', async () => {
     const { call } = await booked()
     turns.push({ text: "It's [NAME]." })
@@ -427,6 +436,24 @@ describe('after the tap', () => {
     turns.push({ text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] }, { text: '[F1] Is the table near the toilet?' })
     await call.staffSay('Yes, that works.')
     expect(JSON.stringify(requests.at(-1)?.messages)).toContain('Ask staff that first')
+    expect((await booking(call)).status).toBe('booking')
+  })
+
+  it('does not finish while a second typed question has not been asked (#31)', async () => {
+    const { call } = await booked()
+    await call.followUp('Is the table near the toilet?')
+    const finish = { text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] }
+    turns.push(finish, { text: '[F1] Is the table near the toilet?' })
+    await call.staffSay('Yes, that works.')
+    await vi.waitFor(() => expect(call.spoken()).toContain('Is the table near the toilet?'))
+    await call.voice('on')
+    await call.voice('off')
+    await call.followUp('Is there a high chair?', 'm2')
+    turns.push(finish, { text: '[F2] Is there a high chair?' })
+    const refusals = () => JSON.stringify(requests.at(-1)?.messages).split('Ask staff that first').length - 1
+    const before = refusals()
+    await call.staffSay('The toilet is close, yes.')
+    expect(refusals()).toBe(before + 1)
     expect((await booking(call)).status).toBe('booking')
   })
 
@@ -848,6 +875,60 @@ describe('what the second review found', () => {
     const full = { text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'full' } }] }
     turns.push(full, full, { text: 'Goodbye.' })
     await call.staffSay('We are full all week.')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'full' })
+  })
+
+  it('gives "deposit" as the reason when staff asked for a card (#27)', async () => {
+    const { call } = await booked()
+    const deposit = { text: 'Then the customer will ring you. Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'deposit' } }] }
+    turns.push(deposit, { text: 'Goodbye.' })
+    await call.staffSay('We need a card number to hold the table.')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'deposit' })
+  })
+
+  it('still tells staff not to keep the table when the deposit words are unusual (#27)', async () => {
+    const { call } = await booked()
+    const deposit = { tools: [{ tool: 'finish_booking', input: { result: 'deposit' } }] }
+    turns.push(deposit, { text: 'Then there is no booking, please do not keep the table. Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'deposit' } }] })
+    await call.staffSay('We take deposits for groups, can I take your cartao?')
+    expect(JSON.stringify(requests.at(-1)?.messages)).toContain('should not keep the table')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'deposit' })
+  })
+
+  it('counts a card asked for while the diner decides (#27)', async () => {
+    const { call, offerId } = await offered()
+    turns.push({ text: 'Of course.' })
+    await call.staffSay('We would need a card number for that.')
+    turns.push(ASK)
+    await tap(call, offerId)
+    await vi.waitFor(() => expect(call.spoken()).toContain(LAST))
+    const deposit = { text: 'Then there is no booking, please do not keep the table. Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'deposit' } }] }
+    turns.push(deposit, { text: 'Goodbye.' })
+    await call.staffSay('So, what do you think?')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'deposit' })
+  })
+
+  it('does not count talk about money before the offer as a deposit request (#27)', async () => {
+    const call = await connected()
+    turns.push({ text: 'Good to know.' })
+    await call.staffSay('You can pay by card, by the way.')
+    turns.push(HOLD)
+    await call.staffSay('Yes, no problem.')
+    const offerId = (await until(call, 'offered')).offer?.id ?? ''
+    turns.push(ASK)
+    await tap(call, offerId)
+    await vi.waitFor(() => expect(call.spoken()).toContain(LAST))
+    const deposit = { text: 'Then the customer will ring you. Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'deposit' } }] }
+    turns.push(deposit, deposit, { text: 'Goodbye.' })
+    await call.staffSay('Hmm, I am not sure, it is difficult tonight.')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'full' })
+  })
+
+  it('calls a vague answer no table, not a deposit (#27)', async () => {
+    const { call } = await booked()
+    const deposit = { text: 'Then the customer will ring you. Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'deposit' } }] }
+    turns.push(deposit, deposit, { text: 'Goodbye.' })
+    await call.staffSay('Hmm, I am not sure, it is difficult tonight.')
     expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'full' })
   })
 

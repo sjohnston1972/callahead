@@ -313,6 +313,7 @@ export class CallSession implements DurableObject {
       watching: () => this.events.watching,
       timeLeft: () => (this.call ? this.limit(this.call) - Date.now() : 0),
       questionWaiting: () => this.call?.followUps.some(({ status }) => status === 'accepted') === true,
+      questionsWaiting: () => this.call?.followUps.filter(({ status }) => status === 'accepted').map(({ messageId }) => messageId) ?? [],
       lines: () => this.call?.transcript.length ?? 0,
       changed: (status) => this.bookingChanged(status),
       speak: (words) => this.speakUp(words),
@@ -376,6 +377,8 @@ export class CallSession implements DurableObject {
         return this.desk.answer(await request.json().catch(() => null))
       case '/end':
         return this.endByUser(call)
+      case '/erase':
+        return this.erase(call)
       case '/snapshot':
         return Response.json(await this.snapshot(call))
       case '/state':
@@ -730,6 +733,16 @@ export class CallSession implements DurableObject {
     this.events.closeAll()
     this.call = undefined
     await this.ctx.storage.deleteAll()
+  }
+
+  /** The owner deleted this call: forget everything now, also the call log. Only after the call has ended. */
+  private async erase(call: StoredCall): Promise<Response> {
+    if (!isTerminalState(call.state)) return new Response('The call has not ended', { status: 409 })
+    this.events.closeAll()
+    this.call = undefined
+    await this.ctx.storage.deleteAlarm()
+    await this.ctx.storage.deleteAll()
+    return new Response(null, { status: 204 })
   }
 
   /** Every question of this call with its answer so far. */

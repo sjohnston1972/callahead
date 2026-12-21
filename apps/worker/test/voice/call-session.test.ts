@@ -111,6 +111,23 @@ const lastRequest = () => JSON.stringify(requests.at(-1)?.messages)
 
 // ---------- Tests ----------
 
+describe('deleting a call (#12)', () => {
+  it('forgets everything, also the call log, once the call has ended', async () => {
+    const call = await connected()
+    expect((await call.ask('erase', {})).status).toBe(409)
+    expect(call.disk.size).toBeGreaterThan(0)
+    await call.status('completed', 9)
+    await call.hangUp()
+    for (let i = 0; i < 4; i++) await call.alarm()
+    expect((await call.ask('erase', {})).status).toBe(204)
+    expect(call.disk.size).toBe(0)
+    expect(call.alarmAt()).toBeUndefined()
+    expect((await call.ask('snapshot')).status).toBe(404)
+    // Safe to repeat.
+    expect((await call.ask('erase', {})).status).toBe(404)
+  })
+})
+
 describe('placing a call', () => {
   it('ignores status updates that arrive late', async () => {
     const call = fakeCall()
