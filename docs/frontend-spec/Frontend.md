@@ -124,6 +124,8 @@ Base path **/api/v1**. Use JSON over same-origin HTTPS, opaque IDs, UTC ISO time
 | POST /calls/:id/preview | Finding IDs and revision → sanitised public report and expiring preview ID |
 | POST /reports | Preview ID → published report ID. Reject stale previews |
 | DELETE /reports/:id | Owner withdrawal → 204 |
+| DELETE /calls/:id | Owner deletes an ended call and everything from it → 204 (see SPEC 12.8) |
+| DELETE /account | Delete the account and sign out → 204 (see SPEC 12.8) |
 
 Use an Idempotency-Key per call, follow-up, hang-up and publish intent. Reuse it for retries of the same intent only. On 401 ask for sign-in, on 403 explain unavailable actions, on 409 refresh the resource, on 429 show Retry-After. For ambiguous network failures reconcile before retry. Render remote strings as text and accept only vetted HTTPS evidence links. Exclude locations, needs, captions and question text from telemetry. Clear private caches on logout.
 

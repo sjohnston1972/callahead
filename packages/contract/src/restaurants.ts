@@ -197,8 +197,15 @@ export const BranchDetailSchema = z.object({
 })
 export type BranchDetail = z.infer<typeof BranchDetailSchema>
 
-/** POST /restaurants/:id/checks returns 202 with this body. */
-export const CheckStartedSchema = z.object({ status: WebsiteStatusSchema })
+/**
+ * POST /restaurants/:id/checks returns 202 with this body.
+ * retryAfter: no new check was started because the last one ended moments ago;
+ * a new one can start after this many seconds.
+ */
+export const CheckStartedSchema = z.object({
+  status: WebsiteStatusSchema,
+  retryAfter: z.number().int().positive().optional(),
+})
 export type CheckStarted = z.infer<typeof CheckStartedSchema>
 
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000

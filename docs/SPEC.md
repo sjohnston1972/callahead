@@ -269,7 +269,7 @@ rate_limits (
 - Public reports contain branch, date, source and the selected sanitised findings with their caveats. Never identity, preferences, custom question text, transcripts, captions or audio.
 - In the app, captions and follow-ups are visible only to the call owner.
 - No call audio is stored. Twilio recording stays off.
-- **Retention:** captions and typed follow-up text are deleted 30 days after the call ends, by a daily scheduled job in the Worker. This covers `caption` rows in `call_events` and `text` in `follow_ups`. Findings and the summary stay until the owner deletes them.
+- **Retention:** captions and typed follow-up text are deleted 30 days after the call ends, by a daily scheduled job in the Worker. This covers `caption` rows in `call_events` and `text` in `follow_ups`. Findings, the diner's own question and the summary stay until the owner deletes the call or the account (section 12.8).
 - **Call log:** each call keeps its own log of what was said by both sides, with timings, for fault finding. Only the operator (Steven) can read it. It is deleted with the captions, 30 days after the call. Decided by Steven on 19 Dec 2026.
 - General system logs (Cloudflare Worker logs, error reports) and browser telemetry still exclude locations, needs, captions, question text and phone numbers, because the 30 day deletion does not reach them.
 - The agent tells the restaurant only what the question needs ("a customer with a severe peanut allergy"), never names or contact details. The only exception is a booking that the user has just approved (section 5, item 11).
@@ -467,11 +467,13 @@ The confirmation before "Start call" shows quota use, for example "Uses 1 of you
 | Method and path | Purpose |
 |---|---|
 | GET /api/v1/photos/:ref | Photo proxy with attribution in headers |
-| POST /api/v1/restaurants/:id/corrections | Community error report. Stays hidden until we have read it |
+| POST /api/v1/restaurants/:id/corrections | Community error report. Stays hidden: in v1 none are shown on the page. Each new one is emailed to the operator at `REPORTS_EMAIL` (a secret; no email when it is not set). Decided by Steven on 21 Dec 2026 |
 | POST /api/v1/demo/calls | Demo call (same body as POST /calls plus phone number and answer language) |
 | POST /api/v1/auth/magic-link, GET /api/v1/auth/verify, POST /api/v1/auth/logout | Sign-in |
 | POST /api/v1/auth/demo-code | Exchange the demo access code for a demo session |
 | GET/PUT /api/v1/preferences | Saved preferences |
+| DELETE /api/v1/calls/:id | Owner deletes a call that has ended, with its findings, summary, follow-ups, captions, call log and any report published from it → 204. A call that is waiting or running → 409 `conflict` |
+| DELETE /api/v1/account | Deletes the signed-in account and everything it owns, and signs out → 204. Not for the demo account |
 
 ## 13. Warnings (required wording and placement)
 
