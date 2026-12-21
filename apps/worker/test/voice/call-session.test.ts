@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CallEventSchema } from '@callahead/contract'
 import { RESULT_WORDS } from '../../src/voice/phrases'
+import { UNSURE_SILENCE_MS } from '../../src/voice/twilio'
 import { fakeCall, testPlan } from './fake-call'
 
 // ---------- A pretend Claude and Twilio ----------
@@ -285,6 +286,21 @@ describe('the conversation', () => {
       await call.voice('off')
       await vi.advanceTimersByTimeAsync(1_600)
       expect(requests).toHaveLength(1)
+    })
+
+    it('waits for the rest of a sentence that Twilio still holds back', async () => {
+      const call = await introducing('Do any dishes contain peanuts?')
+      await call.staffSay('What is this about?')
+      await call.voice('off')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await call.staffSay('Sure, go on, what', false)
+      // Twilio gives us the rest at the latest now.
+      await vi.advanceTimersByTimeAsync(UNSURE_SILENCE_MS)
+      expect(requests).toHaveLength(0)
+      await call.staffSay('Sure, go on, what is it?')
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(requests).toHaveLength(1)
+      expect(lastRequest()).toMatch(/What is this about\?.*Sure, go on, what is it\?/)
     })
 
     it('waits while they are still speaking', async () => {

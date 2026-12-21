@@ -1155,6 +1155,8 @@ export class CallSession implements DurableObject {
     this.caption(utteranceId, 'staff', text, message.last, lang)
     if (!message.last) {
       this.lastPartialAt = Date.now()
+      // The rest of this sentence is still to come, so what they said during our introduction waits again.
+      this.answerAfterIntro(call)
       return
     }
     // How long Twilio waited to be sure that they had finished. The rest of a pause is ours, and is in the log already.

@@ -23,6 +23,8 @@ let lastTalk: string
 let lastTurn: Turn | undefined
 /** How often an early answer was thrown away. */
 let askedAgain: number
+/** Only where the notes change something. Anywhere else, asking twice is a mistake. */
+let mayAskAgain: boolean
 /** Everything sent to any model. */
 let sentToClaude: string[]
 let notes: () => Promise<object>
@@ -80,6 +82,7 @@ beforeEach(() => {
   lastTalk = ''
   lastTurn = undefined
   askedAgain = 0
+  mayAskAgain = false
   sentToClaude = []
   reports.length = 0
   notes = async () => ALL_YES
@@ -124,6 +127,7 @@ afterEach(() => {
   expect(JSON.stringify(toConsole.mock.calls)).not.toMatch(SECRET)
   toConsole.mockClear()
   vi.useRealTimers()
+  if (!mayAskAgain) expect(askedAgain).toBe(0)
   vi.unstubAllGlobals()
 })
 
@@ -262,6 +266,7 @@ describe('the offer', () => {
   })
 
   it('also ends after a restart', async () => {
+    mayAskAgain = true // not a real one: here the session from before the restart goes on too
     const { call } = await offered()
     await call.restart()
     turns.push({ text: 'Goodbye.', tools: [{ tool: 'end_call', input: { outcome: 'completed' } }] })
@@ -428,6 +433,7 @@ describe('after the tap', () => {
   })
 
   it('tells the agent about a warning and another time from the same breath', async () => {
+    mayAskAgain = true
     const { call } = await booked()
     notes = async () => ({ answers: [noted('peanuts', { caveats: ['We share the fryer.'], staff_quote: 'we share the fryer' })] })
     turns.push({ text: 'One moment.', tools: [{ tool: 'propose_change', input: { time: '21:00', condition: 'shared fryer' } }] })
@@ -554,6 +560,7 @@ describe('after the tap', () => {
   })
 
   it('tells the agent in the same turn, and does not let it judge that alone', async () => {
+    mayAskAgain = true
     const { call } = await booked()
     turns.push({ text: 'They must think about it.', tools: [{ tool: 'finish_booking', input: { result: 'answer_taken_back' } }] }, { text: 'Thank you, that is booked.' })
     await call.staffSay('Yes, that is booked.')
@@ -565,6 +572,7 @@ describe('after the tap', () => {
   })
 
   it('tells the agent to stop when an answer gets worse', async () => {
+    mayAskAgain = true
     const { call } = await booked()
     notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'Peanuts are in everything.', staff_quote: 'We do have peanuts in everything.' })] })
     turns.push({ text: 'I see.' }, { text: 'They must think about it.' })
@@ -616,6 +624,7 @@ describe('thinking while the notes are being written', () => {
   })
 
   it('throws the early answer away, with what it wanted to do, if the notes change something', async () => {
+    mayAskAgain = true
     const { call, done, ready, heard } = await waiting({ text: 'EARLY.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] })
     lastTurn = { text: 'The customer must think about it.' }
     ready({ answers: [noted('peanuts', { value: 'no', text: 'In everything.', staff_quote: 'Yes, that is fine.' })] })
@@ -776,6 +785,7 @@ describe('what the review by Codex found', () => {
   })
 
   it('compares with what the diner saw, not with what we knew at the tap', async () => {
+    mayAskAgain = true
     const { call, offerId } = await offered()
     let late: (value: object) => void = () => undefined
     notes = () => new Promise((resolve) => (late = resolve))
@@ -899,6 +909,7 @@ describe('what the review by Codex found', () => {
 
 describe('what the second review found', () => {
   it('asks the diner about a warning that staff give while we book', async () => {
+    mayAskAgain = true
     const { call } = await booked()
     notes = async () => ({ answers: [noted('peanuts', { caveats: ['We share the fryer.'], staff_quote: 'But we share the fryer.' })] })
     turns.push({ text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] }, { text: 'One moment.', tools: [{ tool: 'propose_change', input: { condition: 'shared fryer' } }] })
@@ -913,6 +924,7 @@ describe('what the second review found', () => {
   })
 
   it('ignores a second opinion about an old answer', async () => {
+    mayAskAgain = true
     const { call } = await booked()
     notes = async () => ({ answers: [noted('peanuts', { value: 'partial', caveats: ['They did not promise it.'], staff_quote: 'Yes, no problem.' })] })
     turns.push({ text: 'Thank you.' })
@@ -1028,6 +1040,7 @@ describe('what the second review found', () => {
   })
 
   it.each(['reports first', 'hangs up first'])('also when the agent first wanted to book without a word, and %s', async (order) => {
+    mayAskAgain = true
     const inOrder = (tools: Tool[]) => (order === 'hangs up first' ? [...tools].reverse() : tools)
     const { call } = await booked()
     notes = async () => ({ answers: [noted('step_free_route', { value: 'no', text: 'Only high stools.', staff_quote: 'only high stools' })] })
@@ -1045,6 +1058,7 @@ describe('what the second review found', () => {
   })
 
   it('tells staff in words not to keep the table', async () => {
+    mayAskAgain = true
     const { call } = await booked()
     notes = async () => ({ answers: [noted('step_free_route', { value: 'no', text: 'Only high stools.', staff_quote: 'only high stools' })] })
     const tools = [{ tool: 'finish_booking', input: { result: 'answer_taken_back' } }, { tool: 'end_call', input: { outcome: 'completed' } }]
@@ -1155,6 +1169,7 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
   })
 
   it('asks the diner again when the tap came before that note failed', async () => {
+    mayAskAgain = true
     const { call, offerId } = await offered()
     let late: (value: object) => void = () => undefined
     notes = () => new Promise((resolve) => (late = resolve))
@@ -1198,6 +1213,7 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
   })
 
   it('cannot book while a note from before the tap is still being written', async () => {
+    mayAskAgain = true
     const { call, offerId } = await offered()
     notes = () => new Promise(() => undefined)
     turns.push({ text: 'One more moment.' }, ASK)
@@ -1322,6 +1338,7 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
   })
 
   it.each(['before', 'after'])('asks the diner when staff turn out to be unsure %s the tap', async (when) => {
+    mayAskAgain = true
     notes = async () => ({ answers: [noted('peanuts')] }) // nothing about the entrance yet
     const { call, offerId } = await offered()
     let late: (value: object) => void = () => undefined
@@ -1348,6 +1365,7 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
   })
 
   it('says which typed question a new warning is about', async () => {
+    mayAskAgain = true
     const call = await connected()
     turns.push({ text: 'One more thing. [F1] Is there parking?' }, HOLD, ASK)
     await call.followUp('Is there parking?', 'm1')
@@ -1419,6 +1437,7 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
   })
 
   it('asks the diner when staff change a limit after the tap', async () => {
+    mayAskAgain = true
     notes = async () => ({ answers: [noted('peanuts'), terrace] })
     const { call } = await booked()
     notes = async () => ({ answers: [bar] })

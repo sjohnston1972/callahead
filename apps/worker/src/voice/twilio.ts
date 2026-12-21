@@ -55,6 +55,8 @@ export const HINTS: Record<Language, string> = {
 
 /** Twilio also judges by the words and the tone if somebody has finished. After that, this much silence is enough. */
 const TURN_SILENCE_MS = 300
+/** If Twilio is not sure, it gives us the words after this much silence anyway. Shorter than AFTER_INTRO_MS, or we would speak first. */
+export const UNSURE_SILENCE_MS = 1_200
 
 /**
  * Tells Twilio to connect the answered call to our ConversationRelay WebSocket.
@@ -75,7 +77,7 @@ export function relayTwiml(host: string, callId: string, spokenLang: Language): 
     ` transcriptionLanguage="${spokenLang}" transcriptionProvider="Deepgram" ttsLanguage="${spokenLang}"` +
     ` interruptible="speech" ignoreBackchannel="true" reportInputDuringAgentSpeech="speech"` +
     // Without this, every sentence counts as finished at once, and we begin to talk while staff are still thinking.
-    ` turnDetection="true" turnMinSilence="${TURN_SILENCE_MS}" partialPrompts="true" dtmfDetection="true" events="speaker-events" hints="${HINTS[spokenLang]}">${languages}</ConversationRelay>` +
+    ` turnDetection="true" turnMinSilence="${TURN_SILENCE_MS}" speechTimeout="${UNSURE_SILENCE_MS}" partialPrompts="true" dtmfDetection="true" events="speaker-events" hints="${HINTS[spokenLang]}">${languages}</ConversationRelay>` +
     `</Connect></Response>`
   )
 }
