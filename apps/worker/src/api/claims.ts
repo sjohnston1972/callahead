@@ -29,19 +29,21 @@ function normalize(text: string) {
 
 function unsafe(text: string, warning: boolean): boolean {
   const normalized = text.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ')
-  const risk = '(?:risk|risks|riscos?|riesgos?)'
-  const low = '(?:negligible|insignificant|negligenciavel|insignificantes|infimo|reduzido|reducido|small|minor|nonexistent|absent|nil|none|desprezivel|insignificante|despreciable|minim[oa]|minimal|low|baix[oa]|baj[oa]|tiny|remote|zero|cero|nulo)'
+  const risk = '(?:risks?|riscos?|riesgos?|chance|likelihood|probabilidade?|possibilidade|posibilidad)'
+  const low = '(?:negligible|insignificant|negligenciavel|insignificantes|infim[oa]|reduzid[oa]|reducid[oa]|pequen[oa]|diminut[oa]|rare|rar[oa]s?|small|minor|nonexistent|absent|nil|none|desprezivel|insignificante|despreciable|minim[oa]|minimal|low|baix[oa]|baj[oa]|tiny|remote|zero|cero|nulo)'
   function reassuresAboutRisk(value: string) {
-    return /\b(?:unlikely|(?:no|little|zero|negligible) chance|improvavel|improbable)\b/.test(value)
+    return /\b(?:has never happened|nunca aconteceu|nunca ha ocurrido)\b/.test(value)
+      || new RegExp('\\b(?:hardly any|apenas (?:ha |hay |existe |um |un )*|casi ningun[oa]?) *' + risk + '\\b').test(value)
+      || /\b(?:rare|rar[oa]s?|unlikely|(?:no|little|zero|negligible) chance|improvavel|improbable)\b/.test(value)
       || /\brisk free\b|\b(?:no|without|sem|sin|nenhum|ningun) (?:any |qualquer |ningun )?(?:risk|riscos?|riesgos?)\b/.test(value)
       || new RegExp('\\b(?:' + risk + ' (?:\\w+ ){0,5}' + low + '|' + low + ' (?:\\w+ ){0,3}' + risk + ')\\b').test(value)
   }
   if (warning) {
     const refusal = /\b(?:cannot|can not|can t|never|nunca|jamais|jamas|not|nao|no) (?:\w+ ){0,3}(?:guarantee\w*|garant\w*|rule out|excluir|descartar|assegurar|asegurar)\b/
-    const riskObject = new RegExp(refusal.source + ' (?:a |an |the |um |un |o |el )?' +
-      '(?:risk free|(?:no|sem|sin) ' + risk + '|' + risk + ' ' + low + '|' + low + ' ' + risk + ')\\b', 'g')
-    const clauses = text.replace(/\b(?:guarantee (?:it|this|that|anything)|garant\w* (?:isso|isto|aquilo|nada|esto|eso|lo)|garantizarlo|lo garantizamos|garanti-lo)\s*[:\p{Pd}]/giu, '$&;')
-    return clauses.split(/[.!?;]|\b(?:but|however|mas|pero|yet)\b/iu).some(part => {
+    const riskObject = new RegExp(refusal.source + ' (?:that |que )?(?:a |an |the |um |uma |un |una |o |el |la )?' +
+      '(?:risk free|(?:no|sem|sin) ' + risk + '|' + risk + ' (?:is |e |es |seja |sea )?(?:very |muito |muy )?' + low + '|' + low + ' ' + risk + ')\\b', 'g')
+    const clauses = text.replace(/\b(?:guarantee (?:it|this|that|anything)|garant\w* (?:isso|isto|aquilo|nada|esto|eso|lo)|garantizarlo|lo garantizamos|garanti-lo)\s*[,:\p{Pd}]/giu, '$&;')
+    return clauses.split(/[.!?;]|\b(?:but|however|mas|pero|yet|although|though|even\s+so|embora|contudo|no\s+entanto|todavia|aunque|sin\s+embargo)\b/iu).some(part => {
       const words = part.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
         .replace(/\blow allergen\b/g, 'allergen')
         .replace(/\bno (?:\w+ ){0,2}risk free\b/g, '')
