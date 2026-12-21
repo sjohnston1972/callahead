@@ -8,6 +8,7 @@ import { SessionResponseSchema, SearchResponseSchema, ErrorResponseSchema } from
 import { handleApi } from '../../src/api/handler'
 import { cleanupExpired } from '../../src/api/cleanup'
 import { current, idempotencyOwner } from '../../src/api/auth'
+import { mailboxKey } from '../../src/api/usage'
 import { demoLimits, Failure, idempotent, dailyLimit, limit } from '../../src/api/common'
 import { admitCaller, callerKey } from '../../src/api/phone-in'
 
@@ -102,8 +103,8 @@ it('sets a host cookie, stores only its hash and rejects missing or incorrect CS
 })
 
 const email = 'guest@example.test'
-async function link() {
-  expect((await post('/auth/magic-link', { email, returnTo: '/saved' })).status).toBe(202)
+async function link(emailAddress = email) {
+  expect((await post('/auth/magic-link', { email: emailAddress, returnTo: '/saved' })).status).toBe(202)
   const mail = JSON.parse(remote.mock.lastCall[1].body)
   const url = mail.text.match(/https:\/\/\S+/)[0]
   expect(mail.html).toContain(url)
@@ -368,7 +369,7 @@ it('atomically enforces the IP limit across different addresses', async () => {
   expect(responses.filter(r => r.status === 202)).toHaveLength(10)
   expect(responses.filter(r => r.status === 429)).toHaveLength(2)
   expect(remote).toHaveBeenCalledTimes(10)
-  expect(sql.prepare('SELECT max(count) AS n FROM rate_limits').get().n).toBe(12)
+  expect(sql.prepare('SELECT max(count) AS n FROM rate_limits').get().n).toBe(10)
 })
 
 it('replays empty and unsuccessful responses without executing the action again', async () => {
@@ -646,7 +647,7 @@ it.each([
   expect(remote.mock.calls.some(([url]) => String(url).includes('127.0.0.1'))).toBe(false)
 })
 
-function makePdf(lines, compress = false, rich = false) {
+function makePdf(lines, compress = false, rich = false, images = [], reuse = false) {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count ' + lines.length + ' /Kids [' + lines.map((_,i) => (4+i*2)+' 0 R').join(' ') + '] >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
@@ -664,6 +665,16 @@ function makePdf(lines, compress = false, rich = false) {
     objects.push('<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F 4 /A << /S /URI /URI (https://cafe.test/) >> >>',
       '<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpeg.length + ' >>\nstream\n' + jpeg + '\nendstream', size)
   }
+  if (images.length) {
+    const refs = images.map((_,i)=>'/Im'+i+' '+(6+i)+' 0 R').join(' ')
+    objects[3] = objects[3].replace('/Resources <<', '/Resources << /XObject << '+refs+' >>')
+    if (reuse) objects[3] = objects[3].replace('/Contents 5 0 R', '/Contents [5 0 R 6 0 R]')
+    for (const [filter,data] of images) {
+      objects.push('<< /Type /XObject /Subtype /Image /Width 2500 /Height 1000 /BitsPerComponent 8 '+
+        '/ColorSpace /DeviceGray /Filter /'+filter+' /Length '+data.length+' >>\nstream\n'+
+        data.toString('latin1')+'\nendstream')
+    }
+  }
   let data = '%PDF-1.4\n'
   let index = '0000000000 65535 f \n'
   objects.forEach((object, i) => {
@@ -674,6 +685,43 @@ function makePdf(lines, compress = false, rich = false) {
   return data + 'xref\n0 ' + size + '\n' + index + 'trailer\n<< /Root 1 0 R /Size ' + size +
     ' >>\nstartxref\n' + data.length + '\n%%EOF'
 }
+
+async function readMenu(home) {
+  restaurant({home})
+  const { crawl } = await import('../../src/api/crawl')
+  return crawl('https://cafe.test/',new AbortController().signal,env.APP_HOST)
+}
+
+it('reads allergy text in a 5 MB menu with DCT and Flate images', async ()=>{
+  const pixels = Buffer.alloc(2_500_000)
+  const menu = makePdf([soup],true,false,[
+    ['DCTDecode',pixels], ['FlateDecode',deflateSync(pixels,{level:0})],
+  ])
+  expect((await readMenu(Buffer.from(menu,'latin1'))).documents[0].pages[0].text).toBe(soup)
+})
+
+it('stops a streamed PDF above 10 MB', async ()=>{
+  const menu = Buffer.alloc(10_000_001)
+  menu.write('%PDF-1.4')
+  await expect(readMenu(menu)).rejects.toMatchObject({reason:'too_large'})
+})
+
+it.each([['application/pdf',10_000_001],['text/html',2_000_001]])('rejects oversized %s headers before reading', async (type,length)=>{
+  await expect(readMenu(()=>new Response('',{headers:{
+    'content-type':type,'content-length':String(length),
+  }}))).rejects.toMatchObject({reason:'too_large'})
+})
+
+it('refuses a menu with oversized compressed page content', async ()=>{
+  const menu = makePdf([' '.repeat(4_000_000)+soup],true)
+  await expect(readMenu(Buffer.from(menu,'latin1'))).rejects.toMatchObject({reason:'too_large'})
+})
+
+it('removes image bytes even when page content references the same stream', async ()=>{
+  const hidden = deflateSync(' '.repeat(4_100_000)+'BT /F1 12 Tf (Hidden) Tj ET')
+  const menu = makePdf([soup],false,false,[['FlateDecode',hidden]],true)
+  expect((await readMenu(Buffer.from(menu,'latin1'))).documents[0].pages[0].text).toBe(soup)
+})
 
 it.each(['\n','%x\n','\x00'])('counts inflated bytes across streams after %j',async gap=>{
   const data = deflateSync(new Uint8Array(2_100_000))
@@ -725,10 +773,12 @@ it('expires stuck checks on both detail and search', async () => {
   restaurant()
   sql.prepare("INSERT INTO website_checks VALUES('stuck','v','checking',?,NULL,NULL)")
     .run(new Date(Date.now()-70000).toISOString())
-  expect((await (await request(path)).json()).website.status).toBe('could_not_check')
   remote.mockResolvedValueOnce(Response.json({ places: [{ id: 'place', ...listing }] }))
   const cards = await (await post('/restaurants/search', { city: 'test' })).json()
   expect(cards.results[0].websiteStatus).toBe('could_not_check')
+  await request(path)
+  await Promise.all(pending)
+  expect(sql.prepare('SELECT count(*) AS n FROM website_checks').get().n).toBe(2)
 })
 
 it('handles unknown branches and Google outages', async () => {
@@ -823,7 +873,11 @@ it('rejects credentials, explicit ports, local names and non-HTTPS schemes befor
 
 const dishoom = "We make every effort to avoid cross-contamination, but sadly can't guarantee dishes and drinks are allergen-free."
 it('keeps cited cautions without assurances', async () => {
-  const lines = ['Food may contain milk.', 'Food may contain traces of nuts.', 'There is a risk of cross-contact.', 'We use shared fryers.', dishoom,
+  const lines = ['We cannot guarantee a risk-free kitchen.', 'The risk of traces is not negligible.',
+    'We cannot rule out the risk, even for low-allergen dishes.', 'There is no risk-free option for nut allergies.',
+    'O risco nunca \u00e9 baixo.', 'El riesgo no es insignificante.', 'Nunca garantimos risco zero.',
+    'No podemos garantizar riesgo cero.', 'The risk is never low.',
+    'Food may contain milk.', 'Food may contain traces of nuts.', 'There is a risk of cross-contact.', 'We use shared fryers.', dishoom,
     'We cannot guarantee that any dish is free from allergens.', 'No dish is guaranteed safe.',
     'No podemos garantizar que sea libre de frutos secos.', 'Nao garantimos pratos sem amendoim.']
   restaurant({ home: '<p>'+lines.join(' ')+'</p>', claims: lines.map(text =>
@@ -836,12 +890,16 @@ it.each(['No shared utensils. Safe for everyone.', 'We use shared fryers but are
   'Nut free without risk.', 'Nut free with no traces.', 'Nut free with zero risk.',
   'Sem nozes e sem risco de vestigios.', 'Sem nozes e nao compartilhado.',
   'Libre de frutos secos sin riesgo de trazas.', 'Libre de nueces y no compartido.',
+  'Traces are very unlikely.', 'There is practically no chance of contamination.',
+  'We cannot guarantee a risk-free kitchen but traces are very unlikely.', 'Risk is negligible.', 'Very low risk.', 'Minimal risk of traces.',
+  'O risco \u00e9 insignificante.', 'Risco muito baixo.', 'Risco desprez\u00edvel.',
+  'El riesgo es insignificante.', 'Riesgo muy bajo.', 'Riesgo m\u00ednimo.',
   'Free from nuts.', 'Suitable for people with a nut allergy.', 'Sem frutos de casca rija.',
   'Adequado para pessoas com alergia a nozes.', 'Libre de frutos secos.',
   'Apto para personas alérgicas a los cacahuetes.', 'Contains no peanuts.'])(
   'applies the same wording rule to warnings: %s', async text => {
     restaurant({home:'<h2>Allergens</h2><p>'+soup+'</p>', claims:[{...claim,kind:'warning',text,snippet:soup}]})
-    expect(await runCheck()).toMatchObject({status:'no_guide_found',claims:[]})
+    expect(await runCheck()).toMatchObject({status:'could_not_check',claims:[]})
   })
 
 it.each(['We cannot guarantee that '+soup, soup+'5 more words.', soup.slice(0,-1)+' and wheat.'])(
@@ -946,7 +1004,11 @@ it.each(['example.test','site.lan','site.arpa','site.localdomain','site.corp','s
   expect(remote.mock.calls.some(([u])=>new URL(u).hostname===host)).toBe(false)
 })
 
-it.each([{'content-length':'5000001'},{'content-type':'image/png'}])('cancels before reading %j',async headers=>{
+it.each([
+  {'content-length':'5000001','content-type':'text/html'},
+  {'content-length':'10000001'},
+  {'content-type':'image/png'},
+])('cancels before reading %j',async headers=>{
   const cancel = vi.fn()
   restaurant({home:()=>new Response(new ReadableStream({cancel,start(c){c.enqueue(new Uint8Array(1));c.close()}}),{headers})})
   await runCheck()
@@ -1500,7 +1562,7 @@ it.each([false, true])('isolates every call operation including demo=%s', async 
   expect(voice.readCall).not.toHaveBeenCalled()
   expect(voice.watchCall).not.toHaveBeenCalled()
   if (demo) {
-    await start(other, 429, demoPlan)
+    await start(other, 409, demoPlan)
     await start(other, 201, { ...demoPlan, phoneNumber: '+351912345678' })
     await finish(callId)
     await checkResponse(post(path + '/preview', { revision: 1, findingIds: ['f' + callId] }, h), 403)
@@ -1556,8 +1618,8 @@ it('freezes approved answers, enforces revision, expiry and ownership, retains r
   sql.exec("UPDATE calls SET ended_at='2020-01-01T00:00:00Z'")
   await cleanupExpired(env)
   const saved = await snapshot(h, callId)
-  expect(saved.customQuestion).toBeUndefined()
-  expect(saved.summaryText).toBeUndefined()
+  expect(saved.customQuestion).toBe('More?')
+  expect(saved.summaryText).toBe('Summary')
   expect(saved.followUps[0].text).toBeNull()
   const reports = async () => (await checkResponse(request('/restaurants/v'), 200, contract.BranchDetailSchema)).reports
   expect(await reports()).toMatchObject([{ ...p.report, id: reportId }])
@@ -1634,7 +1696,7 @@ it('paginates tied times with one name lookup and returns snapshots when Google 
   remote.mockRejectedValue(new Error())
   expect((await snapshot(h, '0')).branch.name).toBe(unavailable)
 })
-it('rejects personal text in caveats and hides custom answers after retention', async () => {
+it('rejects personal text in caveats and keeps custom answers after retention', async () => {
   const h = await setupCalls(), { callId } = await start(h)
   await finish(callId)
   const preview = () => checkResponse(post('/calls/' + callId + '/preview', { revision: 1, findingIds: ['f' + callId] }, h), 400)
@@ -1646,9 +1708,9 @@ it('rejects personal text in caveats and hides custom answers after retention', 
   await preview()
   sql.exec("UPDATE calls SET ended_at='2020-01-01T00:00:00Z'")
   await cleanupExpired(env)
-  expect(sql.prepare('SELECT text,original_text FROM findings').get()).toEqual({ text: null, original_text: null })
+  expect(sql.prepare('SELECT text,original_text FROM findings').get()).toEqual({ text: 'Ask first', original_text: 'private' })
   expect(sql.prepare('SELECT session_id,to_number FROM calls').get()).toEqual({ session_id: null, to_number: null })
-  expect((await snapshot(h, callId)).findings[0].text).toBe('')
+  expect((await snapshot(h, callId)).findings[0].text).toBe('Ask first')
 })
 it('rejects uncallable branches, missing keys, unknown calls and invalid owners', async () => {
   const h = await setupCalls()
@@ -1827,7 +1889,7 @@ it('applies configured retention and falls back safely', async () => {
   env.CAPTION_RETENTION_DAYS = '2'
   expect((await snapshot(h, callId)).captionsExpireAt).toBe(new Date(ended+2*86400000).toISOString())
   await cleanupExpired(env)
-  expect((await snapshot(h, callId)).summaryText).toBeUndefined()
+  expect((await snapshot(h, callId)).summaryText).toBe('Summary')
 })
 it('screens preview fields independently and permits dates', async () => {
   const h = await setupCalls(), { callId } = await start(h)
@@ -1843,9 +1905,11 @@ it('handles a late repeated refusal across listings and before a retry', async (
   const h = await setupCalls()
   const { callId } = await start(h)
   const other = { ...plan, branchId: 'other' }
-  const retry = await start(await actor('second'), 201, other)
-  expect(await mayRing(env, retry.callId)).toBe(true)
+  const second = await actor('second')
+  await start(second,409,other)
   await finish(callId)
+  const retry = await start(second, 201, other)
+  expect(await mayRing(env, retry.callId)).toBe(true)
   sql.prepare('UPDATE calls SET to_number=? WHERE id=?').run('+44 1234 567890', callId)
   await decline(callId)
   sql.exec("UPDATE do_not_call_numbers SET created_at='2001-01-01'")
@@ -2108,7 +2172,7 @@ it('counts callers per number and in total, together with demo calls from the we
   const h = await setupCalls('demo')
   env.DEMO_CALLS_PER_NUMBER_PER_DAY = '2'
   env.DEMO_CALLS_PER_DAY = '4'
-  await start(h, 201, { ...demoPlan, phoneNumber: CALLER })
+  await finish((await start(h, 201, { ...demoPlan, phoneNumber: CALLER })).callId)
   expect(await ringsIn()).toBeTruthy()
   expect(await ringsIn()).toBeNull()
   // The other way round: after ringing us, the website counts those calls too.
@@ -2265,4 +2329,231 @@ it.each(['spaces','tags','comments','root','stray','pdf'])('bounds reader work f
   if (shape === 'pdf') await expect(result).rejects.toMatchObject({reason:'too_large'})
   else expect((await result).documents[0].pages[0].text).toContain(sentence)
   expect(performance.now() - start).toBeLessThan(1500)
+})
+
+const removeData = (path, h) => request(path, h, undefined, 'DELETE')
+
+it.each([false,true])('deletes owned records together, account=%s', async account => {
+  const h = await setupCalls(), other = await actor('other')
+  const { callId } = await start(h)
+  const route = '/calls/' + callId
+  const target = account ? '/account' : route
+  await checkResponse(removeData(target, { Cookie:h.Cookie }), 403)
+  await checkResponse(removeData(route, other), 404)
+  await checkResponse(removeData(target, h), 409)
+  await finish(callId)
+  const preview = await (await post(route + '/preview', { revision:1, findingIds:['f'+callId] }, h)).json()
+  await checkResponse(post('/reports', {previewId:preview.previewId}, keyed(h)),201,contract.PublishResponseSchema)
+  sql.exec(`UPDATE users SET email='u@example.test' WHERE id='u';
+    INSERT INTO preferences(user_id) VALUES('u');
+    INSERT INTO sign_in_tokens(token_hash,email,return_to,expires_at) VALUES('key','U@EXAMPLE.TEST','/','2099');
+    INSERT INTO community_corrections(id,user_id,venue_id,text,created_at,hidden) VALUES('fix','u','v','Step','now',1)`)
+  sql.prepare("INSERT INTO call_events VALUES(?,1,'now','caption','{}')").run(callId)
+  sql.prepare("INSERT INTO bookings(call_id,status,date,time,party_size,first_name,created_at) VALUES(?,'requested','2027-01-01','12:00',2,'Sam','now')").run(callId)
+  const response = await removeData(target,h)
+  expect(response.status).toBe(204)
+  for (const table of ['calls','reports','report_previews','call_events','findings','follow_ups','bookings','idempotency_keys'])
+    expect(sql.prepare('SELECT * FROM '+table).all()).toEqual([])
+  for (const table of ['community_corrections','preferences','sign_in_tokens'])
+    expect(sql.prepare('SELECT * FROM '+table).all()).toHaveLength(account ? 0 : 1)
+  expect(sql.prepare('SELECT count(*) AS n FROM users').get().n).toBe(account ? 1 : 2)
+  expect(sql.prepare('SELECT count(*) AS n FROM rate_limits').get().n).toBeGreaterThan(0)
+  if (account) {
+    expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0')
+    expect((await session(h.Cookie)).data.user).toBeNull()
+  } else expect((await session(h.Cookie)).data.calling.quota.usedToday).toBe(1)
+})
+
+it('preserves the shared daily allowance when a demo call is deleted',async()=>{
+  const h = await setupCalls('demo')
+  const {callId} = await start(h,201,demoPlan)
+  await finish(callId)
+  await checkResponse(removeData('/calls/'+callId,h),204)
+  await start(h,429,demoPlan)
+  expect(await admitCaller(env,demoPlan.phoneNumber,'test',plan)).toBeNull()
+})
+
+it.each([false,true])('deletes a call that stopped sending news, as the app shows it as failed, account=%s', async account => {
+  const h = await setupCalls()
+  const { callId } = await start(h)
+  await checkResponse(removeData('/calls/'+callId, h), 409)
+  sql.prepare("UPDATE calls SET state='ringing',created_at='2020-01-01T00:00:00.000Z',updated_at='2020-01-01T00:00:00.000Z' WHERE id=?").run(callId)
+  await checkResponse(removeData(account ? '/account' : '/calls/'+callId, h), 204)
+  expect(sql.prepare('SELECT * FROM calls').all()).toEqual([])
+})
+
+it('keeps the shared demo account', async () => {
+  await checkResponse(removeData('/account',await actor('demo')),403)
+})
+
+it('keeps other account data when deleting an account', async()=>{
+  const h = await setupCalls()
+  await actor('other')
+  sql.exec("UPDATE users SET email=id || '@example.test'")
+  await finish((await start(h)).callId)
+  sql.exec(`INSERT INTO preferences(user_id) SELECT id FROM users;
+    INSERT INTO sign_in_tokens(token_hash,email,return_to,expires_at) SELECT id,upper(email),'/','2099' FROM users;
+    INSERT INTO community_corrections(id,user_id,venue_id,text,created_at,hidden) SELECT id,id,'v','Step','now',1 FROM users;
+    INSERT INTO calls(id,user_id,venue_id,state,spoken_lang,reading_lang,question_ids_json)
+      VALUES('other','other','v','complete','en-GB','en-GB','[]')`)
+  const tables = ['calls','preferences','sign_in_tokens','community_corrections']
+  const kept = tables.map(table=>sql.prepare('SELECT * FROM '+table+' WHERE '+(table==='sign_in_tokens'?'token_hash':'user_id')+"='other'").get())
+  await checkResponse(removeData('/account',h),204)
+  tables.forEach((table,i)=>expect(sql.prepare('SELECT * FROM '+table).all()).toEqual([kept[i]]))
+})
+
+it.each([email,'guest+again@example.test'])('keeps call limits after signing up again as %s',async address=>{
+  const h=await setupCalls()
+  sql.prepare("UPDATE users SET email=? WHERE id='u'").run(email)
+  await finish((await start(h)).callId)
+  await checkResponse(removeData('/account',h),204)
+  remote.mockResolvedValueOnce(Response.json({id:'mail'}))
+  const logged = await session(cookie(await submit(await link(address))))
+  expect(logged.data.user.email).toBe(address)
+  expect(logged.data.calling.quota).toMatchObject({usedToday:1,usedThisMonth:1})
+  env.USER_CALLS_PER_DAY='1'
+  await start(logged.headers,429)
+  env.USER_CALLS_PER_DAY='3'
+  env.USER_CALLS_PER_MONTH='1'
+  await start(logged.headers,429)
+})
+
+const sameNumber = {...demoPlan,phoneNumber:listing.internationalPhoneNumber}
+it('applies call limits while waiting and after midnight',async()=>{
+  vi.useFakeTimers({toFake:['Date'],now:Date.parse('2026-12-21T23:00Z')})
+  const a=await setupCalls(), b=await actor('b'), demo=await actor('demo')
+  const first=await start(a)
+  expect(first.scheduledFor.slice(0,10)).toBe('2026-12-22')
+  await start(b,409)
+  await start(demo,409,sameNumber)
+  vi.setSystemTime(Date.parse(first.scheduledFor))
+  await finish(first.callId)
+  await start(demo,429,sameNumber)
+  await checkResponse(removeData('/calls/'+first.callId,a),204)
+  await start(demo,429,sameNumber)
+  const confirmed={...plan,confirmRecentCheck:true}
+  await finish((await start(b,201,confirmed)).callId)
+  await start(a,429,confirmed)
+  vi.setSystemTime(Date.now()+86400000)
+  await start(demo,201,sameNumber)
+})
+
+it('applies call limits across demo and member calls',async()=>{
+  vi.useFakeTimers({toFake:['Date'],now:Date.parse('2026-12-21T12:00Z')})
+  const a=await setupCalls(), demo=await actor('demo')
+  const first=await start(demo,201,sameNumber)
+  await start(a,409)
+  await finish(first.callId)
+  sql.exec("UPDATE calls SET to_number=NULL,attempt=3")
+  await finish((await start(a)).callId)
+  await start(a,429,{...plan,confirmRecentCheck:true})
+})
+
+it('applies call limits across simultaneous requests', async () => {
+  const a = await setupCalls(), b = await actor('b')
+  const results = await Promise.all([a,b].map(h => post('/calls',plan,keyed(h))))
+  expect(results.map(r=>r.status).sort()).toEqual([201,409])
+  const { callId } = await results.find(r=>r.ok).json()
+  await finish(callId)
+  await checkResponse(removeData('/calls/'+callId,results[0].ok ? a : b),204)
+  await finish((await start(a)).callId)
+  await start(b,429,{...plan,confirmRecentCheck:true})
+})
+
+it.each([['a.b+one@googlemail.com','ab@gmail.com'],['a.b+one@example.test','a.b@example.test']])(
+  'applies call limits for %s',async (first,second)=>{
+    const h = await setupCalls(), b = await actor('b')
+    sql.prepare("UPDATE users SET email=CASE WHEN id='u' THEN ? ELSE ? END").run(first,second)
+    await finish((await start(h)).callId)
+    expect((await session(b.Cookie)).data.calling.quota.usedToday).toBe(1)
+    const confirmed = {...plan,confirmRecentCheck:true}
+    env.USER_CALLS_PER_DAY='1'
+    await start(b,429,confirmed)
+    env.USER_CALLS_PER_DAY='3'
+    env.USER_CALLS_PER_MONTH='1'
+    await start(b,429,confirmed)
+  })
+
+it('applies the own question limit across demo sessions',async()=>{
+  const a = await setupCalls('demo'), b = await actor('demo')
+  env.DEMO_CALLS_PER_NUMBER_PER_DAY='5'
+  const data = {...demoPlan,customQuestion:'Is there a lift?'}
+  voice.startCall.mockResolvedValue({ok:false,reason:'unfit_question'})
+  const ask = (h,i)=>post('/demo/calls',data,keyed({...h,'CF-Connecting-IP':'192.0.2.'+i}))
+  for (let i=1;i<=19;i++) await checkResponse(ask(a,i),400)
+  await checkResponse(ask(a,20),400)
+  const responses = [await ask(a,21),await ask(b,22)]
+  expect(responses.map(r=>r.status).sort()).toEqual([400,429])
+  const limited = responses.find(r=>r.status===429)
+  expect(limited.headers.get('Retry-After')).toBeTruthy()
+  expect((await limited.json()).error.code).toBe('rate_limited')
+  expect(voice.startCall).toHaveBeenCalledTimes(21)
+  for (let i=0;i<20;i++) await limit(env,'questions-address','192.0.2.23',20,3600)
+  await checkResponse(ask(b,23),429)
+  for (let i=21;i<100;i++) await limit(env,'questions-demo','all',100,3600)
+  await checkResponse(ask(await actor('demo'),24),429)
+  expect(sql.prepare('SELECT * FROM calls').all()).toEqual([])
+})
+
+it('releases the own question reservation for accepted questions',async()=>{
+  const h = await setupCalls()
+  const alias = await actor('alias')
+  sql.exec("UPDATE users SET email=CASE WHEN id='u' THEN 'a@example.test' ELSE 'a+alias@example.test' END")
+  for (let i=0;i<19;i++) await limit(env,'questions',await mailboxKey(env,'u'),20,3600)
+  const data = {...plan,customQuestion:'Is there a lift?',confirmRecentCheck:true}
+  await finish((await start(h,201,data)).callId)
+  voice.startCall.mockResolvedValueOnce({ok:false,reason:'unfit_question'})
+  await start(h,400,data)
+  expect((await start(alias,429,data)).error.code).toBe('rate_limited')
+  await start(h,201,{...plan,confirmRecentCheck:true})
+})
+
+it('returns seconds remaining after a failed check and starts at 60 seconds',async()=>{
+  restaurant({})
+  vi.useFakeTimers({toFake:['Date']})
+  const now = Date.now()
+  vi.setSystemTime(now)
+  sql.prepare("INSERT INTO website_checks VALUES('try','v','could_not_check',?,'[]','[]')").run(new Date(now-58500).toISOString())
+  const retry = await post(path+'/checks',{})
+  expect(retry.status).toBe(202)
+  expect(await retry.json()).toEqual({status:'could_not_check',retryAfter:2})
+  vi.setSystemTime(now+1500)
+  expect(await (await post(path+'/checks',{})).json()).toEqual({status:'checking'})
+  await Promise.all(pending)
+})
+
+it('emails hidden corrections only when configured and tolerates mail failure',async()=>{
+  restaurant({})
+  const data = {targetType:'branch',topic:'milk',text:'There is a step.'}
+  expect((await post(corrections,data)).status).toBe(201)
+  expect(remote).not.toHaveBeenCalled()
+  env.REPORTS_EMAIL='operator@example.test'
+  let resolveName
+  remote.mockReturnValueOnce(new Promise(resolve=>{ resolveName=resolve })).mockRejectedValueOnce(new Error(data.text))
+  expect((await post(corrections,data)).status).toBe(201)
+  expect(pending).toHaveLength(1)
+  resolveName(Response.json(listing))
+  await Promise.all(pending)
+  const [url,init] = remote.mock.lastCall
+  expect(url).toBe('https://api.resend.com/emails')
+  const mail = JSON.parse(init.body)
+  expect(mail.to).toEqual([env.REPORTS_EMAIL])
+  expect(mail.text.split('\n')).toEqual(['Cafe','v','branch','milk','',data.text])
+  expect(console.error).not.toHaveBeenCalled()
+  expect(sql.prepare('SELECT * FROM community_corrections WHERE hidden=1').all()).toHaveLength(2)
+})
+
+it('counts only accepted sign-in messages toward the recipient cap',async()=>{
+  vi.useFakeTimers({toFake:['Date']})
+  remote.mockResolvedValueOnce(new Response(null,{status:503})).mockRejectedValueOnce(new Error())
+  for (let i=0;i<8;i++) {
+    vi.setSystemTime(Date.parse('2027-01-10T08:00:00Z')+i*960000)
+    expect((await post('/auth/magic-link',{email})).status).toBe(i<7 ? 202 : 429)
+  }
+})
+
+it('shares guest photos across addresses',async()=>{
+  for (let i=0;i<200;i++) await dailyLimit(env,'photos','a')
+  await expect(dailyLimit(env,'photos','a')).rejects.toMatchObject({code:'rate_limited'})
+  await dailyLimit(env,'photos','b')
 })

@@ -17,8 +17,14 @@ export function address(raw: string, base?: URL, appHost?: string) {
   } catch { return }
 }
 
-async function download(response: Response, maximum = 2_000_000) {
-  const oversized = Number(response.headers.get('content-length')) > maximum
+async function download(response: Response, fixedLimit?: number) {
+  const type = response.headers.get('content-type') ?? ''
+  const declared = Number(response.headers.get('content-length'))
+  const pdf = /^application\/pdf\s*(?:;|$)/i.test(type)
+  // Some sites serve PDFs as generic binary downloads. Sniff across chunk boundaries.
+  let maximum = fixedLimit ?? (pdf ? 10_000_000 : 2_000_000)
+  let sniff = !fixedLimit && !pdf && !/^text\/html\b/i.test(type)
+  const oversized = declared > (sniff ? 10_000_000 : maximum)
   if (oversized || /^(?:image|video|audio|font)\//i.test(response.headers.get('content-type') ?? '')) {
     await response.body?.cancel()
     throw new CheckError(oversized ? 'too_large' : 'not_text')
@@ -26,17 +32,24 @@ async function download(response: Response, maximum = 2_000_000) {
   const reader = response.body?.getReader()
   if (!reader) throw new Error()
   const chunks = []
+  let prefix = ''
   let size = 0
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
     size += value.length
-    if (size > maximum) {
+    if (sniff) {
+      for (const byte of value.subarray(0, 5 - prefix.length)) prefix += String.fromCharCode(byte)
+      if (prefix === '%PDF-') maximum = 10_000_000
+      sniff = prefix.length < 5 && '%PDF-'.startsWith(prefix)
+    }
+    if (size > maximum || (!sniff && declared > maximum)) {
       await reader.cancel()
       throw new CheckError('too_large')
     }
     chunks.push(value)
   }
+  if (declared > maximum) throw new CheckError('too_large')
   const bytes = new Uint8Array(size)
   let offset = 0
   for (const chunk of chunks) {
@@ -245,6 +258,11 @@ function rank(value: string) {
   if (/\.pdf\b/.test(words)) return 2
 }
 
+// Replace the whole image dictionary and payload before pdf.js sees them. Even
+// a second reference via Contents, FontFile or a compressed object can only
+// read one blank byte. Space padding keeps cross-reference offsets intact.
+const blankImage = encoder.encode('<< /Subtype /Image /Length 1 >>\nstream\n \nendstream')
+
 // Measure decoded stream bytes before extracting text.
 async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
   const source = new TextDecoder('windows-1252').decode(bytes)
@@ -256,8 +274,16 @@ async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
     const match = marker.exec(source)
     if (!match) break
     if (++streams > 256 || signal.aborted) throw new CheckError('budget')
-    const metadata = source.slice(offset, match.index).replace(/#([\da-f]{2})/gi,
+    const before = source.slice(offset, match.index)
+    const header = before.lastIndexOf('obj')
+    const dictionary = header + 3
+    const hasHeader = header >= 0 &&
+      /\b\d+\s+\d+\s+obj$/.test(before.slice(Math.max(0, header - 40), dictionary)) &&
+      /^\s*<</.test(before.slice(dictionary))
+    const metadata = before.replace(/#([\da-f]{2})/gi,
       (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    // Keep the full filter scan for non-images, including ambiguous headers.
+    const image = /\/Subtype\s*\/Image\b/.test(metadata.slice(metadata.lastIndexOf('obj') + 3))
     const eol = /^[ \t\f]*(?:\r\n?|\n)/.exec(source.slice(marker.lastIndex))
     if (!eol) throw new CheckError('not_text')
     const start = marker.lastIndex + eol[0].length
@@ -270,11 +296,22 @@ async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
       if (source[end - 1] === '\r') end--
     }
     if (/stream\b/.test(source.slice(start, end))) throw new CheckError('not_text')
-    offset = source.indexOf('endstream', end) + 9
+    const next = source.indexOf('endstream', end) + 9
+    // Use raw byte offsets for replacement, even with escaped PDF names.
+    if (image) {
+      const from = offset + dictionary
+      if (!hasHeader || next - from <= blankImage.length ||
+        !/^\s*endobj\b/.test(source.slice(next, next + 64))) throw new CheckError('not_text')
+      bytes.fill(32, from, next)
+      bytes.set(blankImage, from + 1)
+      offset = marker.lastIndex = next
+      continue
+    }
+    offset = next
     marker.lastIndex = offset
     const filters = metadata.match(/\/Filter\b/g) ?? []
     if (filters.length > 1) throw new CheckError('not_text')
-    if (!filters.length || (/\/Subtype\s*\/Image\b/.test(metadata) && /\/Filter\s*(?:\/DCT(?:Decode)?\b|\[\s*\/DCT(?:Decode)?\s*\])/.test(metadata))) {
+    if (!filters.length) {
       remaining -= end - start
       if (remaining < 0) throw new CheckError('too_large')
       continue

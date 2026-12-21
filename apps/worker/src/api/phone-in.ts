@@ -1,6 +1,7 @@
 // Somebody rings our number and plays the restaurant (SPEC 12.1a). This decides if they may, and counts the call.
 import type { Env } from '../env'
 import type { CallPlan } from '../voice/agent'
+import { demoKey, removed } from './usage'
 import { demoUser } from './auth'
 import { demoId } from './branch'
 import { demoLimits, Failure, hash, iso } from './common'
@@ -36,11 +37,11 @@ export async function admitCaller(env: Env, from: string, callSid: string, plan:
   // A call without a browser session is shown to nobody in the app.
   const added = await env.DB.prepare(`INSERT INTO calls(id,user_id,venue_id,to_number,is_demo,spoken_lang,reading_lang,question_ids_json,state,created_at)
     SELECT ?,?,?,?,1,?,?,?,'ringing',?
-    WHERE (SELECT count(*) FROM calls WHERE is_demo=1 AND created_at>=?)<?
-    AND (SELECT count(*) FROM calls WHERE is_demo=1 AND to_number IN (?,?) AND created_at>=?)<?
+    WHERE (SELECT count(*) FROM calls WHERE is_demo=1 AND created_at>=?) + ${removed}<?
+    AND (SELECT count(*) FROM calls WHERE is_demo=1 AND to_number IN (?,?) AND created_at>=?) + ${removed}<?
     ON CONFLICT(id) DO NOTHING RETURNING id`)
     .bind(callId, user, demoId, key, plan.spokenLang, plan.readingLang, JSON.stringify(plan.questionIds), iso(now),
-      today, perDay, key, from, today, perNumber)
+      today, demoKey, today, perDay, key, from, today, key, today, perNumber)
     .first()
   if (added) return callId
   return (await env.DB.prepare('SELECT id FROM calls WHERE id=?').bind(callId).first()) ? callId : null

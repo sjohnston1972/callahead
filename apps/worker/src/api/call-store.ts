@@ -34,7 +34,7 @@ export async function recordCall(env: Env, r: CallReport): Promise<void> {
         SELECT ?,id,?,?,? ${guard}`).bind(m.messageId, m.clientMessageId, m.text, m.status, ...args))
     }
   }
-  statements.push(DB.prepare(`UPDATE calls SET last_seq=?,revision=?,state=?,attempt=?,scheduled_for=?,
+  statements.push(DB.prepare(`UPDATE calls SET last_seq=?,revision=?,state=?,attempt=?,scheduled_for=coalesce(?,scheduled_for),
     twilio_call_sid=coalesce(?,twilio_call_sid),started_at=coalesce(?,started_at),ended_at=coalesce(?,ended_at),
     summary_text=CASE WHEN ? THEN ? ELSE summary_text END,updated_at=? WHERE id=? AND last_seq<?`)
     .bind(r.lastSeq, r.revision, r.state, r.attempt, r.scheduledFor ?? null, r.twilioCallSid ?? null,

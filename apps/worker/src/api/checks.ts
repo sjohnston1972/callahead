@@ -63,14 +63,21 @@ async function finish(env: Env, key: string, place: string, known?: { site?: str
 
 export async function start(env: Env, ctx: ExecutionContext, ip: string, id: string,
   place: string | null, known?: { site?: string }) {
-  if (!place) return (await evidence(env, id)).status
+  async function existing() {
+    const last = await env.DB.prepare('SELECT effective,checked_at FROM check_status WHERE venue_id=? ' + latest)
+      .bind(id).first<Row>()
+    const status = last?.effective ?? 'not_checked'
+    const remaining = last?.checked_at ? Math.ceil((Date.parse(last.checked_at) + 60000 - Date.now()) / 1000) : 0
+    return { status, ...status === 'could_not_check' && remaining > 0 && { retryAfter: remaining } }
+  }
+  if (!place) return existing()
   // Use the same freshness rule for the fast path and the atomic reservation.
   const empty = known && !known.site?.trim()
   const fresh = "venue_id=? AND (checked_at>? OR (status IN " + HAS_RESULT + " AND checked_at>?))"
   const now = Date.now()
-  const args = [id, iso(now - 600000), iso(now - (known ? 30 * 86400000 : 600000))]
+  const args = [id, iso(now - 60000), iso(now - (known ? 30 * 86400000 : 600000))]
   if (await env.DB.prepare('SELECT 1 FROM website_checks WHERE ' + fresh).bind(...args).first())
-    return (await evidence(env,id)).status
+    return existing()
   if (!empty) {
     await limit(env, 'checks', ip, 12, 3600)
     await limit(env, 'branch-checks', id, 6, 3600)
@@ -81,10 +88,10 @@ export async function start(env: Env, ctx: ExecutionContext, ip: string, id: str
     SELECT ?,?,?,? WHERE NOT EXISTS (
       SELECT 1 FROM website_checks WHERE ${fresh}
     ) RETURNING id`).bind(key, id, empty ? 'no_website' : 'checking', iso(), ...args).first()
-  if (won && empty) return 'no_website'
-  if (!won) return (await evidence(env, id)).status
+  if (won && empty) return { status: 'no_website' }
+  if (!won) return existing()
   ctx.waitUntil(finish(env, key, place, known).catch(() => console.error('database')))
-  return 'checking'
+  return { status: 'checking' }
 }
 
 export async function automatic(env: Env, ctx: ExecutionContext, ip: string, id: string,

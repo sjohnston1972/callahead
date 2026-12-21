@@ -7,6 +7,7 @@ import type { Env } from '../env'
 import { demoLimits, dailyLimit, encoder, Failure, hash, input, iso, limit, logUnexpected, randomToken } from './common'
 
 import { counted, testPhone } from '../test-restaurant'
+import { demoKey, globalKey, mailboxKey, removed, sameMailbox } from './usage'
 import { active, cutoffs } from './admission'
 
 const cookieName = '__Host-callahead'
@@ -62,18 +63,25 @@ export async function session(env: Env, existing: Session | null, ip: string) {
     const month = today.slice(0, 7)
     const counts = await env.DB.prepare(`SELECT count(*) AS total,
       count(CASE WHEN created_at >= ? THEN 1 END) AS today
-      FROM calls WHERE user_id=? AND is_demo=? AND ${counted} AND created_at>=? AND (?=0 OR session_id=?)`)
+      FROM calls WHERE ${sameMailbox} AND is_demo=? AND ${counted} AND created_at>=? AND (?=0 OR session_id=?)`)
       .bind(today, user.id, Number(demo), month, Number(demo), existing?.id_hash ?? null)
       .first<{ total: number; today: number }>()
     if (!counts) throw new Failure('internal')
+    if (!demo) {
+      const key = await mailboxKey(env, user.id)
+      const past = await env.DB.prepare(`SELECT ${removed} AS today, ${removed} AS total`)
+        .bind(key, today, key, month).first<{ today: number; total: number }>()
+      counts.today += past?.today ?? 0
+      counts.total += past?.total ?? 0
+    }
     const dailyLimit = demo ? demoLimits(env).perDay : Number(env.USER_CALLS_PER_DAY)
     const year = Number(month.slice(0, 4))
     const monthNumber = Number(month.slice(5))
     const daysInMonth = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate()
     const monthlyLimit = demo ? dailyLimit * daysInMonth : Number(env.USER_CALLS_PER_MONTH)
     calling.quota = { usedToday: counts.today, usedThisMonth: counts.total, dailyLimit, monthlyLimit }
-    const global = await env.DB.prepare(`SELECT count(*) AS n FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?`)
-      .bind(Number(demo), today).first<number>('n')
+    const global = await env.DB.prepare(`SELECT count(*) + ${removed} AS n FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?`)
+      .bind(demo ? demoKey : globalKey, today, Number(demo), today).first<number>('n')
     if (!demo && (counts.today >= dailyLimit || counts.total >= monthlyLimit)) calling.reason = 'quota_reached'
     else if ((global ?? 0) >= (demo ? demoLimits(env).perDay : Number(env.GLOBAL_CALLS_PER_DAY)))
       calling.reason = 'daily_cap_reached'
@@ -99,8 +107,17 @@ export async function magic(env: Env, ip: string, data: MagicLinkRequest) {
   await limit(env, 'magic-email', email, 3, 900)
   const account = await env.DB.prepare('SELECT 1 FROM users WHERE email=? AND is_demo=0').bind(email).first()
   // So that nobody can use up the pool for existing accounts by asking for links to their own.
-  await limit(env, 'daily-emails-to', email, 5, 86400)
-  await dailyLimit(env, 'emails', account ? 'member/' + ip : ip)
+  const release = await limit(env, 'daily-emails-to', email, 5, 86400)
+  let sent = false
+  try {
+    await dailyLimit(env, 'emails', account ? 'member/' + ip : ip)
+    return await sendLink(env, email, path, () => { sent = true })
+  } finally {
+    if (!sent) await release()
+  }
+}
+
+async function sendLink(env: Env, email: string, path: string, accepted: () => void) {
   const token = randomToken()
   await env.DB.prepare('INSERT INTO sign_in_tokens(token_hash,email,return_to,expires_at) VALUES(?,?,?,?)')
     .bind(await hash(token), email, path, iso(Date.now() + 900000)).run()
@@ -116,7 +133,8 @@ export async function magic(env: Env, ip: string, data: MagicLinkRequest) {
         html: `<p><a href="${link}">Sign in to CallAhead</a></p><p>${note}</p>`
       }),
     })
-    if (!response.ok) console.error('Resend', response.status)
+    if (response.ok) accepted()
+    else console.error('Resend', response.status)
     await response.body?.cancel()
   } catch (error) {
     logUnexpected('/auth/magic-link', error)
