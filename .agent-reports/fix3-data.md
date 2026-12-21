@@ -51,3 +51,11 @@ No contract changes or open implementation questions. Section 8 of docs/SPEC.md 
 Ran pnpm.cmd --filter @callahead/worker exec vitest run test/api/d1.test.js and a focused warning test. Corrected the initial failures. Root pnpm.cmd check passed with the temporary paths and single worker setting above. Typecheck, lint, 16 contract tests, 270 web tests, 672 Worker tests and both builds passed. Wrangler ran in dry-run mode. git diff --check passed.
 
 No contract changes or open questions. Tests used mocked providers. No live calls or deployments.
+
+## Warning clauses
+
+Updated the warning filter in claims.ts to keep coordinated and parenthetical cautions under a negated guarantee. It checks risk wording across each clause and separates assurances after a completed guarantee followed by a colon or dash. Added all six requested cautions and English, Portuguese and Spanish rejection cases in d1.test.js.
+
+Ran pnpm.cmd check from the repository root with the temporary paths and single worker setting above. Typecheck, lint, 16 contract tests, 270 web tests, 697 Worker tests and both builds passed. Wrangler ran in dry-run mode. git diff --check passed.
+
+No open questions or contract changes. Changes remain uncommitted.

@@ -31,22 +31,31 @@ function unsafe(text: string, warning: boolean): boolean {
   const normalized = text.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ')
   const risk = '(?:risk|risks|riscos?|riesgos?)'
   const low = '(?:negligible|insignificant|negligenciavel|insignificantes|infimo|reduzido|reducido|small|minor|nonexistent|absent|nil|none|desprezivel|insignificante|despreciable|minim[oa]|minimal|low|baix[oa]|baj[oa]|tiny|remote|zero|cero|nulo)'
+  function reassuresAboutRisk(value: string) {
+    return /\b(?:unlikely|(?:no|little|zero|negligible) chance|improvavel|improbable)\b/.test(value)
+      || /\brisk free\b|\b(?:no|without|sem|sin|nenhum|ningun) (?:any |qualquer |ningun )?(?:risk|riscos?|riesgos?)\b/.test(value)
+      || new RegExp('\\b(?:' + risk + ' (?:\\w+ ){0,5}' + low + '|' + low + ' (?:\\w+ ){0,3}' + risk + ')\\b').test(value)
+  }
   if (warning) {
-    // A caution in one clause cannot excuse an assurance in another.
-    return text.split(/[.!?;,:]|\s[-\u2013\u2014]\s|[\u2013\u2014]|\b(?:but|however|mas|pero|yet|(?:and|e|y)(?=\s+(?:we|our|it|its|there|the|this|that|traces?|risk|cross|no|safe|low|o|os|nosso|nossa|el|los|nuestro|nuestra|risco|riesgo)\b))\b/iu).some(part => {
+    const refusal = /\b(?:cannot|can not|can t|never|nunca|jamais|jamas|not|nao|no) (?:\w+ ){0,3}(?:guarantee\w*|garant\w*|rule out|excluir|descartar|assegurar|asegurar)\b/
+    const riskObject = new RegExp(refusal.source + ' (?:a |an |the |um |un |o |el )?' +
+      '(?:risk free|(?:no|sem|sin) ' + risk + '|' + risk + ' ' + low + '|' + low + ' ' + risk + ')\\b', 'g')
+    const clauses = text.replace(/\b(?:guarantee (?:it|this|that|anything)|garant\w* (?:isso|isto|aquilo|nada|esto|eso|lo)|garantizarlo|lo garantizamos|garanti-lo)\s*[:\p{Pd}]/giu, '$&;')
+    return clauses.split(/[.!?;]|\b(?:but|however|mas|pero|yet)\b/iu).some(part => {
       const words = part.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-      const assertion = words
-        .replace(/\b(?:cannot|can not|can t|never|nunca|jamais|jamas|not|nao|no) (?:\w+ ){0,3}(?:guarantee\w*|garant\w*|rule out|excluir|descartar|assegurar|asegurar)\b.*/g, '')
+        .replace(/\blow allergen\b/g, 'allergen')
         .replace(/\bno (?:\w+ ){0,2}risk free\b/g, '')
         .replace(/\b(?:nao ha|no hay|nao existe|no existe) (?:\w+ ){0,4}(?:sem risco|sin riesgo|livre de risco|libre de riesgo)\b/g, '')
         .replace(/\b(?:not|never|nunca|jamais|jamas|nao|no) (?:is |are |e |es |sao |son |muito |muy |very )*(?:risk free|(?:nut|peanut|allergen) free|free (?:from|of)|safe|suitable|appropriate|segur\w*|apt\w*|adequad\w*|adecuad\w*|livre|libre|unlikely|improvavel|improbable)\b/g, '')
         .replace(new RegExp('\\b(?:not|never|nunca|jamais|jamas|nao|no) (?:is |are |e |es |sao |son |muito |muy |very )*' + low + '\\b', 'g'), '')
-      return unsafe(assertion, false)
+      // Check risk across the clause and other assurances up to the refusal.
+      const riskText = words.replace(riskObject, '')
+      return reassuresAboutRisk(riskText)
+        || /\b(?:(?:pouca|poca|nenhuma|ninguna|sem|sin|nao ha|no hay) (?:chance|probabilidade|probabilidad|possibilidade|posibilidad)|(?:pouco|poco) (?:provavel|probable))\b/.test(riskText)
+        || unsafe(words.split(refusal, 1)[0] ?? '', false)
     })
   }
-  if (/\b(?:unlikely|(?:no|little|zero|negligible) chance|improvavel|improbable)\b/.test(normalized)) return true
-  if (/\brisk free\b|\b(?:no|without|sem|sin|nenhum|ningun) (?:any |qualquer |ningun )?(?:risk|riscos?|riesgos?)\b/.test(normalized)) return true
-  if (new RegExp('\\b(?:' + risk + ' (?:\\w+ ){0,5}' + low + '|' + low + ' (?:\\w+ ){0,3}' + risk + ')\\b').test(normalized)) return true
+  if (reassuresAboutRisk(normalized)) return true
   const words = normalized
   const nuts = '(?:peanuts?|(?:tree )?nuts?|allergens?|amendoins?|amendoim|cacahuetes?|mani|nozes|noz|nueces|nuez|frutos (?:de casca rija|secos)|alergenios?|alergenos?)'
   return /\b(?:safe(?:ly)?|segur[oa]s?|co?eliac *friendly|(?:allergy|nut|peanut) friendly)\b/.test(words)

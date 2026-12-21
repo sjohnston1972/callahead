@@ -877,6 +877,12 @@ it('keeps cited cautions without assurances', async () => {
     'We cannot rule out the risk, even for low-allergen dishes.', 'There is no risk-free option for nut allergies.',
     'O risco nunca \u00e9 baixo.', 'El riesgo no es insignificante.', 'Nunca garantimos risco zero.',
     'No podemos garantizar riesgo cero.', 'The risk is never low.',
+    'We cannot guarantee that this dish and our sauces are nut free.',
+    'We cannot guarantee that our bread and its fillings are free from nuts.',
+    'We cannot guarantee - for any dish - that it is nut free.',
+    'We cannot guarantee the starters \u2013 or any dish \u2013 are nut-free.',
+    'N\u00e3o podemos garantir que este prato e os molhos sejam sem frutos secos.',
+    'We cannot guarantee, for any dish, that it is nut free.',
     'Food may contain milk.', 'Food may contain traces of nuts.', 'There is a risk of cross-contact.', 'We use shared fryers.', dishoom,
     'We cannot guarantee that any dish is free from allergens.', 'No dish is guaranteed safe.',
     'No podemos garantizar que sea libre de frutos secos.', 'Nao garantimos pratos sem amendoim.']
@@ -897,6 +903,11 @@ it.each(['No shared utensils. Safe for everyone.', 'We use shared fryers but are
   'Free from nuts.', 'Suitable for people with a nut allergy.', 'Sem frutos de casca rija.',
   'Adequado para pessoas com alergia a nozes.', 'Libre de frutos secos.',
   'Apto para personas alérgicas a los cacahuetes.', 'Contains no peanuts.',
+  'We cannot guarantee it: risk is negligible.', 'We cannot guarantee anything: our dishes are safe.',
+  'N\u00e3o podemos garantir isso: os pratos s\u00e3o seguros.', 'No podemos garantizarlo: son seguros.',
+  'We cannot guarantee a risk-free kitchen, traces are unlikely.',
+  'N\u00e3o garantimos nada, mas h\u00e1 pouca probabilidade de contamina\u00e7\u00e3o.',
+  'No podemos garantizar nada, hay poca posibilidad de contaminaci\u00f3n.',
   'We cannot guarantee it - risk is negligible.', 'We cannot guarantee a nut-free kitchen: our risk of cross-contamination is very low.',
   'We cannot guarantee a nut-free kitchen and our cross-contamination risk is very low.', 'We cannot guarantee it \u2013 our dishes are safe for nut allergies.'])(
   'applies the same wording rule to warnings: %s', async text => {
