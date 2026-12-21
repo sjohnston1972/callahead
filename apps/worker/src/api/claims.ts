@@ -42,7 +42,9 @@ function unsafe(text: string, warning: boolean): boolean {
     const refusal = /\b(?:cannot|can not|can t|never|nunca|jamais|jamas|not|nao|no) (?:\w+ ){0,3}(?:guarantee\w*|garant\w*|rule out|excluir|descartar|assegurar|asegurar)\b/
     const riskObject = new RegExp(refusal.source + ' (?:that |que )?(?:a |an |the |um |uma |un |una |o |el |la )?' +
       '(?:risk free|(?:no|sem|sin) ' + risk + '|' + risk + ' (?:is |e |es |seja |sea )?(?:very |muito |muy )?' + low + '|' + low + ' ' + risk + ')\\b', 'g')
-    const clauses = text.replace(/\b(?:guarantee (?:it|this|that|anything)|garant\w* (?:isso|isto|aquilo|nada|esto|eso|lo)|garantizarlo|lo garantizamos|garanti-lo)\s*[,:\p{Pd}]/giu, '$&;')
+    // "cannot guarantee that, although we take care, our dishes are nut free": the aside is not a new clause.
+    const clauses = text.replace(/\b(guarantee that|garant\w* que),\s*(?:although|though|even|despite|embora|mesmo|apesar|aunque|incluso|a pesar)\b[^,.;!?]*,/giu, '$1 ')
+      .replace(/\b(?:guarantee (?:(?:it|this|anything)(?: (?:100\s*%|completely|fully))?|100\s*%|completely|fully)|garant\w* (?:isso|isto|nada|esto|eso|lo)|garantizarlo|lo garantizamos|garanti-lo)\s*[,:\p{Pd}]|\b(?:guarantee that|garant\w* aquilo)\s*[:\p{Pd}]/giu, '$&;')
     return clauses.split(/[.!?;]|\b(?:but|however|mas|pero|yet|although|though|even\s+so|embora|contudo|no\s+entanto|todavia|aunque|sin\s+embargo)\b/iu).some(part => {
       const words = part.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
         .replace(/\blow allergen\b/g, 'allergen')

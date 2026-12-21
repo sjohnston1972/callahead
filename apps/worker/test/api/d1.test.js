@@ -910,7 +910,10 @@ it('keeps cited cautions without assurances', async () => {
     'Contamination is not rare.',
     'Food may contain milk.', 'Food may contain traces of nuts.', 'There is a risk of cross-contact.', 'We use shared fryers.', dishoom,
     'We cannot guarantee that any dish is free from allergens.', 'No dish is guaranteed safe.',
-    'No podemos garantizar que sea libre de frutos secos.', 'Nao garantimos pratos sem amendoim.']
+    'No podemos garantizar que sea libre de frutos secos.', 'Nao garantimos pratos sem amendoim.',
+    'We cannot guarantee that, despite our best efforts, our dishes are free from nuts.',
+    'We cannot guarantee that, even with care, any dish is safe for nut allergies.',
+    'We cannot guarantee that, although we take care, our dishes are nut free.']
   restaurant({ home: '<p>'+lines.join(' ')+'</p>', claims: lines.map(text =>
     ({ ...claim, kind:'warning', topic:'milk', text, snippet:text })) })
   expect((await runCheck()).claims.map(c=>c.text)).toEqual(lines)
@@ -961,6 +964,7 @@ it.each(['No shared utensils. Safe for everyone.', 'We use shared fryers but are
   'Free from nuts.', 'Suitable for people with a nut allergy.', 'Sem frutos de casca rija.',
   'Adequado para pessoas com alergia a nozes.', 'Libre de frutos secos.',
   'Apto para personas alérgicas a los cacahuetes.', 'Contains no peanuts.',
+  'We cannot guarantee 100%, our dishes are safe for nut allergies.',
   'We cannot guarantee it: risk is negligible.', 'We cannot guarantee anything: our dishes are safe.',
   'N\u00e3o podemos garantir isso: os pratos s\u00e3o seguros.', 'No podemos garantizarlo: son seguros.',
   'We cannot guarantee a risk-free kitchen, traces are unlikely.',
