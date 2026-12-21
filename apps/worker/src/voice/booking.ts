@@ -57,20 +57,29 @@ export function namesDay(text: string, date: string): boolean {
 
 /** Number words for 1 to 12 in the call languages, so that "two people" counts like "2 people". */
 const COUNTS: string[][] = [
-  ['one', 'um', 'uma', 'uno', 'una', 'un', 'une'], ['two', 'dois', 'duas', 'dos', 'deux'], ['three', 'três', 'tres', 'trois'],
+  ['one', 'um', 'uma', 'uno', 'una', 'un', 'une'], ['two', 'dois', 'duas', 'dos', 'deux'], ['three', 'tres', 'trois'],
   ['four', 'quatro', 'cuatro', 'quatre'], ['five', 'cinco', 'cinq'], ['six', 'seis'], ['seven', 'sete', 'siete', 'sept'],
   ['eight', 'oito', 'ocho', 'huit'], ['nine', 'nove', 'nueve', 'neuf'], ['ten', 'dez', 'diez', 'dix'],
   ['eleven', 'onze', 'once'], ['twelve', 'doze', 'doce', 'douze'],
 ]
+const PERSONS = '(?:people|persons?|guests|adults|pax|covers|pessoas?|personas?|personnes?|pers|comensales|cubiertos|couverts?|convives)'
+/** Lower case, without accents: speech-to-text often leaves them out. */
+const unaccented = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
-/** Does it name the number of people? "for 2", "a table of two", "duas pessoas", "deux personnes". */
+/** Does it name the number of people? "for 2", "a table for two", "duas pessoas", "deux couverts", "the two of us". */
 export function namesPeople(text: string, partySize: number): boolean {
-  const n = `(?:${partySize}|${(COUNTS[partySize - 1] ?? []).join('|')})`
-  return new RegExp(
-    `(?<![\\p{L}\\p{N}])(?:for|para|pour|party of|table of|group of|mesa de|groupe de|grupo de)\\s+(?:a\\s+)?${n}(?![\\p{L}\\p{N}:]|[.,]\\d|\\s*(?:pm|am|p\\.m|a\\.m|h|o'clock|horas|heures)(?!\\p{L}))(?!${MONTH})` +
-      `|(?<![\\p{L}\\p{N}:])${n}\\s+(?:people|persons?|guests|adults|pessoas|personas|personnes|pers|comensales|convives)(?!\\p{L})`,
-    'iu',
-  ).test(text)
+  const words = COUNTS[partySize - 1] ?? []
+  const n = `(?:${partySize}|${words.join('|')})`
+  // "para um jantar" and "pour un diner" are not one person, so a party of 1 needs a word such as "person".
+  const after = `(?:for|para|pour|party of|table of|group of|mesa de|groupe de|grupo de)\\s+(?:a\\s+)?(?:${partySize}${partySize > 1 && words.length ? '|' + words.join('|') : ''})` +
+    `(?![\\p{L}\\p{N}:/]|[.,]\\d|\\s*(?:pm|am|p\\.m|a\\.m|h|o'clock|horas|heures)(?!\\p{L}))(?!${MONTH}|\\s+may(?!\\p{L}))`
+  const before = `${n}\\s+${PERSONS}(?!\\p{L})|the\\s+${n}\\s+of\\s+us`
+  return new RegExp(`(?<![\\p{L}\\p{N}:/])(?:${after}|${before})`, 'iu').test(unaccented(text))
+}
+
+/** Staff asked for money or a card: a deposit, a card number, a fee or an amount. Words such as "carte", "sinal" or "frais" alone also mean other things. */
+export function asksForMoney(text: string): boolean {
+  return /(?<![\p{L}\p{N}])(?:deposits?|(?:credit |debit )?cards?(?: details| number)?|pre-?pa(?:y|id|yment)|payments?|pay (?:upfront|up front|in advance|now|a )|(?:booking|cancell?ation|no-?show) (?:fee|charge)s?|fees?|we charge|charge of|(?:um |pagar (?:um |o )?)sinal|sinal de|depositos?|cartao|cartoes|caucao|pagamentos?|pagar|pago antecipado|antecipad\w*|una senal|senal de|tarjetas?|fianza|anticipo|cobra\w*|pagos?|acomptes?|depot de garantie|depots?|(?:une |la |de )caution|arrhes|carte (?:bancaire|de credit|bleue)|numero de (?:carte|tarjeta)|cb|empreinte\w*|paiements?|prepaiement|payer|regler|frais (?:d'|de )\w+)(?![\p{L}])|\d+\s*(?:euros?|pounds?|libras?|quid|€|£)|[£€]\s*\d/iu.test(unaccented(text))
 }
 
 /** "8 am" and "20:00" are exact. "8" and "8:00" can be morning or evening, so they fit both. */

@@ -2,7 +2,7 @@
 import type { Finding } from '@callahead/contract'
 import { describe, expect, it } from 'vitest'
 import { clockExists } from '../../src/voice/times'
-import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, namesPeople, namesTime, otherTimes, tableInWords } from '../../src/voice/booking'
+import { asksForMoney, bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, namesPeople, namesTime, otherTimes, tableInWords } from '../../src/voice/booking'
 import { RESULT_WORDS } from '../../src/voice/phrases'
 import { labelRemover } from '../../src/voice/agent'
 import { beforeSecrets, fill, heardOf, hide, secretsOf } from '../../src/voice/placeholders'
@@ -65,6 +65,23 @@ it('knows when the number of people was said (#31)', () => {
     expect(namesPeople(text, 2), text).toBe(true)
   for (const text of ['15 January at 20:00 under [NAME].', 'for 2 January', 'at 20:00', 'for 2 pm', 'for 12 people', 'a table for 3', 'for 2:30'])
     expect(namesPeople(text, 2), text).toBe(false)
+})
+
+it('knows more ways to say the number of people (#31)', () => {
+  for (const text of ['deux couverts', 'the two of us', 'dos personas', 'duas pessoas']) expect(namesPeople(text, 2), text).toBe(true)
+  for (const text of ['Uma pessoa, dia 15', 'Reserva de una persona', 'une personne', 'for 1']) expect(namesPeople(text, 1), text).toBe(true)
+  for (const text of ['para um jantar', 'pour un dîner', 'para una cena', 'for one moment']) expect(namesPeople(text, 1), text).toBe(false)
+  expect(namesPeople('a table for 5 May at 8 pm', 5)).toBe(false)
+  expect(namesPeople('for 9/1', 9)).toBe(false)
+})
+
+it('knows when staff ask for money (#27)', () => {
+  for (const text of ['We need a deposit.', 'We take deposits for groups.', 'Can I take a card number?', 'precisamos de um depósito', 'precisamos de um deposito',
+    'o cartao de credito', 'necesitamos una tarjeta', 'cobramos 10 euros por persona', 'un acompte de 20 euros', 'une empreinte bancaire',
+    'il faut régler 20 euros', 'a booking fee of £5', 'prepayment is required', 'pedimos un anticipo', 'there is a cancellation charge'])
+    expect(asksForMoney(text), text).toBe(true)
+  for (const text of ['o sinal está mau', 'la señal es mala', 'le poisson est très frais', 'free of charge', 'you can pay at the end, no problem', 'Let me check the book.', 'with caution'])
+    expect(asksForMoney(text), text).toBe(false)
 })
 
 it('tells morning from evening when the words do', () => {

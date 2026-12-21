@@ -11,7 +11,7 @@ import {
 } from '@callahead/contract'
 import type Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
-import { bookingResult, cannotOffer, concerns, gotWorse, newWarnings, namesDay, namesPeople, namesTime, otherTimes, tableInWords, type Terms } from './booking'
+import { bookingResult, cannotOffer, concerns, asksForMoney, gotWorse, newWarnings, namesDay, namesPeople, namesTime, otherTimes, tableInWords, type Terms } from './booking'
 import { RESULT_WORDS } from './phrases'
 import { type Secrets, secretsOf } from './placeholders'
 import type { BookingCheck, QuestionToCheck, TranscriptLine } from './review'
@@ -71,8 +71,10 @@ export type StoredBooking = Omit<Booking, keyof Terms> &
     askedForOther?: boolean
     /** We have told the model once that staff must hear that there is no booking. */
     askedToSayNo?: boolean
-    /** The typed question that we have told the model once to ask before the end. Once per question, not once per offer. */
-    askedForQuestion?: string | boolean
+    /** The typed questions that we have told the model once to ask before the end: once for each question. */
+    askedForQuestion?: string[] | boolean
+    /** How many lines the call had at the diner's first yes. Staff ask for a deposit after that. */
+    firstYes?: number
     /** What the agent reported. */
     told?: 'agreed' | BookingReason
     askedForResult?: boolean
@@ -107,8 +109,10 @@ export type Host = {
   watching(): number
   /** Until the call must end, in milliseconds. */
   timeLeft(): number
-  /** The diner typed a question that staff have not heard yet: the id of the oldest one. */
-  questionWaiting(): string | undefined
+  /** The diner typed a question that staff have not heard yet. */
+  questionWaiting(): boolean
+  /** The ids of those questions. */
+  questionsWaiting(): string[]
   lines(): number
   /** Saves, and shows the diner. */
   changed(status?: string): void
@@ -126,8 +130,6 @@ const ProposeSchema = z.object({
 })
 const RESULTS = ['agreed', 'full', 'deposit', 'not_by_phone', 'answer_taken_back'] as const
 const FinishSchema = z.object({ result: z.enum(RESULTS) })
-/** Staff asked for money or a card, in one of the call languages. Words such as "carte" or "cargo" alone also mean other things. */
-const PAYMENT = /(?<!\p{L})(?:deposit|card|credit|debit|pre-?pa(?:y|id)|payment|pay|charge|cancell?ation fee|no-?show fee|depósito|sinal|cartão|caução|pagamento|pagar|pago|señal|tarjeta|fianza|cargo por|acompte|dépôt|caution|arrhes|carte (?:bancaire|de crédit|bleue)|numéro de carte|paiement|payer|frais)(?!\p{L})/iu
 
 /** Does the model report that there is no table? */
 export const reportsFull = ({ name, input }: { name: string; input: unknown }): boolean => name === 'finish_booking' && FinishSchema.safeParse(input).data?.result === 'full'
@@ -324,10 +326,6 @@ export class BookingDesk {
     if (name === 'propose_change') return this.propose(call, rawInput, speaks)
     const input = FinishSchema.safeParse(rawInput)
     if (!input.success) return 'That input is not valid.'
-    // Issue #27: a vague answer is no table, not a deposit. The diner sees this reason.
-    if (input.data.result === 'deposit' && !call.transcript.some(({ speaker, text }) => speaker === 'staff' && PAYMENT.test(text))) {
-      input.data.result = 'full'
-    }
     if (booking.askAgain) return 'The customer has not decided about the new table yet. Ask staff to hold, and call ask_customer in the same turn.'
     if (!booking.staffReplied) return 'Staff have not answered yet. Ask them for the table now.'
     // The agent hears more than our notes show, when those are late or failed.
@@ -356,12 +354,16 @@ export class BookingDesk {
       return `You asked staff for ${other}, but the customer has said yes only to ${booking.time}. Say that you must ask the customer first, ask staff to hold, and call propose_change with that time in the same turn.`
     }
     // The last check, because the ones above look at what was said last. Once only: if the question was asked without its label, we cannot see that, and the booking must go on.
-    const waiting = this.host.questionWaiting()
-    if (input.data.result === 'agreed' && waiting && booking.askedForQuestion !== waiting) {
-      booking.askedForQuestion = waiting
+    const asked = Array.isArray(booking.askedForQuestion) ? booking.askedForQuestion : []
+    const waiting = this.host.questionsWaiting()
+    if (input.data.result === 'agreed' && waiting.some((id) => !asked.includes(id))) {
+      booking.askedForQuestion = [...asked, ...waiting]
       return 'Not yet: the customer has just typed a question. Ask staff that first.'
     }
-    booking.told = input.data.result
+    // Issue #27: a vague answer is no table, not a deposit. The checks above ran on what the agent said;
+    // only the reason that the diner sees changes.
+    const paid = call.transcript.slice(booking.firstYes ?? 0).some(({ speaker, text }) => speaker === 'staff' && asksForMoney(text))
+    booking.told = input.data.result === 'deposit' && !paid ? 'full' : input.data.result
     if (booking.told !== 'agreed') Object.assign(booking, { status: 'not_booked', reason: booking.told })
     this.host.changed()
     return undefined
@@ -487,6 +489,7 @@ export class BookingDesk {
       booking.before = booking.shown ?? {}
       this.compare(call)
       booking.since = this.host.lines()
+      booking.firstYes ??= booking.since
       delete booking.previous
       delete booking.staffReplied
       delete booking.askedForQuestion
