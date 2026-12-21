@@ -7,6 +7,7 @@ import { defaults, demoId, venue, zone } from './branch'
 import { demoLimits, Failure, input, iso, limit, numberKey } from './common'
 import { schedule } from './hours'
 import { insertBooking, prepareBooking } from './bookings'
+import { demoKey, testKey, globalKey, mailboxKey, removed, sameMailbox } from './usage'
 import { callerKey } from './phone-in'
 import { branchNumber, demoNumber } from './numbers'
 import { details, spokenLanguage } from './places'
@@ -45,6 +46,7 @@ async function destination(env: Env, s: Session, id: string, ip: string, preflig
 }
 
 export async function admit(env: Env, s: Session, ip: string, demo: boolean, key: string, body: unknown) {
+  if (!s.user_id) throw new Failure('sign_in_required')
   const data = demo ? input(StartDemoCallRequestSchema, body) : input(StartCallRequestSchema, body)
   if (demo !== !!s.is_demo) throw new Failure('not_allowed')
   if (data.booking && env.BOOKINGS_ENABLED !== 'true') throw new Failure('calls_disabled')
@@ -53,30 +55,43 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
   if (questionIds.length > 24 || !env.SUPPORTED_LANGUAGES.split(',').some(l => l.trim() === spokenLang))
     throw new Failure('invalid_request')
   const callId = crypto.randomUUID()
+  const real = !demo && branchId !== testId
+  const account = real ? await mailboxKey(env, s.user_id) : null
   // Reuse this ordered decision to explain a rejected insert. Only the insert
   // authorises a dial. No read followed by an unconditional write.
   const decision = `CASE
     WHEN EXISTS(SELECT 1 FROM venues WHERE id=? AND do_not_call=1) THEN 'do_not_call'
     WHEN EXISTS(SELECT 1 FROM do_not_call_numbers WHERE number_hash=?) THEN 'do_not_call'
     WHEN EXISTS(SELECT 1 FROM calls WHERE user_id=? AND is_demo=? AND (?=0 OR session_id=?) AND ${active}) THEN 'conflict'
+    ${branchId !== testId ? `WHEN EXISTS(SELECT 1 FROM calls WHERE ${counted}
+      AND (number_hash=? OR to_number=?) AND ${active}) THEN 'conflict'` : ''}
     WHEN ?=0 AND EXISTS(SELECT 1 FROM calls WHERE venue_id=? AND is_demo=0 AND state='complete'
       AND ended_at>=?) THEN 'recent_check_exists'
-    WHEN ${demo ? '(SELECT count(*) FROM calls WHERE is_demo=1 AND to_number IN (?,?) AND created_at>=?)>=?'
-      : branchId === testId ? '(SELECT count(*) FROM calls WHERE venue_id=? AND created_at>=?)>=?'
-      : `(SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?
-      OR (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND user_id=? AND created_at>=?)>=?`} THEN 'quota_reached'
-    WHEN ?=0 AND (SELECT count(*) FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?)>=? THEN 'global' END`
+    WHEN ${demo ? `EXISTS(SELECT 1 FROM calls WHERE is_demo=0 AND ${counted} AND (number_hash=? OR to_number=?)
+        AND coalesce(scheduled_for,created_at)>? AND coalesce(scheduled_for,created_at)<=?)
+      OR EXISTS(SELECT 1 FROM rate_limits WHERE key=? AND expires_at>?)
+      OR (SELECT count(*) FROM calls WHERE is_demo=1 AND to_number IN (?,?) AND created_at>=?) + ${removed}>=?`
+      : branchId === testId ? `(SELECT count(*) FROM calls WHERE venue_id=? AND created_at>=?) + ${removed}>=?`
+      : `(SELECT count(*) FROM calls WHERE ${counted} AND (number_hash=? OR to_number=?)
+        AND date(coalesce(scheduled_for,created_at))=?) + (SELECT coalesce(sum(count),0) FROM rate_limits WHERE key=? AND window_start=?)>=2
+      OR (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND ${sameMailbox} AND created_at>=?) + ${removed}>=?
+      OR (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND ${sameMailbox} AND created_at>=?) + ${removed}>=?`} THEN 'quota_reached'
+    WHEN ?=0 AND (SELECT count(*) FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?) + ${removed}>=? THEN 'global' END`
   /** `caller` is how the same number counts when it rings us. */
-  function parameters(now: number, hash: string | null, to?: string, caller?: string) {
+  function parameters(now: number, hash: string | null, to?: string, caller?: string, scheduled?: string) {
     const today = iso(now).slice(0, 10)
+    const ringDay = scheduled?.slice(0, 10) ?? today
     const month = today.slice(0, 7)
     const limits = demoLimits(env, now)
     return [branchId, hash, s.user_id, +demo, +demo, s.id_hash, ...cutoffs(now),
+      ...branchId !== testId ? [hash, to ?? null, ...cutoffs(now)] : [],
       Number(demo || !!data.confirmRecentCheck), branchId, iso(now - 14 * 86400000),
-      ...demo ? [to, caller, today, limits.perNumber]
-        : branchId === testId ? [testId, today, TEST_CALLS_PER_DAY]
-        : [s.user_id, today, Number(env.USER_CALLS_PER_DAY), s.user_id, month, Number(env.USER_CALLS_PER_MONTH)],
-      Number(branchId === testId), +demo, today, demo ? limits.perDay : Number(env.GLOBAL_CALLS_PER_DAY)]
+      ...demo ? [hash, to, iso(now - 86400000), iso(now), 'recent:' + hash, iso(now), to, caller, today, caller, today, limits.perNumber]
+        : branchId === testId ? [testId, today, testKey, today, TEST_CALLS_PER_DAY]
+        : [hash, to ?? null, ringDay, hash, ringDay,
+          s.user_id, today, account, today, Number(env.USER_CALLS_PER_DAY),
+          s.user_id, month, account, month, Number(env.USER_CALLS_PER_MONTH)],
+      Number(branchId === testId), +demo, today, demo ? demoKey : globalKey, today, demo ? limits.perDay : Number(env.GLOBAL_CALLS_PER_DAY)]
   }
   async function checkDecision(args: ReturnType<typeof parameters>, now: number) {
     const reason = await env.DB.prepare('SELECT ' + decision + ' AS reason').bind(...args)
@@ -100,7 +115,7 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
   const now = Date.now()
   const booking = prepareBooking(data.booking, timeZone, now, scheduledFor)
   const hash = branchId === testId ? null : await numberKey(env, to)
-  const args = parameters(now, hash, to, demo ? await callerKey(env, to, now) : undefined)
+  const args = parameters(now, hash, to, demo ? await callerKey(env, to, now) : undefined, scheduledFor)
   const insert = env.DB.prepare(`INSERT INTO calls(id,user_id,venue_id,idempotency_key,to_number,number_hash,is_demo,
     session_id,spoken_lang,reading_lang,question_ids_json,custom_question,state,scheduled_for,created_at)
     SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (${decision}) IS NULL RETURNING id`)
@@ -111,6 +126,10 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
     await checkDecision(args, now)
     throw new Failure('conflict')
   }
+  const release = customQuestion ? await reserveQuestion(env, s, ip, account).catch(async error => {
+    await env.DB.prepare('DELETE FROM calls WHERE id=?').bind(callId).run()
+    throw error
+  }) : undefined
   const result = await startCall(env, {callId, kind: demo ? 'demo' : 'real', to, timeZone,
     ...booking && { booking },
     plan: { spokenLang, readingLang, questionIds, ...customQuestion && { customQuestion }, ...introduceAs && { introduceAs } },
@@ -118,6 +137,7 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       // Even a typed exception from the port is ambiguous. Never release the key.
       throw new Error('Call start outcome unknown')
     })
+  if (result.ok || result.reason !== 'unfit_question') await release?.()
   if (!result.ok) {
     await env.DB.prepare('DELETE FROM calls WHERE id=?').bind(callId).run()
     if (result.reason === 'unfit_note')
@@ -129,4 +149,18 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
   await env.DB.prepare('UPDATE calls SET state=?,scheduled_for=? WHERE id=? AND last_seq=0')
     .bind(result.state, result.scheduledFor ?? scheduledFor ?? null, callId).run()
   return Response.json(StartCallResponseSchema.parse({ callId, state: result.state, scheduledFor: result.scheduledFor ?? scheduledFor }), { status: 201 })
+}
+
+async function reserveQuestion(env: Env, s: Session, ip: string, account: string | null) {
+  if (!s.is_demo) return limit(env, 'questions', account ?? await mailboxKey(env, s.user_id), 20, 3600)
+  const releases = [await limit(env, 'questions-session', s.id_hash, 20, 3600)]
+  const release = () => Promise.all(releases.map(done => done()))
+  try {
+    releases.push(await limit(env, 'questions-address', ip, 20, 3600))
+    releases.push(await limit(env, 'questions-demo', 'all', 100, 3600))
+    return release
+  } catch (error) {
+    await release()
+    throw error
+  }
 }

@@ -64,10 +64,11 @@ export async function limit(env: Env, scope: string, identity: string, max: numb
   const now = Math.floor(Date.now() / 1000)
   const start = now - now % seconds
   const count = await env.DB.prepare(`INSERT INTO rate_limits(key,window_start,expires_at,count) VALUES(?,?,?,1)
-    ON CONFLICT(key,window_start) DO UPDATE SET count=count+1 RETURNING count`)
-    .bind(key, iso(start * 1000), iso((start + seconds) * 1000)).first<number>('count')
-  if (count === null) throw new Failure('internal')
-  if (count > max) throw new Failure('rate_limited', start + seconds - now)
+    ON CONFLICT(key,window_start) DO UPDATE SET count=count+1 WHERE count<? RETURNING count`)
+    .bind(key, iso(start * 1000), iso((start + seconds) * 1000), max).first<number>('count')
+  if (count === null) throw new Failure('rate_limited', start + seconds - now)
+  return () => env.DB.prepare('UPDATE rate_limits SET count=count-1 WHERE key=? AND window_start=?')
+    .bind(key, iso(start * 1000)).run()
 }
 
 /** Demo calls on the website and by phone share these. There are more while the judges are at work. */
@@ -117,7 +118,7 @@ export async function dailyLimit(env: Env, work: keyof typeof DAILY | 'emails' |
       const [each, total, reserve] = DAILY[work]
       const demo = visitor.startsWith('demo/')
       const guest = !demo && !visitor.startsWith('member/')
-      await limit(env, scope, visitor, demo && work === 'searches' ? 20 : each, 86400)
+      await limit(env, scope, visitor, guest && work === 'photos' ? 200 : demo && work === 'searches' ? 20 : each, 86400)
       if (guest) await limit(env, scope, 'guests', total / 2, 86400)
       if (!demo) await limit(env, scope, 'non-demo', total - reserve, 86400)
       return limit(env, scope, 'whole site', total, 86400)

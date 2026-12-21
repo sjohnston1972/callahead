@@ -512,12 +512,13 @@ Before each outgoing call, including a demo or a retry, CallAhead checks whether
 | Search | 60 (20 for demo) | 150 | 40 |
 | Name and address | 60 | 130 | 35 |
 | Restaurant page details | 60 | 160 | 40 |
-| Photos | 400 | 800 | 200 |
+| Photos | 200 for guests, 400 for members and demo | 800 | 200 |
 | Website checks | 20 | 50 | 15 |
 
 - Sign-in emails have separate daily pools of 30 for existing accounts and 30 for new email addresses (60 total). Each IP can request 10 per UTC day across both pools, and each address can receive 5. The pool depends only on whether the address already has an account, not on who asks.
 - Call and booking details have 30 browser lookups per UTC day (8 per account and per address) and 10 reserved for confirmation emails (8 per account). Booking emails have a separate limit of 10 per account and 30 across the site.
 - Sign-in links show the account address and warn when the browser lacks the matching request cookie. GET displays the page and POST consumes the link.
+- After a failed website check, wait 60 seconds before retrying.
 - Rate limits on search, checks, corrections and sign-in emails; 429 responses include `Retry-After`.
 - Idempotency keys stored for 24 hours.
 

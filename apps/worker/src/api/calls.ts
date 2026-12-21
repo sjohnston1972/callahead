@@ -47,7 +47,7 @@ function header(c: Row, names: Awaited<ReturnType<typeof placeNames>>) {
     branch: { id: c.venue_id, name: ownNames.get(c.venue_id) ?? p?.name ?? missingName,
       address: c.venue_id === testId ? testAddress : p?.address ?? '', timeZone: c.timezone ?? p?.zone ?? 'UTC' },
     createdAt: c.created_at, startedAt: c.started_at ?? undefined, endedAt: c.ended_at ?? undefined,
-    scheduledFor: c.abandoned ? undefined : c.scheduled_for ?? undefined,
+    scheduledFor: c.abandoned || c.state !== 'queued' ? undefined : c.scheduled_for ?? undefined,
     sharing: c.report_id ? { reportId: c.report_id, status: c.withdrawn_at ? 'withdrawn' : 'published' } : { status: 'private' },
   }
 }

@@ -28,17 +28,26 @@ function normalize(text: string) {
 }
 
 function unsafe(text: string, warning: boolean): boolean {
+  const normalized = text.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ')
+  const risk = '(?:risk|risks|riscos?|riesgos?)'
+  const low = '(?:negligible|insignificant|negligenciavel|insignificantes|infimo|reduzido|reducido|small|minor|nonexistent|absent|nil|none|desprezivel|insignificante|despreciable|minim[oa]|minimal|low|baix[oa]|baj[oa]|tiny|remote|zero|cero|nulo)'
   if (warning) {
-    return text.split(/[.!?;]|\b(?:but|however|mas|pero)\b/iu).some(part => {
-      if (!unsafe(part, false)) return false
-      const value = part.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase()
-      const caution = value.replace(/[-\u2010-\u2015]+/g, ' ')
-        .replace(/\b(?:risk|traces?) +free\b|\b(?:risco|riesgo) +(?:zero|cero|nulo)\b/g, '')
-        .replace(/\b(?:no|not|without|zero|never|free of|free from|nao|sem|sin|cero|nenhum|ningun|livre de|libre de)\s+(?:\w+\s+){0,5}(?:risk|traces?|shared|risco|riesgo|vestigios?|tracos?|trazas?|partilhad\w+|compartilhad\w+|compartid\w+)\b/g, '')
-      return !/\b(?:cannot guarantee|can['\u2019]t guarantee|can not guarantee|do not guarantee|no (?:dish is guaranteed|guarantee)|may contain|not (?:suitable|safe|free|nut[ -]free|peanut[ -]free)|traces?|shared|risk|(?:nao|no) (?:podemos |se )?garant\w+|podem? conter|pueden? contener|(?:nao|no) (?:e |es |sao |son )?(?:apt|adequad|adecuad|segur|livre|libre)\w*|vestigios|tracos|trazas|partilhad\w+|compartilhad\w+|compartid\w+|risco|riesgo)\b/.test(caution)
+    // A caution in one clause cannot excuse an assurance in another.
+    return text.split(/[.!?;,]|\b(?:but|however|mas|pero|yet|(?:and|e|y)(?=\s+(?:we|it|there|the|traces?|risk|no|safe|low|o|el|risco|riesgo)\b))\b/iu).some(part => {
+      const words = part.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+      const assertion = words
+        .replace(/\b(?:cannot|can not|can t|never|nunca|jamais|jamas|not|nao|no) (?:\w+ ){0,3}(?:guarantee\w*|garant\w*|rule out|excluir|descartar|assegurar|asegurar)\b.*/g, '')
+        .replace(/\bno (?:\w+ ){0,2}risk free\b/g, '')
+        .replace(/\b(?:nao ha|no hay|nao existe|no existe) (?:\w+ ){0,4}(?:sem risco|sin riesgo|livre de risco|libre de riesgo)\b/g, '')
+        .replace(/\b(?:not|never|nunca|jamais|jamas|nao|no) (?:is |are |e |es |sao |son |muito |muy |very )*(?:risk free|(?:nut|peanut|allergen) free|free (?:from|of)|safe|suitable|appropriate|segur\w*|apt\w*|adequad\w*|adecuad\w*|livre|libre|unlikely|improvavel|improbable)\b/g, '')
+        .replace(new RegExp('\\b(?:not|never|nunca|jamais|jamas|nao|no) (?:is |are |e |es |sao |son |muito |muy |very )*' + low + '\\b', 'g'), '')
+      return unsafe(assertion, false)
     })
   }
-  const words = text.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ')
+  if (/\b(?:unlikely|(?:no|little|zero|negligible) chance|improvavel|improbable)\b/.test(normalized)) return true
+  if (/\brisk free\b|\b(?:no|without|sem|sin|nenhum|ningun) (?:any |qualquer |ningun )?(?:risk|riscos?|riesgos?)\b/.test(normalized)) return true
+  if (new RegExp('\\b(?:' + risk + ' (?:\\w+ ){0,5}' + low + '|' + low + ' (?:\\w+ ){0,3}' + risk + ')\\b').test(normalized)) return true
+  const words = normalized
   const nuts = '(?:peanuts?|(?:tree )?nuts?|allergens?|amendoins?|amendoim|cacahuetes?|mani|nozes|noz|nueces|nuez|frutos (?:de casca rija|secos)|alergenios?|alergenos?)'
   return /\b(?:safe(?:ly)?|segur[oa]s?|co?eliac *friendly|(?:allergy|nut|peanut) friendly)\b/.test(words)
     || new RegExp('\\b' + nuts + ' *free\\b').test(words)
@@ -79,6 +88,7 @@ export async function extract(env: Env, documents: Document[], signal: AbortSign
     const parsed = output.shape.claims.element.safeParse(rawItem)
     if (!parsed.success) {
       if (!z.object({ kind: z.literal('warning') }).safeParse(rawItem).success) throw parsed.error
+      rejected++
       continue
     }
     const item = parsed.data
@@ -88,7 +98,7 @@ export async function extract(env: Env, documents: Document[], signal: AbortSign
     let text = normalize(item.text)
     if (!doc || !page || !snippet || !quoted(page.text, snippet) ||
       !text || unsafe(text, item.kind === 'warning') || /not (?:mentioned|listed)|no mention|does(?:n't| not) mention/iu.test(text)) {
-      if (item.kind !== 'warning') rejected++
+      rejected++
       continue
     }
     if (item.topic === 'gluten_coeliac' || /gluten[\s\p{Pd}]*free/iu.test(text)) {
