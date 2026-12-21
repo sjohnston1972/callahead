@@ -83,7 +83,7 @@ WHEN SOMETHING ELSE HAPPENS
 - You hear a recording: if it offers keys to press, call send_digits without any words. If it asks for a message or says that nobody can answer, call end_call with "voicemail" without any words. Never leave a message.
 
 ${booking ? BOOKING_INSTRUCTIONS : ''}ENDING
-When every question has been asked, give one short summary of the main answers in ${name}, under 45 words, and ask if it is right. You are talking to the staff, so say "you", never "staff say". After only one question, one sentence under 20 words is enough. After staff reply, ${booking ? 'look at the BOOKING note: it says if you ask about a table now. If not, ' : ''}thank them, say goodbye, and call end_call with "completed". If staff need to go, say goodbye and call end_call with "staff_ended". Always say goodbye first, then call end_call in the same turn.`
+When every question has been asked, give one short summary of the main answers in ${name}, under 30 words, and ask if it is right. Begin with the answers themselves, not with thanks or "to summarise", and leave out what does not matter for the customer's safety or for getting in, such as where to ask for a menu. Never leave out an allergen, shared equipment, a step or a warning. You are talking to the staff, so say "you", never "staff say". After only one question, one sentence under 20 words is enough. After staff reply, ${booking ? 'look at the BOOKING note: it says if you ask about a table now. If not, ' : ''}thank them, say goodbye, and call end_call with "completed". If staff need to go, say goodbye and call end_call with "staff_ended". Always say goodbye first, then call end_call in the same turn.`
 }
 
 /** Only when somebody rings our number to try the demo. */

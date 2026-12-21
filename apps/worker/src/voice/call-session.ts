@@ -293,6 +293,8 @@ export class CallSession implements DurableObject {
   private readonly translations = new Set<Promise<void>>()
   /** Set by a tool after which we say nothing, such as pressing a key. */
   private staySilent = false
+  /** When Twilio last sent words of a sentence that is still going on. */
+  private lastPartialAt: number | undefined
   /** We have changed language, and said nothing in it yet. */
   private mustSpeak = false
   /** The check of the answers while a demo caller waits for them. */
@@ -1151,7 +1153,13 @@ export class CallSession implements DurableObject {
     const utteranceId = (this.staffUtteranceId ??= crypto.randomUUID())
     const lang = LanguageTagSchema.safeParse(message.lang).data ?? call.speaking
     this.caption(utteranceId, 'staff', text, message.last, lang)
-    if (!message.last) return
+    if (!message.last) {
+      this.lastPartialAt = Date.now()
+      return
+    }
+    // How long Twilio waited to be sure that they had finished. The rest of a pause is ours, and is in the log already.
+    if (this.lastPartialAt) this.note(`their last new word came ${Date.now() - this.lastPartialAt} ms before that`)
+    this.lastPartialAt = undefined
     this.staffUtteranceId = undefined
     call.transcript.push({ id: utteranceId, speaker: 'staff', text, lang })
     this.save()
@@ -1483,7 +1491,7 @@ export class CallSession implements DurableObject {
   }
 
   /** Facts that change during the call. Sent with each request, but not kept in the history. */
-  private statusNote(call: StoredCall): string {
+  private statusNote(call: StoredCall, nothingNew = false): string {
     const { name } = PHRASES[call.speaking]
     const lines = [`It is now ${localTime(Date.now(), call.timeZone)} at the restaurant.`]
     const next = call.followUps.find(({ status }) => status === 'accepted')
@@ -1491,7 +1499,7 @@ export class CallSession implements DurableObject {
     if (this.interruptedAfter !== undefined) {
       lines.push(`Staff interrupted you. They heard only this: ${JSON.stringify(this.interruptedAfter)}`)
     }
-    const booking = this.desk.statusNote()
+    const booking = this.desk.statusNote(nothingNew)
     const wrapUp = this.limit(call) - Date.now() < WRAP_UP_BEFORE_END_MS && !this.desk.waiting
     // Too late to begin with a table, but a booking that has begun still counts.
     if (booking && !(wrapUp && call.booking?.status === 'requested')) lines.push(booking)
@@ -1550,31 +1558,60 @@ export class CallSession implements DurableObject {
     const careful = call.booking?.tapped === true
     const model = careful ? this.env.BOOKING_MODEL : this.env.CALL_MODEL
 
+    const claude = this.claude(GIVE_UP_AFTER_MS * 2)
+    /** Asks Claude for the next words. They wait in `pieces` until `listen` is called. */
+    const think = (status: string) => {
+      const stream = claude.messages.stream(
+        {
+          model,
+          max_tokens: careful ? 4000 : 1000,
+          // Measured on 19 Dec 2026: the first words take about 0.4 s like this, and over 1 s with thinking on.
+          // While booking it may think, at the lowest effort. Without that, Sonnet said its reasoning aloud to staff.
+          thinking: { type: careful ? 'adaptive' : 'disabled' },
+          output_config: { effort: 'low' },
+          system: [{ type: 'text', text: this.instructions(call), cache_control: { type: 'ephemeral' } }],
+          tools: call.booking ? [...TOOLS, ...BOOKING_TOOLS] : TOOLS,
+          messages: [...call.history, { role: 'system', content: status }],
+        },
+        { signal: turn.signal },
+      )
+      // Thinking is progress too, although nobody hears it.
+      stream.on('streamEvent', () => {
+        if (!turn.signal.aborted) progress()
+      })
+      const pieces: string[] = []
+      let listener: ((piece: string) => void) | undefined
+      stream.on('text', (piece) => {
+        if (listener) listener(piece)
+        else pieces.push(piece)
+      })
+      // Nobody may be waiting for it when it fails. Whoever does wait still hears about it.
+      const finished = stream.finalMessage()
+      finished.catch(() => undefined)
+      const listen = (hear: (piece: string) => void) => {
+        listener = hear
+        pieces.splice(0).forEach(hear)
+      }
+      return { status, finished, listen, drop: () => stream.abort() }
+    }
+
     try {
+      // While we book, the reply must know the notes about what staff just said. Usually they change nothing.
+      // So Claude starts at once, as if they do. Not a word of it is used until we know: if they do change
+      // something, it is thrown away and Claude is asked again.
+      const early = this.desk.needsNotes ? think(this.statusNote(call, true)) : undefined
       await this.desk.beforeReply()
       if (turn.signal.aborted) return
-      const claude = this.claude(GIVE_UP_AFTER_MS * 2)
       for (let round = 1; ; round++) {
         let newRound = true
         let waiting = ''
-        const stream = claude.messages.stream(
-          {
-            model,
-            max_tokens: careful ? 4000 : 1000,
-            // Measured on 19 Dec 2026: the first words take about 0.4 s like this, and over 1 s with thinking on.
-            // While booking it may think, at the lowest effort. Without that, Sonnet said its reasoning aloud to staff.
-            thinking: { type: careful ? 'adaptive' : 'disabled' },
-            output_config: { effort: 'low' },
-            system: [{ type: 'text', text: this.instructions(call), cache_control: { type: 'ephemeral' } }],
-            tools: call.booking ? [...TOOLS, ...BOOKING_TOOLS] : TOOLS,
-            messages: [...call.history, { role: 'system', content: this.statusNote(call) }],
-          },
-          { signal: turn.signal },
-        )
-        // Thinking is progress too, although nobody hears it.
-        stream.on('streamEvent', () => {
-          if (!turn.signal.aborted) progress()
-        })
+        const status = this.statusNote(call)
+        const guessed = round === 1 && early?.status === status
+        if (round === 1 && early && !guessed) {
+          early.drop()
+          this.note('the notes changed something: thought again')
+        }
+        const thought = guessed && early ? early : think(status)
         const say = (piece: string) => {
           const { words, labels } = removeLabels(piece)
           const soFar = speech.text.length + held.length
@@ -1590,12 +1627,12 @@ export class CallSession implements DurableObject {
           // Show each sentence as soon as it is complete.
           if (/[.?!]\s*$/.test(speech.text)) this.caption(speech.utteranceId, 'assistant', speech.text, false)
         }
-        stream.on('text', (piece) => {
+        thought.listen((piece) => {
           if (turn.signal.aborted) return
           if (lookedAgain) waiting += piece
           else say(piece)
         })
-        const reply = await stream.finalMessage()
+        const reply = await thought.finished
         if (turn.signal.aborted) return
         if (reply.stop_reason === 'refusal' || reply.stop_reason === 'max_tokens') throw new Error(reply.stop_reason)
         progress()

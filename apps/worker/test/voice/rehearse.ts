@@ -245,6 +245,7 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
       `--- notes: ${tools.join(', ')}`,
       ...end.findings.map((f) => `${f.topic}: ${f.status}/${f.value}${f.eligibleForSharing ? ' shareable' : ''} | ${f.text} | ${f.caveats.join('; ')}`),
       `SUMMARY ${end.summaryText}`,
+      `FIRST WORDS ${end.timeline.flatMap(({ event }) => /^first words ready after (\d+)/.exec(event)?.[1] ?? (event.startsWith('the notes changed') ? ['again'] : [])).join(' ')}`,
     ].join('\n'),
   )
   // Staff must never hear our agent think aloud.

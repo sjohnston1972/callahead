@@ -53,6 +53,9 @@ export const HINTS: Record<Language, string> = {
   'fr-FR': 'menu des allergènes,allergènes,cacahuètes,arachides,fruits à coque,sésame,gluten,cœliaque,contamination croisée,friteuse,ustensiles,fauteuil roulant,rampe,marches,toilettes',
 }
 
+/** Twilio also judges by the words and the tone if somebody has finished. After that, this much silence is enough. */
+const TURN_SILENCE_MS = 300
+
 /**
  * Tells Twilio to connect the answered call to our ConversationRelay WebSocket.
  * Deepgram listens for one language. Its "multi" setting wrote Portuguese down as English nonsense (19 Dec 2026).
@@ -71,7 +74,8 @@ export function relayTwiml(host: string, callId: string, spokenLang: Language): 
     `<ConversationRelay url="${escapeXml(`wss://${host}/twilio/relay/${id}`)}"` +
     ` transcriptionLanguage="${spokenLang}" transcriptionProvider="Deepgram" ttsLanguage="${spokenLang}"` +
     ` interruptible="speech" ignoreBackchannel="true" reportInputDuringAgentSpeech="speech"` +
-    ` partialPrompts="true" dtmfDetection="true" events="speaker-events" hints="${HINTS[spokenLang]}">${languages}</ConversationRelay>` +
+    // Without this, every sentence counts as finished at once, and we begin to talk while staff are still thinking.
+    ` turnDetection="true" turnMinSilence="${TURN_SILENCE_MS}" partialPrompts="true" dtmfDetection="true" events="speaker-events" hints="${HINTS[spokenLang]}">${languages}</ConversationRelay>` +
     `</Connect></Response>`
   )
 }

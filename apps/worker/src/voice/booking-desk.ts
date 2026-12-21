@@ -221,8 +221,8 @@ export class BookingDesk {
     return booking?.status === 'offered' || booking?.preparing === true
   }
 
-  /** What the model is told with every turn. */
-  statusNote(): string | undefined {
+  /** What the model is told with every turn. `nothingNew`: what it will be told if the notes that we still wait for change nothing. */
+  statusNote(nothingNew = false): string | undefined {
     const call = this.host.call()
     if (!call?.booking) return undefined
     const { booking } = call
@@ -244,7 +244,7 @@ export class BookingDesk {
         : ' They have no message for the restaurant, so do not mention one.'
       const heard = this.heard({ ...call, booking })
       const other = this.otherTime({ ...call, booking }, 'staff')
-      const unseen = this.unseen(booking)
+      const unseen = this.unseen(booking, nothingNew)
       // One next step, and at the very end. With several instructions in one note, the agent missed the one that counted.
       let next: string
       if (booking.worse) {
@@ -273,9 +273,9 @@ export class BookingDesk {
   }
 
   /** What the diner must hear about before we may book. */
-  private unseen(booking: StoredBooking): string | undefined {
+  private unseen(booking: StoredBooking, nothingNew = false): string | undefined {
     if (booking.warnings?.length) return booking.warnings.join(' ')
-    return booking.unsure || this.host.openNotes().some((lines) => this.missing(booking, lines)) ? 'Staff said something that we could not check, so an earlier answer may have changed.' : undefined
+    return booking.unsure || (!nothingNew && this.host.openNotes().some((lines) => this.missing(booking, lines))) ? 'Staff said something that we could not check, so an earlier answer may have changed.' : undefined
   }
 
   /** Did staff say this while the diner was deciding? Then neither the offer nor the yes took it into account. */
@@ -515,11 +515,16 @@ export class BookingDesk {
 
   /** While we book, the agent must know at once if staff take an answer back. So it waits a moment for the notes. */
   async beforeReply(): Promise<void> {
-    const booking = this.open?.booking
-    if (booking?.status !== 'booking' || booking.told) return
+    if (!this.needsNotes) return
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([this.host.notesReady(), new Promise((resolve) => (timer = setTimeout(resolve, NOTES_BEFORE_REPLY_MS)))])
     clearTimeout(timer)
+  }
+
+  /** While we book, a reply must know what the notes say about the last words of staff. */
+  get needsNotes(): boolean {
+    const booking = this.open?.booking
+    return booking?.status === 'booking' && !booking.told && this.host.openNotes().length > 0
   }
 
   /** Staff have said something. */

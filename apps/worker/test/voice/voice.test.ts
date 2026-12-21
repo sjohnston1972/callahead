@@ -244,6 +244,8 @@ describe('conversation', () => {
     // All four, because staff may ask for another language. We listen for the language of the call.
     expect(xml.match(/<Language /g)).toHaveLength(4)
     expect(xml).toContain('transcriptionLanguage="pt-PT"')
+    // Otherwise we begin to talk after every sentence, while staff are still thinking.
+    expect(xml).toContain('turnDetection="true" turnMinSilence="300"')
     const english = relayTwiml('callahead.test', 'c1', 'en-GB')
     // Hints must never push an unclear answer towards good news.
     expect(/ hints="([^"]+)"/.exec(english)?.[1]).not.toMatch(/free|safe|yes|separate/i)
