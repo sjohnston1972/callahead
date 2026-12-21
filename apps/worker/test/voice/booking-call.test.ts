@@ -851,6 +851,22 @@ describe('what the second review found', () => {
     expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'full' })
   })
 
+  it('gives "deposit" as the reason when staff asked for a card (#27)', async () => {
+    const { call } = await booked()
+    const deposit = { text: 'Then the customer will ring you. Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'deposit' } }] }
+    turns.push(deposit, { text: 'Goodbye.' })
+    await call.staffSay('We need a card number to hold the table.')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'deposit' })
+  })
+
+  it('calls a vague answer no table, not a deposit (#27)', async () => {
+    const { call } = await booked()
+    const deposit = { text: 'Then the customer will ring you. Goodbye.', tools: [{ tool: 'finish_booking', input: { result: 'deposit' } }] }
+    turns.push(deposit, deposit, { text: 'Goodbye.' })
+    await call.staffSay('Hmm, I am not sure, it is difficult tonight.')
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'full' })
+  })
+
   it('says no reasoning aloud after the goodbye', async () => {
     const { call } = await booked()
     const end = { tool: 'end_call', input: { outcome: 'completed' } }

@@ -126,6 +126,8 @@ const ProposeSchema = z.object({
 })
 const RESULTS = ['agreed', 'full', 'deposit', 'not_by_phone', 'answer_taken_back'] as const
 const FinishSchema = z.object({ result: z.enum(RESULTS) })
+/** Staff asked for money or a card, in one of the call languages. Words such as "carte" or "cargo" alone also mean other things. */
+const PAYMENT = /(?<!\p{L})(?:deposit|card|credit|debit|pre-?pa(?:y|id)|payment|pay|charge|cancell?ation fee|no-?show fee|depósito|sinal|cartão|caução|pagamento|pagar|pago|señal|tarjeta|fianza|cargo por|acompte|dépôt|caution|arrhes|carte (?:bancaire|de crédit|bleue)|numéro de carte|paiement|payer|frais)(?!\p{L})/iu
 
 /** Does the model report that there is no table? */
 export const reportsFull = ({ name, input }: { name: string; input: unknown }): boolean => name === 'finish_booking' && FinishSchema.safeParse(input).data?.result === 'full'
@@ -322,6 +324,10 @@ export class BookingDesk {
     if (name === 'propose_change') return this.propose(call, rawInput, speaks)
     const input = FinishSchema.safeParse(rawInput)
     if (!input.success) return 'That input is not valid.'
+    // Issue #27: a vague answer is no table, not a deposit. The diner sees this reason.
+    if (input.data.result === 'deposit' && !call.transcript.some(({ speaker, text }) => speaker === 'staff' && PAYMENT.test(text))) {
+      input.data.result = 'full'
+    }
     if (booking.askAgain) return 'The customer has not decided about the new table yet. Ask staff to hold, and call ask_customer in the same turn.'
     if (!booking.staffReplied) return 'Staff have not answered yet. Ask them for the table now.'
     // The agent hears more than our notes show, when those are late or failed.
