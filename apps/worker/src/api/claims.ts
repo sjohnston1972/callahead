@@ -33,7 +33,7 @@ function unsafe(text: string, warning: boolean): boolean {
   const low = '(?:negligible|insignificant|negligenciavel|insignificantes|infimo|reduzido|reducido|small|minor|nonexistent|absent|nil|none|desprezivel|insignificante|despreciable|minim[oa]|minimal|low|baix[oa]|baj[oa]|tiny|remote|zero|cero|nulo)'
   if (warning) {
     // A caution in one clause cannot excuse an assurance in another.
-    return text.split(/[.!?;,]|\b(?:but|however|mas|pero|yet|(?:and|e|y)(?=\s+(?:we|it|there|the|traces?|risk|no|safe|low|o|el|risco|riesgo)\b))\b/iu).some(part => {
+    return text.split(/[.!?;,:]|\s[-\u2013\u2014]\s|[\u2013\u2014]|\b(?:but|however|mas|pero|yet|(?:and|e|y)(?=\s+(?:we|our|it|its|there|the|this|that|traces?|risk|cross|no|safe|low|o|os|nosso|nossa|el|los|nuestro|nuestra|risco|riesgo)\b))\b/iu).some(part => {
       const words = part.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
       const assertion = words
         .replace(/\b(?:cannot|can not|can t|never|nunca|jamais|jamas|not|nao|no) (?:\w+ ){0,3}(?:guarantee\w*|garant\w*|rule out|excluir|descartar|assegurar|asegurar)\b.*/g, '')

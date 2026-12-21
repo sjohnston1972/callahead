@@ -4,6 +4,7 @@ import { counted, testId } from '../test-restaurant'
 import { idempotencyOwner, type Session } from './auth'
 import { Failure, iso } from './common'
 import { abandoned, cutoffs } from './admission'
+import { eraseCall } from '../voice/session'
 import type { Row } from './calls'
 import { callerKey } from './phone-in'
 import { demoKey, testKey, globalKey, mailboxKey } from './usage'
@@ -70,4 +71,8 @@ export async function erase(env: Env, s: Session, user: string, call?: Row) {
   )
   const result = await db.batch(statements)
   if (!result.at(-1)?.results.length) throw new Failure('conflict')
+  // What each call keeps itself, the captions and the call log, goes now too.
+  // A call that is still busy there deletes them itself 30 days after it ends.
+  const deleted = (result[counters.length + 2]?.results ?? []) as { id: string }[]
+  await Promise.allSettled(deleted.map(({ id: callId }) => eraseCall(env, callId)))
 }

@@ -896,7 +896,9 @@ it.each(['No shared utensils. Safe for everyone.', 'We use shared fryers but are
   'El riesgo es insignificante.', 'Riesgo muy bajo.', 'Riesgo m\u00ednimo.',
   'Free from nuts.', 'Suitable for people with a nut allergy.', 'Sem frutos de casca rija.',
   'Adequado para pessoas com alergia a nozes.', 'Libre de frutos secos.',
-  'Apto para personas alérgicas a los cacahuetes.', 'Contains no peanuts.'])(
+  'Apto para personas alérgicas a los cacahuetes.', 'Contains no peanuts.',
+  'We cannot guarantee it - risk is negligible.', 'We cannot guarantee a nut-free kitchen: our risk of cross-contamination is very low.',
+  'We cannot guarantee a nut-free kitchen and our cross-contamination risk is very low.', 'We cannot guarantee it \u2013 our dishes are safe for nut allergies.'])(
   'applies the same wording rule to warnings: %s', async text => {
     restaurant({home:'<h2>Allergens</h2><p>'+soup+'</p>', claims:[{...claim,kind:'warning',text,snippet:soup}]})
     expect(await runCheck()).toMatchObject({status:'could_not_check',claims:[]})
@@ -1182,7 +1184,7 @@ import * as contract from '@callahead/contract'
 import { recordCall, mayRing } from '../../src/api/call-store'
 import * as voice from '../../src/voice/session'
 vi.mock('../../src/voice/session', () => ({
-  answerOffer: vi.fn(), askSession: vi.fn(), startCall: vi.fn(), readCall: vi.fn(), watchCall: vi.fn(), sendFollowUp: vi.fn(), endCall: vi.fn()
+  answerOffer: vi.fn(), askSession: vi.fn(), startCall: vi.fn(), readCall: vi.fn(), watchCall: vi.fn(), sendFollowUp: vi.fn(), endCall: vi.fn(), eraseCall: vi.fn()
 }))
 
 const plan = { branchId: 'v', readingLang: 'en-GB', spokenLang: 'en-GB', questionIds: ['peanuts'] }
@@ -1458,6 +1460,14 @@ it('deletes the details when an abandoned call is ended without looking at it', 
   vi.advanceTimersByTime(40 * 60000)
   await checkResponse(post('/calls/' + callId + '/end', {}, keyed(h, 'end')), 202, contract.EndCallResponseSchema)
   expect(savedBooking()).toMatchObject({ status: 'not_booked', first_name: null, phone_number: null, note: null })
+})
+it('keeps the day a call was to ring when the clean-up closes it', async () => {
+  const h = await setupCalls()
+  const { callId } = await start(h)
+  sql.prepare("UPDATE calls SET scheduled_for='2099-01-02T09:00:00.000Z',updated_at='2020-01-01T00:00:00.000Z' WHERE id=?").run(callId)
+  vi.setSystemTime(Date.parse('2099-01-02T12:00:00.000Z'))
+  await cleanupExpired(env)
+  expect(sql.prepare('SELECT state,scheduled_for FROM calls WHERE id=?').get(callId)).toEqual({ state: 'failed', scheduled_for: '2099-01-02T09:00:00.000Z' })
 })
 it('uses the booking email cap', async () => {
   const h = await bookingSetup()
@@ -2358,6 +2368,8 @@ it.each([false,true])('deletes owned records together, account=%s', async accoun
     expect(sql.prepare('SELECT * FROM '+table).all()).toHaveLength(account ? 0 : 1)
   expect(sql.prepare('SELECT count(*) AS n FROM users').get().n).toBe(account ? 1 : 2)
   expect(sql.prepare('SELECT count(*) AS n FROM rate_limits').get().n).toBeGreaterThan(0)
+  // The call's own captions and log go too.
+  expect(voice.eraseCall).toHaveBeenCalledWith(expect.anything(), callId)
   if (account) {
     expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0')
     expect((await session(h.Cookie)).data.user).toBeNull()

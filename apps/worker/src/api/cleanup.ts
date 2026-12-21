@@ -16,7 +16,7 @@ export async function cleanupExpired(env: Env) {
   const cutoff = iso(now - retentionMs(env))
   const expired = 'SELECT id FROM calls WHERE ended_at<=?'
   await env.DB.batch([
-    env.DB.prepare(`UPDATE calls SET state='failed',ended_at=${lastActivity},scheduled_for=NULL
+    env.DB.prepare(`UPDATE calls SET state='failed',ended_at=${lastActivity}
       WHERE ${abandoned}`).bind(...cutoffs(now)),
     env.DB.prepare(`UPDATE calls SET idempotency_key=NULL,to_number=CASE WHEN is_demo=1 THEN NULL ELSE to_number END
       WHERE created_at<=? AND (idempotency_key IS NOT NULL OR (is_demo=1 AND to_number IS NOT NULL))`).bind(iso(now - 86400000)),
