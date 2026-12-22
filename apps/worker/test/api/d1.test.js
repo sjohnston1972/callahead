@@ -3129,7 +3129,7 @@ it('retries the oldest 300 and retires a fortieth failed attempt',async()=>{
 it('retries at the start of the next UTC month',async()=>{
   vi.useFakeTimers({toFake:['Date'],now:Date.parse('2026-12-21T23:00Z')})
   const h = await setupCalls()
-  env.USER_CALLS_PER_MONTH='0'
+  env.USER_CALLS_PER_MONTH = env.USER_CALLS_PER_DAY = '0' // both are reached: the longer wait is the true one
   const response = await post('/calls',plan,keyed(h))
   expect(response.headers.get('Retry-After')).toBe(String(10*86400+3600))
 })

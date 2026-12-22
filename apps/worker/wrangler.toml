@@ -8,8 +8,9 @@ preview_urls = false
 routes = [{ pattern = "callahead.clydeford.net", custom_domain = true }]
 
 # Cloudflare stops a request that computes for longer than this, such as a PDF that never ends. Waiting for others does not count.
+# The heaviest of 14 real restaurant sites took 1.8 seconds (22 Dec 2026).
 [limits]
-cpu_ms = 15000
+cpu_ms = 10000
 
 # Static files for the app. Every request reaches the Worker first, so it can send http to https.
 [assets]

@@ -75,8 +75,8 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       : `(SELECT count(*) FROM calls WHERE ${counted} AND (number_hash=? OR to_number=?)
         AND date(coalesce(scheduled_for,created_at))=?) + (SELECT coalesce(sum(count),0) FROM rate_limits WHERE key=? AND window_start=?)>=2 THEN 'restaurant_limit'
       WHEN (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND ${sameMailbox} AND created_at>=?) + ${removed}>=?
-      THEN 'quota_reached'
-      WHEN (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND ${sameMailbox} AND created_at>=?) + ${removed}>=?`} THEN '${real ? 'monthly' : 'quota_reached'}'
+      THEN 'monthly'
+      WHEN (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND ${sameMailbox} AND created_at>=?) + ${removed}>=?`} THEN 'quota_reached'
     WHEN ?=0 AND (SELECT count(*) FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?) + ${removed}>=? THEN 'daily_cap_reached' END`
   /** `caller` is how the same number counts when it rings us. */
   function parameters(now: number, hash: string | null, to?: string, caller?: string, scheduled?: string) {
@@ -90,8 +90,8 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       ...demo ? [hash, to, iso(now - 86400000), iso(now), 'recent:' + hash, iso(now), to, caller, today, caller, today, limits.perNumber]
         : branchId === testId ? [testId, today, testKey, today, TEST_CALLS_PER_DAY]
         : [hash, to ?? null, ringDay, hash, ringDay,
-          s.user_id, today, account, today, Number(env.USER_CALLS_PER_DAY),
-          s.user_id, month, account, month, Number(env.USER_CALLS_PER_MONTH)],
+          s.user_id, month, account, month, Number(env.USER_CALLS_PER_MONTH),
+          s.user_id, today, account, today, Number(env.USER_CALLS_PER_DAY)],
       Number(branchId === testId), +demo, today, demo ? demoKey : globalKey, today, demo ? limits.perDay : Number(env.GLOBAL_CALLS_PER_DAY)]
   }
   async function checkDecision(args: ReturnType<typeof parameters>, now: number, scheduled?: string) {
