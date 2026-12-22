@@ -6,7 +6,7 @@ import { z } from 'zod'
 import type { Env } from '../env'
 import { demoLimits, dailyLimit, encoder, Failure, hash, input, iso, limit, logUnexpected, randomToken } from './common'
 
-import { counted, testPhone } from '../test-restaurant'
+import { counted, mayRingRestaurants, switchedOn, testPhone } from '../test-restaurant'
 import { demoKey, globalKey, mailboxKey, removed, sameMailbox } from './usage'
 import { active, cutoffs } from './admission'
 
@@ -86,7 +86,10 @@ export async function session(env: Env, existing: Session | null, ip: string) {
     else if ((global ?? 0) >= (demo ? demoLimits(env).perDay : Number(env.GLOBAL_CALLS_PER_DAY)))
       calling.reason = 'daily_cap_reached'
     // A test account can ring the test restaurant. The page of each other restaurant still says that calls are off.
-    else if (env.REAL_CALLS_ENABLED !== 'true' && !testPhone(env, user.id)) calling.reason = 'calls_disabled'
+    else {
+      const enabled = demo ? switchedOn(env, 'demo', undefined) : mayRingRestaurants(env, user.id) || testPhone(env, user.id)
+      if (!enabled) calling.reason = 'calls_disabled'
+    }
     activeCallId = await env.DB.prepare(`SELECT id FROM calls WHERE user_id=? AND is_demo=?
       AND (?=0 OR session_id=?) AND ${active}
       ORDER BY created_at DESC,rowid DESC LIMIT 1`)

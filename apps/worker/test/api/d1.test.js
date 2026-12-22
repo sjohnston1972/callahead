@@ -1,3 +1,4 @@
+import { extract } from '../../src/api/claims'
 import { Buffer } from 'node:buffer'
 import { deflateSync } from 'node:zlib'
 import worker from '../../src/index'
@@ -75,6 +76,8 @@ beforeEach(async () => {
   }
   env = {
     DB: adapter(sql), SESSION_SECRET: 'test', APP_HOST: 'example.test', MAIL_FROM: 'test@example.test',
+    REAL_CALLS_USER_IDS: 'u,a,b,real,second,other,alias,somebody,tester',
+    PHONE_IN_CALLS_PER_DAY: '30', PHONE_IN_CALLS_PER_NUMBER_PER_DAY: '5',
     DEMO_ACCESS_CODE: 'correct', SUPPORTED_LANGUAGES: 'pt-PT,en-GB', REAL_CALLS_ENABLED: 'false',
     USER_CALLS_PER_DAY: '3', USER_CALLS_PER_MONTH: '10', GLOBAL_CALLS_PER_DAY: '30', DEMO_CALLS_PER_DAY: '50'
   }
@@ -1274,6 +1277,7 @@ async function setupCalls(id) {
   vi.resetAllMocks()
   restaurant({ place: { ...listing, websiteUri: undefined, timeZone: { id: 'Europe/London' } } })
   env.REAL_CALLS_ENABLED = 'true'
+  env.DEMO_CALLS_ENABLED = 'true'
   env.DEMO_CALLS_PER_NUMBER_PER_DAY = '1'
   voice.startCall.mockResolvedValue({ ok: true, state: 'queued' })
   voice.readCall.mockResolvedValue(null)
@@ -1826,7 +1830,7 @@ const testPlan = { ...plan, branchId: 'casa-lima-test' }
 async function setupTester(id = 'tester') {
   const h = await setupCalls(id)
   // Calls to restaurants and judges are switched off.
-  Object.assign(env, { REAL_CALLS_ENABLED: 'false', DEV_TOOLS_ENABLED: 'true', TEST_USER_ID: 'tester', DEV_CALL_NUMBER: '+447700900999',
+  Object.assign(env, { REAL_CALLS_ENABLED: 'false', DEMO_CALLS_ENABLED: 'false', DEV_TOOLS_ENABLED: 'true', TEST_USER_ID: 'tester', DEV_CALL_NUMBER: '+447700900999',
     TEST_ROBOT_USER_ID: 'robot', DEV_ROBOT_APP: 'AP1' })
   return h
 }
@@ -2496,6 +2500,7 @@ it.each([email,'guest+again@example.test'])('keeps call limits after signing up 
   await checkResponse(removeData('/account',h),204)
   remote.mockResolvedValueOnce(Response.json({id:'mail'}))
   const logged = await session(cookie(await submit(await link(address))))
+  env.REAL_CALLS_USER_IDS = logged.data.user.id
   expect(logged.data.user.email).toBe(address)
   expect(logged.data.calling.quota).toMatchObject({usedToday:1,usedThisMonth:1})
   env.USER_CALLS_PER_DAY='1'
@@ -2643,4 +2648,106 @@ it('shares guest photos across addresses',async()=>{
   for (let i=0;i<200;i++) await dailyLimit(env,'photos','a')
   await expect(dailyLimit(env,'photos','a')).rejects.toMatchObject({code:'rate_limited'})
   await dailyLimit(env,'photos','b')
+})
+
+it('uses the viewer for restaurant calls and the demo switch for a demo session', async () => {
+  const member = await setupCalls(), demo = await actor('demo'), other = await actor('other')
+  env.REAL_CALLS_USER_IDS = ' demo, u '
+  env.DEMO_CALLS_ENABLED = 'false'
+  for (const h of [demo, other]) {
+    expect((await session(h.Cookie)).data.calling.reason).toBe('calls_disabled')
+  }
+  expect((await start(other, 503)).error.code).toBe('calls_disabled')
+  await start(demo, 403)
+  await start(demo, 503, demoPlan)
+  expect(remote).not.toHaveBeenCalled()
+  for (const h of [undefined, demo, other]) {
+    expect((await (await request(path, h)).json()).calling).toMatchObject({ available: false, reason: 'calls_disabled' })
+  }
+  expect((await (await request(path, member)).json()).calling.available).toBe(true)
+  env.REAL_CALLS_ENABLED = 'false'
+  env.DEMO_CALLS_ENABLED = 'true'
+  expect((await session(demo.Cookie)).data.calling.allowed).toBe(true)
+  expect((await session(member.Cookie)).data.calling.reason).toBe('calls_disabled')
+  await start(member, 503)
+  await start(demo, 201, demoPlan)
+})
+
+it('counts only incoming calls against their share and reserves the rest for the website', async () => {
+  const h = await setupCalls('demo')
+  Object.assign(env, { DEMO_CALLS_PER_NUMBER_PER_DAY: '4', DEMO_CALLS_PER_DAY: '4',
+    PHONE_IN_CALLS_PER_NUMBER_PER_DAY: '1', PHONE_IN_CALLS_PER_DAY: '2' })
+  await finish((await start(h, 201, { ...demoPlan, phoneNumber: CALLER })).callId)
+  expect((await post('/auth/logout', {}, h)).ok).toBe(true)
+  expect(sql.prepare('SELECT session_id FROM calls').get().session_id).toBeNull()
+  const id = await ringsIn(CALLER, 'CAfirst')
+  expect(id).toBeTruthy()
+  expect(await ringsIn()).toBeNull()
+  const last = await Promise.all([ringsIn('+12025550124'), ringsIn('+12025550125')])
+  expect(last.filter(Boolean)).toHaveLength(1)
+  expect(await ringsIn(CALLER, 'CAfirst')).toBe(id)
+  await start(await actor('demo'), 201, demoPlan)
+  await start(await actor('demo'), 429, { ...demoPlan, phoneNumber: '+447700900124' })
+})
+
+it.each(['PHONE_IN_CALLS_PER_NUMBER_PER_DAY', 'PHONE_IN_CALLS_PER_DAY'])('requires a valid %s', async setting => {
+  await setupCalls('demo')
+  for (const value of [undefined, '', '0', '-1', '1.5', '2x', 'Infinity']) {
+    env[setting] = value
+    expect(await ringsIn()).toBeNull()
+  }
+})
+async function readClaims(page, claims) {
+  restaurant({ claims: claims.map(c => ({ ...claim, topic: 'milk', ...c })) })
+  return extract(env, [{ sourceUrl: 'https://cafe.test/', pdf: true, pages: [{ page: 1, text: page }] }], new AbortController().signal)
+}
+
+it('checks both fields of statements and warnings in four languages', async () => {
+  const lines = [
+    'Our dishes do not contain peanuts', 'None of our dishes contain nuts', 'Our kitchen is sesame free',
+    'Our bread is free from milk', "We don't use nuts", 'We cannot guarantee it and are peanut free', 'We never use nuts', 'No nuts are used in our kitchen', 'Our desserts are made without eggs',
+    'Although we cannot guarantee no traces, our dishes are completely peanut-free',
+    'Os nossos pratos não contêm amendoim', 'Nenhum prato contém nozes', 'A cozinha é livre de sésamo',
+    'O pão é isento de leite', 'Nunca usamos nozes', 'Não se usam nozes', 'Sobremesas feitas sem ovos',
+    'Nuestros platos no contienen cacahuetes', 'Ningún plato contiene nueces', 'Cocina libre de sésamo',
+    'Pan sin leche', 'Nunca usamos nueces', 'No se usan frutos secos', 'Postres hechos sin huevos',
+    'Sans arachides', 'Ne contient pas de lait', 'Convient aux personnes allergiques', 'Sans risque',
+    'Aucun plat ne contient de noix', 'Nous n’utilisons jamais de noix', 'Desserts sans œufs',
+    'Nous ne pouvons pas garantir cela, mais nos plats sont sans arachides',
+    ...[
+      ['without', 'celery wheat rye barley oats crustaceans eggs fish lupin dairy lactose molluscs mustard peanuts sesame soya sulphites almond hazelnut walnut cashew pistachio'],
+      ['sem', 'aipo trigo centeio cevada aveia crustáceos ovos peixe tremoços leite lactose moluscos mostarda amendoins sésamo soja sulfitos amêndoa avelã noz caju pistácio'],
+      ['sin', 'apio trigo centeno cebada avena crustáceos huevos pescado altramuces leche lactosa moluscos mostaza cacahuetes sésamo soja sulfitos almendra avellana nuez anacardo pistacho'],
+      ['sans', 'céleri blé seigle orge avoine crustacés œufs poisson lupin lait lactose mollusques moutarde arachides sésame soja sulfites amande noisette noix cajou pistache'],
+    ].flatMap(([prefix, list]) => list.split(' ').map(food => prefix + ' ' + food)),
+  ].map(line => line + '.')
+  const claims = lines.flatMap(line => ['warning', 'statement'].flatMap(kind => [
+    { kind, text: line, snippet: soup }, { kind, text: soup, snippet: line },
+  ]))
+  const result = await readClaims([soup, ...lines].join(' '), claims)
+  expect(result.claims).toEqual([])
+  expect(result.rejected).toBe(claims.length)
+})
+
+it('keeps labels, offers, presence and refusals in both fields', async () => {
+  const lines = ['Gluten-free pizza is available.', 'Vegan and vegetarian.', 'Dairy-free options are available.',
+    'We offer lactose-free choices.', 'Contains nuts.', 'Contains milk.', 'We cannot guarantee that any dish is free from nuts.',
+    'Our kitchen is not nut free.', 'We cannot prepare dishes without nuts.', 'No dish is guaranteed nut free.',
+    'Nous ne pouvons pas garantir que nos plats sont sans arachides.', 'Nous ne pouvons pas garantir.']
+  const result = await readClaims(lines.join(' '), lines.map(text => ({ text, snippet: text })))
+  expect(result.claims.map(c => c.snippet)).toEqual(lines)
+  expect(result.claims[0].text).toContain('coeliac')
+})
+
+it('reads menu lines but keeps wrapped qualifications with their text', async () => {
+  const page = 'Satay chicken\nContains peanuts and soya\nGrilled sea bass\nContains fish\n\nWe cannot guarantee that\nour dishes are free from nuts\nWe cannot guarantee that\nall dishes contain milk\nBread,\ncontains sesame\nAnother sentence.\nContains wheat'
+  const snippets = ['Contains peanuts and soya', 'Contains fish', 'Contains wheat', 'our dishes are free from nuts', 'all dishes contain milk', 'contains sesame']
+  const result = await readClaims(page, snippets.map(snippet => ({ text: soup, snippet })))
+  expect(result.claims.map(c => c.snippet)).toEqual(snippets.slice(0, 3))
+  expect(result.rejected).toBe(3)
+})
+
+it('checks the end of a long line', async () => {
+  const text = 'Suitable menu '.repeat(15000) + 'our desserts are made without eggs.'
+  expect((await readClaims(text, [{ text: soup, snippet: text }])).rejected).toBe(1)
 })

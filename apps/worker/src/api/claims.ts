@@ -27,60 +27,119 @@ function normalize(text: string) {
   return text.normalize('NFC').replace(/\s+/gu, ' ').trim()
 }
 
-function unsafe(text: string, warning: boolean): boolean {
-  const normalized = text.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ')
-  const risk = '(?:risks?|riscos?|riesgos?|chance|likelihood|probabilidade?|possibilidade|posibilidad)'
-  const low = '(?:negligible|insignificant|negligenciavel|insignificantes|infim[oa]|reduzid[oa]|reducid[oa]|pequen[oa]|diminut[oa]|rare|rar[oa]s?|small|minor|nonexistent|absent|nil|none|desprezivel|insignificante|despreciable|minim[oa]|minimal|low|baix[oa]|baj[oa]|tiny|remote|zero|cero|nulo)'
-  function reassuresAboutRisk(value: string) {
-    return /\b(?:has never happened|nunca aconteceu|nunca ha ocurrido)\b/.test(value)
-      || new RegExp('\\b(?:hardly any|apenas (?:ha |hay |existe |um |un )*|casi ningun[oa]?) *' + risk + '\\b').test(value)
-      || /\b(?:rare|rar[oa]s?|unlikely|(?:no|little|zero|negligible) chance|improvavel|improbable)\b/.test(value)
-      || /\brisk free\b|\b(?:no|without|sem|sin|nenhum|ningun) (?:any |qualquer |ningun )?(?:risk|riscos?|riesgos?)\b/.test(value)
-      || new RegExp('\\b(?:' + risk + ' (?:\\w+ ){0,5}' + low + '|' + low + ' (?:\\w+ ){0,3}' + risk + ')\\b').test(value)
-  }
-  if (warning) {
-    const refusal = /\b(?:cannot|can not|can t|never|nunca|jamais|jamas|not|nao|no) (?:\w+ ){0,3}(?:guarantee\w*|garant\w*|rule out|excluir|descartar|assegurar|asegurar)\b/
-    const riskObject = new RegExp(refusal.source + ' (?:that |que )?(?:a |an |the |um |uma |un |una |o |el |la )?' +
-      '(?:risk free|(?:no|sem|sin) ' + risk + '|' + risk + ' (?:is |e |es |seja |sea )?(?:very |muito |muy )?' + low + '|' + low + ' ' + risk + ')\\b', 'g')
-    // "cannot guarantee that, although we take care, our dishes are nut free": the aside is not a new clause.
-    // An aside that reassures stays, so that it is checked as a clause of its own.
-    const clauses = text.replace(/\b(guarantee that|garant\w* que),\s*((?:although|though|even|despite|embora|mesmo|apesar|aunque|incluso|a pesar)\b[^,.;!?]*),/giu,
-      (whole: string, start: string, aside: string) => unsafe(aside, false) ? whole : start + ' ')
-      // "Although we cannot guarantee that, ...": here "that" is the object, as "it" would be.
-      .replace(/\b(?:although|though|even if|embora|aunque)\b[^,.;!?]*\b(?:guarantee that|garant\w* (?:isso|eso))\s*,/giu, '$&;')
-      .replace(/\b(?:guarantee (?:(?:it|this|anything)(?: (?:100\s*%|completely|fully))?|100\s*%|completely|fully)|garant\w* (?:isso|isto|nada|esto|eso|lo|(?:a |al )?100\s*%)|garantizarlo|lo garantizamos|garanti-lo)\s*[,:\p{Pd}]|\b(?:guarantee that|garant\w* aquilo)\s*[:\p{Pd}]/giu, '$&;')
-    return clauses.split(/[.!?;]|\b(?:but|however|mas|pero|yet|although|though|even\s+so|embora|contudo|no\s+entanto|todavia|aunque|sin\s+embargo)\b/iu).some(part => {
-      const words = part.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-        .replace(/\blow allergen\b/g, 'allergen')
-        .replace(/\bno (?:\w+ ){0,2}risk free\b/g, '')
-        .replace(/\b(?:nao ha|no hay|nao existe|no existe) (?:\w+ ){0,4}(?:sem risco|sin riesgo|livre de risco|libre de riesgo)\b/g, '')
-        .replace(/\b(?:not|never|nunca|jamais|jamas|nao|no) (?:is |are |e |es |sao |son |muito |muy |very )*(?:risk free|(?:nut|peanut|allergen) free|free (?:from|of)|safe|suitable|appropriate|segur\w*|apt\w*|adequad\w*|adecuad\w*|livre|libre|unlikely|improvavel|improbable)\b/g, '')
-        .replace(new RegExp('\\b(?:not|never|nunca|jamais|jamas|nao|no) (?:is |are |e |es |sao |son |muito |muy |very )*' + low + '\\b', 'g'), '')
-      // Check risk across the clause and other assurances up to the refusal.
-      const riskText = words.replace(riskObject, '')
-      return reassuresAboutRisk(riskText)
-        || /\b(?:(?:pouca|poca|nenhuma|ninguna|sem|sin|nao ha|no hay) (?:chance|probabilidade|probabilidad|possibilidade|posibilidad)|(?:pouco|poco) (?:provavel|probable))\b/.test(riskText)
-        || unsafe(words.split(refusal, 1)[0] ?? '', false)
-    })
-  }
-  if (reassuresAboutRisk(normalized)) return true
-  const words = normalized
-  const nuts = '(?:peanuts?|(?:tree )?nuts?|allergens?|amendoins?|amendoim|cacahuetes?|mani|nozes|noz|nueces|nuez|frutos (?:de casca rija|secos)|alergenios?|alergenos?)'
-  return /\b(?:safe(?:ly)?|segur[oa]s?|co?eliac *friendly|(?:allergy|nut|peanut) friendly)\b/.test(words)
-    || new RegExp('\\b' + nuts + ' *free\\b').test(words)
-    || new RegExp('\\b(?:free (?:of|from)|contains? no|without|livres? de|libres? de|isent[oa]s? de|sem|sin|no contiene[n]?|nao contem) (?:\\w+ ){0,5}' + nuts + '\\b').test(words)
-    || /\b(?:suitable|appropriate|apt[oa]s?|adequad[oa]s?|adecuad[oa]s?|indicad[oa]s?|propri[oa]s?) .*\b(?:co?eliac|allerg|alerg|intoleran)/.test(words)
+function fold(text: string) {
+  return text.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replaceAll('œ', 'oe')
 }
 
-// Keep line boundaries while allowing a quote to span several lines.
+const allergens = '(?:' + [
+  'celery|aipo|apio|celeri',
+  'gluten|cereals?|cereais|cereales|wheat|trigo|ble|rye|centeio|centeno|seigle|barley|cevada|cebada|orge|oats?|aveia|avena|avoine|spelt|espelta|epeautre|kamut|khorasan',
+  'crustaceans?|crustace[ao]s?|crustaces?|shellfish|seafood|shrimp|prawns?|camarao|camaroes|gambas?|camarones|crevettes?|crabs?|caranguejos?|cangrejos?|crabes?|lobsters?|lagostas?|langostas?|homards?',
+  'eggs?|ovos?|huevos?|oeufs?|fish|peixes?|pescados?|poissons?',
+  'lupins?|lupinos?|tremocos?|altramuces|altramuz',
+  'milk|dairy|lactose|lactosa|leite|leche|lait|lacteos?|laticinios|lacticinios|laitiers?|laitages?',
+  'mollus[ck]s?|moluscos?|mollusques?|mustard|mostarda|mostaza|moutarde',
+  'peanuts?|amendoim|amendoins|cacahuetes?|cacahuates?|mani|arachides?',
+  'sesame|gergelim|sesamo|ajonjoli|soy[ae]?|soja|sulphites?|sulfit[eo]s?|sulphur dioxide|sulfur dioxide|dioxido de (?:enxofre|azufre)|dioxyde de soufre',
+  'nuts?|nozes|noz|nueces|nuez|frutos (?:de casca rija|secos)|fruits? a coque|noix',
+  'almonds?|amendoas?|almendras?|amandes?|hazelnuts?|avelas?|avellanas?|noisettes?|walnuts?|cashews?|cajous?|cajus?|anacardos?|pistach?ios?|pistach[eo]s?|pistachos?|pecans?|pecas?|pacanes?|macadamias?|castanhas?|castanas?',
+  'allergens?|alergenios?|alergenos?|allergenes?|traces?|trazas?|vestigios?',
+].join('|') + ')'
+const ingredient = new RegExp('\\b' + allergens + '\\b')
+const freeLabel = new RegExp('\\b' + allergens + ' *free\\b')
+const menuLabel = new RegExp(freeLabel.source, 'g')
+const absence = /\b(?:free (?:of|from)|without|absen(?:t|ce)|zero|none|never|don t|doesn t|neither|no|not|livres? de|libres? de|isent[oa]s? de|exent[oa]s? de|sem|sin|nao|nunca|ningun[oa]?|nenhu(?:m|ma)|ausencia|sans|aucun[es]*|jamais|pas|ni|depourvu[es]* de|exempt[es]* de)\b/
+const refusal = /\b(?:cannot|can not|can t|never|nunca|jamais|jamas|not|nao|no|ne|n) (?:\w+ ){0,4}(?:guarantee\w*|garant\w*|rule out|excluir|descartar|assegurar|asegurar|assurer)\b/
+const risk = '(?:risks?|risques?|riscos?|riesgos?|chance|likelihood|probabilite|probabilidade?|possibilidade|posibilidad)'
+const low = '(?:negligible|negligeable|faible|minime|nul|insignificant|negligenciavel|insignificantes|infim[oa]|reduzid[oa]|reducid[oa]|pequen[oa]|diminut[oa]|rare|rar[oa]s?|small|minor|nonexistent|absent|nil|none|desprezivel|insignificante|despreciable|minim[oa]|minimal|low|baix[oa]|baj[oa]|tiny|remote|zero|cero|nulo)'
+const riskObject = new RegExp(refusal.source + ' (?:that |que )?(?:a |an |the |um |uma |un |una |o |el |la |le )?' +
+  '(?:risk free|(?:no|sem|sin|sans) ' + risk + '|' + risk + ' (?:is |e |es |est |seja |sea )?(?:very |muito |muy )?' + low + '|' + low + ' ' + risk + ')\\b', 'g')
+const lowRisk = new RegExp('\\b(?:' + risk + ' (?:\\w+ ){0,5}' + low + '|' + low + ' (?:\\w+ ){0,3}' + risk + ')\\b')
+const negatedLow = new RegExp('\\b(?:not|never|nunca|jamais|jamas|nao|no|pas) (?:is |are |e |es |sao |son |muito |muy |very ){0,3}' + low + '\\b', 'g')
+
+function reassuresAboutRisk(words: string) {
+  const value = words.replace(riskObject, '').replace(negatedLow, '')
+  return /\b(?:has never happened|nunca aconteceu|nunca ha ocurrido|rare|rar[oa]s?|unlikely|(?:no|little|zero|negligible) chance|improvavel|improbable)\b/.test(value)
+    || /\brisk free\b|\b(?:no|without|sem|sin|sans|aucun|nenhum|ningun) (?:any |qualquer |ningun )?(?:risks?|risques?|riscos?|riesgos?)\b/.test(value)
+    || /\b(?:(?:pouca|poca|nenhuma|ninguna|sem|sin|nao ha|no hay) (?:chance|probabilidade|probabilidad|possibilidade|posibilidad)|(?:pouco|poco) (?:provavel|probable))\b/.test(value)
+    || new RegExp('\\b(?:hardly any|apenas (?:ha |hay |existe |um |un ){0,3}|casi ningun[oa]?) *' + risk + '\\b').test(value)
+    || lowRisk.test(value)
+}
+
+function promises(words: string) {
+  if (/\b(?:safe(?:ly)?|segur[oa]s?|sans danger|sur(?:e|es|s)? pour|co?eliac *friendly|(?:allergy|nut|peanut) friendly)\b/.test(words)) return true
+  if (/\b(?:suitable|appropriate|apt[oa]s?|adequad[oa]s?|adecuad[oa]s?|indicad[oa]s?|propri[oa]s?|convient|adaptees?|adaptes?)\b/.test(words)
+    && /\b(?:co?eliac|allerg|alerg|intoleran)/.test(words)) return true
+  // Menu labels describe a choice. Keep checking the rest of the wording.
+  const rest = words.replace(menuLabel, (label: string, index: number) => {
+    const next = words.slice(index + label.length, index + label.length + 32)
+    if (/^ (?:options?|choices?|alternatives?)\b/.test(next)) return ''
+    if (label === 'gluten free' && (index === 0 || !/\b(?:is|are|all|entirely|completely|guaranteed) $/.test(words.slice(Math.max(0, index - 16), index)))) return ''
+    return label
+  }).replace(/\b(?:opcoes|opciones|options|alternatives) (?:sem|sin|sans) /g, '')
+  return freeLabel.test(rest) || (ingredient.test(rest) && absence.test(rest))
+}
+
+const negatedLabel = new RegExp('\\b(?:not|never|nao|no|pas) (?:is |are |e |es |sao |son |very ){0,3}(?:' + allergens +
+  ' free|risk free|free (?:from|of)|safe|suitable|appropriate|segur\\w*|apt\\w*|adequad\\w*|adecuad\\w*|livre|libre|unlikely|improvavel|improbable)\\b', 'g')
+
+function unsafeClause(part: string) {
+  const words = part.replace(/[^a-z0-9]+/g, ' ').trim()
+    .replace(/\blow allergen\b/g, 'allergen')
+    .replace(/\bno (?:\w+ ){0,2}risk free\b/g, '')
+    .replace(/\b(?:nao ha|no hay|nao existe|no existe) (?:\w+ ){0,4}(?:sem risco|sin riesgo|livre de risco|libre de riesgo)\b/g, '')
+    .replace(negatedLabel, '')
+  if (reassuresAboutRisk(words)) return true
+  const denied = refusal.exec(words)
+  if (!denied) {
+    const caution = /\b(?:cannot|can t|can not|nao podemos|no podemos|ne pouvons pas) (?:prepare|make|preparar|fazer|preparer) (?:\w+ ){0,4}(?:without|sem|sin|sans)\b/g
+    return promises(words.replace(negatedLow, '').replace(caution, ''))
+  }
+  const object = words.slice(denied.index + denied[0].length).trim()
+  // Two coordinated subjects can share the verb under a single refusal.
+  const clauses = object.replace(/\b(that|que) ((?:\w+ ){1,3})(?:and|e|y|et) ((?:our|os|as|los|las|les) \w+ (?:are|sejam|sean|sont))\b/g, '$1 $2$3')
+    .split(/\b(?:and|e|y|et) (?=(?:we|our|the|all|are|is|contain|use|os|as|nos|los|las|nuestros|nosotros|nous|les) )/)
+  return promises(words.slice(0, denied.index)) || clauses.slice(1).some(promises)
+}
+
+function unsafe(text: string): boolean {
+  // Preserve short asides within a refusal, but check any promise in the aside itself.
+  const clauses = fold(text)
+    .replace(/\b(guarantee that|garant\w* que),\s*((?:although|though|even|despite|embora|mesmo|apesar|aunque|incluso|a pesar)\b[^,.;!?]*),/gu,
+      (whole: string, start: string, aside: string) => unsafeClause(aside) ? whole : start + ' ')
+    .replace(/\b(guarantee|garant\w*), for (?:any|each|every) \w+, /g, '$1 ')
+    .replace(/\b(guarantee (?:our |the )?\w+), (?=\w+ and \w+ (?:are|is) )/g, '$1 ')
+    .replace(/ \p{Pd} ((?:for|or|including|incluindo) (?:\w+ ){0,4}\w+) \p{Pd} /gu, ' $1 ')
+  return clauses.split(/[.!?;,:]|\s\p{Pd}\s|\b(?:but|however|mas|pero|yet|although|though|even so|embora|contudo|no entanto|todavia|aunque|sin embargo|mais|pourtant|cependant)\b/iu)
+    .some(unsafeClause)
+}
+
+function separateLine(previous: string) {
+  if (!previous || /[.!?:;]["'”’)]?$/.test(previous)) return true
+  const words = fold(previous).replace(/[’']/g, ' ')
+  if (/[,–—-]$/.test(words) || refusal.test(words) ||
+    /\b(?:a|an|the|that|our|is|are|and|or|of|to|for|with|without|in|but|any|all|not|no|never|cannot|including|except|unless|if|whether|can t|que|e|y|et|de|do|da|del|des|du|le|la|les|os|as|los|las|nao|pas|ne|sem|sin|sans|ni|garant\w*|guarantee\w*)$/.test(words)) return false
+  return words.split(/\s+/, 13).length <= 12 &&
+    !/\b(?:we|nous|nosotros|cannot|can t|never|not|nunca|jamais|nao|podemos|pouvons|guarantee\w*|garant\w*|our|their|they|if|although|unless|don t|doesn t)\b/.test(words)
+}
+
 function quoted(page: string, snippet: string) {
-  const lines = page.normalize('NFC').trim().replace(/\s+/gu, gap => /[\r\n]/.test(gap) ? '\n' : ' ')
+  const blanks = new Set<number>()
+  let removed = 0
+  const lines = page.normalize('NFC').trim().replace(/\s+/gu, (gap: string, offset: number) => {
+    const breaks = gap.match(/\r\n?|\n/g)
+    if (breaks && breaks.length > 1) blanks.add(offset - removed)
+    removed += gap.length - 1
+    return breaks ? '\n' : ' '
+  })
   const flat = lines.replaceAll('\n', ' ')
   for (let i = flat.indexOf(snippet); i >= 0; i = flat.indexOf(snippet, i + 1)) {
     const before = lines.slice(Math.max(0, i - 4), i)
     const after = lines[i + snippet.length]
-    if (i && !/(?:\n|[.!?:;]["'\u201d\u2019)]? ?|(?:^|\n)[\u2022*-] )$/u.test(before)) continue
-    if (!after || after === '\n' || (after === ' ' && /[.!?:;]["'\u201d\u2019)]?$/u.test(snippet))) return true
+    if (before.endsWith('\n')) {
+      if (!blanks.has(i - 1) && !separateLine(lines.slice(lines.lastIndexOf('\n', i - 2) + 1, i - 1))) continue
+    } else if (i && !/(?:[.!?:;]["'”’)]? ?|(?:^|\n)[•*-] )$/u.test(before)) continue
+    if (!after || after === '\n' || (after === ' ' && /[.!?:;]["'”’)]?$/u.test(snippet))) return true
   }
   return false
 }
@@ -114,7 +173,7 @@ export async function extract(env: Env, documents: Document[], signal: AbortSign
     const snippet = normalize(item.snippet)
     let text = normalize(item.text)
     if (!doc || !page || !snippet || !quoted(page.text, snippet) ||
-      !text || unsafe(text, item.kind === 'warning') || /not (?:mentioned|listed)|no mention|does(?:n't| not) mention/iu.test(text)) {
+      !text || unsafe(text) || unsafe(snippet) || /not (?:mentioned|listed)|no mention|does(?:n't| not) mention/iu.test(text)) {
       rejected++
       continue
     }

@@ -137,7 +137,8 @@ export async function handleApi(request: Request, env: Env, ctx: ExecutionContex
     if (request.method === 'GET') {
       if (restaurant && !restaurant[2]) {
         route = '/restaurants/:id'
-        return await branch(env, ctx, input(IdSchema, restaurant[1]), audience(ip, await current(request, env)))
+        const viewer = await current(request, env)
+        return await branch(env, ctx, input(IdSchema, restaurant[1]), audience(ip, viewer), viewer)
       }
       if (path === '/session') {
         route = '/session'

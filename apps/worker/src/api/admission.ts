@@ -1,7 +1,7 @@
 import { StartCallRequestSchema, StartDemoCallRequestSchema, StartCallResponseSchema } from '@callahead/contract'
 import type { Env } from '../env'
 import { startCall } from '../voice/session'
-import { counted, switchedOn, TEST_CALLS_PER_DAY, testId, testPhone } from '../test-restaurant'
+import { counted, mayRingRestaurants, switchedOn, TEST_CALLS_PER_DAY, testId, testPhone } from '../test-restaurant'
 import type { Session } from './auth'
 import { defaults, demoId, venue, zone } from './branch'
 import { demoLimits, Failure, input, iso, limit, numberKey } from './common'
@@ -32,7 +32,7 @@ async function destination(env: Env, s: Session, id: string, ip: string, preflig
   if (row.do_not_call) throw new Failure('do_not_call')
   if (!row.google_place_id) throw new Failure('not_allowed')
   if (!s.user_id) throw new Failure('sign_in_required')
-  if (!switchedOn(env, 'real', undefined)) throw new Failure('calls_disabled')
+  if (s.is_demo || !mayRingRestaurants(env, s.user_id)) throw new Failure('calls_disabled')
   await preflight()
   const p = await details(env, row.google_place_id, { account: s.user_id, ip })
   const country = p.country ?? row.country_code ?? ''

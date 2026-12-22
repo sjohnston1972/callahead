@@ -1,3 +1,4 @@
+import type { Session } from './auth'
 import {
   BranchDetailSchema, CheckStartedSchema, CorrectionSchema, PublicReportSchema,
   type CorrectionRequest,
@@ -10,7 +11,7 @@ import { details, missingName, placeNames, spokenLanguage } from './places'
 
 import { globalKey, removed } from './usage'
 import { branchNumber } from './numbers'
-import { counted, testAddress, testId, testName } from '../test-restaurant'
+import { counted, mayRingRestaurants, testAddress, testId, testName } from '../test-restaurant'
 
 export const demoId = 'casa-lima-demo'
 export const demoName = 'Casa Lima (demo)'
@@ -49,7 +50,7 @@ export function zone(value?: string | null) {
   } catch { return }
 }
 
-export async function branch(env: Env, ctx: ExecutionContext, id: string, ip: string) {
+export async function branch(env: Env, ctx: ExecutionContext, id: string, ip: string, viewer: Session | null) {
   const row = await venue(env, id)
   const place = row.google_place_id
   await limit(env, 'details', ip, 60, 60)
@@ -76,7 +77,8 @@ export async function branch(env: Env, ctx: ExecutionContext, id: string, ip: st
   const test = id === testId
   const blocked = row.do_not_call || (p?.phone && await refused(env, p.phone))
   const reason = blocked ? 'do_not_call' : test ? undefined : missing || !timeZone ? 'details_unavailable' : !p?.phone ? 'no_phone_number'
-    : !branchNumber(country,p.phone) || !defaultSpokenLang ? 'unsupported_country' : env.REAL_CALLS_ENABLED !== 'true' ? 'calls_disabled'
+    : !branchNumber(country,p.phone) || !defaultSpokenLang ? 'unsupported_country'
+    : viewer?.is_demo || !mayRingRestaurants(env, viewer?.user_id) ? 'calls_disabled'
     : (count ?? 0) >= Number(env.GLOBAL_CALLS_PER_DAY) ? 'daily_cap_reached' : undefined
   const corrections = await env.DB.prepare(`SELECT id,target_type AS targetType,target_id AS targetId,
     topic,text,created_at AS createdAt FROM community_corrections WHERE venue_id=? AND hidden=0 ORDER BY created_at DESC`)

@@ -1,4 +1,5 @@
 // Somebody rings our number and plays the restaurant (SPEC 12.1a). This decides if they may, and counts the call.
+import { z } from 'zod'
 import type { Env } from '../env'
 import type { CallPlan } from '../voice/agent'
 import { demoKey, removed } from './usage'
@@ -22,6 +23,8 @@ async function idOf(callSid: string): Promise<string> {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20, 32)].join('-')
 }
 
+const dailyShare = z.string().regex(/^[0-9]+$/).transform(Number).pipe(z.number().int().nonnegative()).catch(0)
+
 /**
  * Writes the call down and returns its ID, or null if today's limit has been reached.
  * Callers who hide their number all look the same to Twilio, so together they count as one caller.
@@ -39,9 +42,13 @@ export async function admitCaller(env: Env, from: string, callSid: string, plan:
     SELECT ?,?,?,?,1,?,?,?,'ringing',?
     WHERE (SELECT count(*) FROM calls WHERE is_demo=1 AND created_at>=?) + ${removed}<?
     AND (SELECT count(*) FROM calls WHERE is_demo=1 AND to_number IN (?,?) AND created_at>=?) + ${removed}<?
+    AND (SELECT count(*) FROM calls WHERE is_demo=1 AND session_id IS NULL AND to_number LIKE 'caller:%' AND created_at>=?)<?
+    AND (SELECT count(*) FROM calls WHERE is_demo=1 AND session_id IS NULL AND created_at>=? AND to_number=?)<?
     ON CONFLICT(id) DO NOTHING RETURNING id`)
     .bind(callId, user, demoId, key, plan.spokenLang, plan.readingLang, JSON.stringify(plan.questionIds), iso(now),
-      today, demoKey, today, perDay, key, from, today, key, today, perNumber)
+      today, demoKey, today, perDay, key, from, today, key, today, perNumber,
+      today, dailyShare.parse(env.PHONE_IN_CALLS_PER_DAY),
+      today, key, dailyShare.parse(env.PHONE_IN_CALLS_PER_NUMBER_PER_DAY))
     .first()
   if (added) return callId
   return (await env.DB.prepare('SELECT id FROM calls WHERE id=?').bind(callId).first()) ? callId : null
