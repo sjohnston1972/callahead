@@ -3043,10 +3043,12 @@ function formMenu(depth, repeat, page = '') {
   return Buffer.from(pdfObjects(objects))
 }
 
-it('does not stop at a long page, or at drawings inside each other',async()=>{
-  // These have no words, so "not_text" means that they were read to the end.
-  await expect(readMenu(formMenu(8,1))).rejects.toMatchObject({reason:'not_text'})
-  await expect(readMenu(formMenu(1,1,'q Q '.repeat(150000)))).rejects.toMatchObject({reason:'not_text'})
+it.each([
+  ['drawings inside each other', 8, ''],
+  ['a long page', 1, 'q Q '.repeat(150000)],
+])('does not stop at %s',async(_,depth,page)=>{
+  // It has no words, so "not_text" means that it was read to the end.
+  await expect(readMenu(formMenu(depth,1,page))).rejects.toMatchObject({reason:'not_text'})
 })
 
 it.each([[13,1],[2,80],[6,12]])('bounds form drawing at depth %i and repeat %i',async(depth,repeat)=>{
