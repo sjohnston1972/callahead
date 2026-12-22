@@ -91,6 +91,8 @@ const FILLER_AFTER_MS = 1_500
 /** While we book, a reply waits for the notes. That should not make us say "one moment" every time. */
 const FILLER_WHILE_BOOKING_MS = 3_500
 const GIVE_UP_AFTER_MS = 6_000
+/** A note that failed within this time is tried once more. */
+const NOTES_RETRY_MS = 5_000
 /** Staff may need time to ask the kitchen. After this we ask if they are still there. */
 const CHECK_SILENCE_MS = 30_000
 const END_SILENCE_MS = 120_000
@@ -766,12 +768,18 @@ export class CallSession implements DurableObject {
   }
 
   /** Writes down what staff just said, beside the conversation, so it never delays our reply. */
-  private async writeNotes(call: StoredCall, transcript: TranscriptLine[]): Promise<void> {
+  private async writeNotes(call: StoredCall, transcript: TranscriptLine[], theirLine: number): Promise<void> {
     const { attempt } = call
     try {
       const questions = this.questions(call)
       const take = () => takeNotes(this.claude(15_000), this.env.CALL_MODEL, questions, transcript, call.plan.readingLang)
-      let notes = await take()
+      const startedAt = Date.now()
+      let notes = await take().catch((error: unknown) => {
+        // One bad reply is no reason to miss a warning. After a long wait, or after the goodbye, a second try would come too late to help.
+        if (Date.now() - startedAt > NOTES_RETRY_MS || call.state !== 'connected' || call.outcome) throw error
+        this.note(`notes failed once: ${errorName(error)}`)
+        return take()
+      })
       // "Answered, but unknown" makes no sense, so ask once more. Such a note once cancelled a good booking.
       if (notes.some(({ status, value }) => status === 'answered' && value === 'unknown')) notes = await take()
       for (const note of this.recordings.has(attempt) ? [] : notes) {
@@ -808,7 +816,7 @@ export class CallSession implements DurableObject {
       // Not serious: every answer is worked out again after the call.
       call.missedNotes = true
       this.note(`notes failed: ${errorName(error)}`)
-      this.desk.notesFailed(transcript.length)
+      this.desk.notesFailed(theirLine)
     } finally {
       call.openNotes = call.openNotes?.slice(1) ?? []
       this.save()
@@ -1164,6 +1172,8 @@ export class CallSession implements DurableObject {
     this.lastPartialAt = undefined
     this.staffUtteranceId = undefined
     call.transcript.push({ id: utteranceId, speaker: 'staff', text, lang })
+    // Our own speech that they cut off may be added below, after this line.
+    const theirLine = call.transcript.length
     this.save()
     const talking = call.state === 'connected' && !call.outcome
     if (talking && call.history.length === 0) return this.firstWords(call, text)
@@ -1182,9 +1192,9 @@ export class CallSession implements DurableObject {
     this.stopTurn()
     this.confirmAsked(call)
     const heardSoFar = structuredClone(call.transcript)
-    call.openNotes = [...(call.openNotes ?? []), heardSoFar.length]
+    call.openNotes = [...(call.openNotes ?? []), theirLine]
     this.save()
-    this.notes = this.notes.then(() => this.writeNotes(call, heardSoFar))
+    this.notes = this.notes.then(() => this.writeNotes(call, heardSoFar, theirLine))
     // Last words during our goodbye are still noted, but not answered.
     await Promise.all([talking ? this.reply(call, this.withEarlierWords(text)) : undefined, this.notes])
   }
@@ -1652,12 +1662,12 @@ export class CallSession implements DurableObject {
         if (content.length === 0) throw new Error('empty reply')
         call.history.push({ role: 'assistant', content })
         if (!newRound) speech.historyIndex = call.history.length - 1
-        const refused = this.useTools(call, reply.content)
+        const refused = this.useTools(call, reply.content, round < 3)
         lookedAgain ||= refused && reply.content.some((block) => block.type === 'tool_use' && reportsFull(block))
         saidGoodbye ||= refused && (speech.text || held) !== '' && reply.content.some((block) => block.type === 'tool_use' && block.name === 'end_call')
         const done = call.outcome !== undefined || this.staySilent || ((speech.text || held) !== '' && !refused)
         // The goodbye came in an earlier round, so nothing follows now. Twilio must still hear that the speech is over.
-        if (silent && saidGoodbye && done) this.sendToTwilio({ type: 'text', token: ' ', last: true, lang: call.speaking })
+        if (saidGoodbye && done && !held) this.sendToTwilio({ type: 'text', token: ' ', last: true, lang: call.speaking })
         // "One moment" was the start of a speech. End it, because what follows is silence or another language.
         if (saidWait && !speech.text && !held) {
           this.sendToTwilio({ type: 'text', token: ' ', last: true, lang: call.speaking })
@@ -1767,9 +1777,10 @@ export class CallSession implements DurableObject {
     }
   }
 
-  /** Runs the tools Claude asked for. Returns true if any was refused, so Claude must hear about it now. */
-  private useTools(call: StoredCall, blocks: Anthropic.ContentBlock[]): boolean {
+  /** Runs the tools Claude asked for. Returns true if any was refused, so Claude must hear about it now. `mayAskAgain`: there is time for another try. */
+  private useTools(call: StoredCall, blocks: Anthropic.ContentBlock[], mayAskAgain: boolean): boolean {
     let refused = false
+    let reportRefused = false
     const speaks = blocks.some((block) => block.type === 'text' && block.text.trim())
     // When it asks staff to hold, it sometimes also says that it is on hold itself. Then the diner's answer would wait for staff.
     const asksDiner = blocks.some((block) => block.type === 'tool_use' && ['ask_customer', 'propose_change'].includes(block.name))
@@ -1777,7 +1788,13 @@ export class CallSession implements DurableObject {
     const hangsUp = (block: Anthropic.ContentBlock) => Number(block.type === 'tool_use' && block.name === 'end_call')
     for (const block of [...blocks].sort((a, b) => hangsUp(a) - hangsUp(b))) {
       if (block.type !== 'tool_use') continue
-      const problem = asksDiner && block.name === 'hold' ? undefined : this.useTool(call, block.name, block.input, speaks)
+      const problem =
+        reportRefused && mayAskAgain && block.name === 'end_call' && EndCallSchema.safeParse(block.input).data?.outcome === 'completed'
+          ? 'Do not hang up yet: finish_booking was refused. Do first what it says there.'
+          : asksDiner && block.name === 'hold'
+            ? undefined
+            : this.useTool(call, block.name, block.input, speaks)
+      if (block.name === 'finish_booking' && problem) reportRefused ||= this.desk.reportOpen
       if (block.name === 'switch_language') this.mustSpeak = !problem
       else if (speaks) this.mustSpeak = false
       if (problem) refused = true

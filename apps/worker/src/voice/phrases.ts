@@ -91,8 +91,8 @@ export const PHONE_IN = {
   unclear: (labels: string) => `Not confirmed: ${labels}. The customer is told to ask about that again.`,
   nothing: 'We could not confirm any answers, and the customer is told exactly that.',
   slow: 'Sorry, the check is taking too long, so I cannot read out the result.',
-  end: 'Thank you for trying CallAhead. You can see the app at callahead dot clydeford dot net. Goodbye.',
-  full: 'Thank you for ringing CallAhead. Our phone demo has reached its limit for today. Please try again tomorrow, or see the app at callahead dot clydeford dot net. Goodbye.',
+  end: 'Thank you for trying CallAhead. To see it ring your own phone, go to callahead dot clydeford dot net, slash demo. Goodbye.',
+  full: 'Thank you for ringing CallAhead. Our phone demo has reached its limit for today. Please try again tomorrow, or see the demo at callahead dot clydeford dot net, slash demo. Goodbye.',
   closed: 'Thank you for ringing CallAhead. Our phone demo is closed at the moment. You can see the app at callahead dot clydeford dot net. Goodbye.',
   problem: "Thank you for ringing CallAhead. I'm sorry, we have a technical problem. Please try again in a few minutes. Goodbye.",
 }

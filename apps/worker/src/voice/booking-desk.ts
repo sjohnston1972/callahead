@@ -60,8 +60,10 @@ export type StoredBooking = Omit<Booking, keyof Terms> &
     news?: string[]
     /** Staff's words from before the tap could not be noted, so the diner may have said yes to an old answer. */
     unsure?: boolean
-    /** The same, but after the tap: the agent may have heard bad news that we have no note of. */
-    unheard?: boolean
+    /** The same, but after the tap: how many lines the call had each time. The agent may have heard bad news that we have no note of. */
+    unheard?: number[]
+    /** The last of those lines that the agent has been told to read again before it reports a booking. */
+    readAgain?: number
     worse?: boolean
     /** Staff added these since the diner said yes. */
     warnings?: string[]
@@ -245,6 +247,7 @@ export class BookingDesk {
       const heard = this.heard({ ...call, booking })
       const other = this.otherTime({ ...call, booking }, 'staff')
       const unseen = this.unseen(booking, nothingNew)
+      const unchecked = booking.worse || unseen || other ? '' : this.unchecked({ ...call, booking }, nothingNew).words
       // One next step, and at the very end. With several instructions in one note, the agent missed the one that counted.
       let next: string
       if (booking.worse) {
@@ -266,7 +269,10 @@ export class BookingDesk {
       }
       // The call's own note says "ask the typed question in this turn". Staff's offer would be lost if that came first.
       if ((unseen || other) && !booking.worse && this.host.questionWaiting()) next += ' Do this first. The question that the customer typed comes after their decision.'
-      const clean = booking.worse || unseen || other ? '' : ' No earlier answer has become worse. Once staff have agreed, never say that it is not booked, or that you cannot confirm it.'
+      if (unchecked) {
+        next = `Our notes have missed these words of staff: ${JSON.stringify(unchecked)} Read them yourself first. If they say anything about food, allergies, the kitchen, the entrance or access that the customer may not know yet, only the customer can decide about that: say that you will ask them, ask staff to hold, and call propose_change in the same turn, with it as the condition. If not: ${next}`
+      }
+      const clean = booking.worse || unseen || other || unchecked ? '' : ' No earlier answer has become worse. Once staff have agreed, never say that it is not booked, or that you cannot confirm it.'
       return `BOOKING: the customer has said YES to exactly this: ${tableInWords(booking)}.${note} If staff offer something different, do not refuse it and do not accept it: the customer may well want it, and you do not know. So never say what the customer needs or would rather have, such as "a table, not stools". The booking is under [NAME], so from now on say nothing about an allergy, an illness, a wheelchair or steps, except what is in their message: the customer has not agreed to have that written beside their name. You do have a phone number and the spelling of the name now. If staff ask, give them: write [PHONE] or [NAME_SPELLED].${clean}\nYOUR NEXT STEP: ${next}`
     }
     return booking.told === 'agreed' ? `BOOKING: done. ${GOODBYE}` : `BOOKING: there will be no booking. If staff may think that there is one, say clearly that there is none. ${GOODBYE}`
@@ -276,6 +282,12 @@ export class BookingDesk {
   private unseen(booking: StoredBooking, nothingNew = false): string | undefined {
     if (booking.warnings?.length) return booking.warnings.join(' ')
     return booking.unsure || (!nothingNew && this.host.openNotes().some((lines) => this.missing(booking, lines))) ? 'Staff said something that we could not check, so an earlier answer may have changed.' : undefined
+  }
+
+  /** Words of staff since the diner's yes that we could not note, or not yet. We must not say that they changed nothing. */
+  private unchecked({ booking, transcript }: BookingCall & { booking: StoredBooking }, nothingNew = false): { words: string; last: number } {
+    const lines = [...new Set([...(booking.unheard ?? []), ...(nothingNew ? [] : this.host.openNotes())])].filter((line) => line > (booking.since ?? 0))
+    return { words: lines.map((line) => transcript[line - 1]?.text ?? '').join(' ').trim(), last: Math.max(0, ...lines) }
   }
 
   /** Did staff say this while the diner was deciding? Then neither the offer nor the yes took it into account. */
@@ -322,6 +334,10 @@ export class BookingDesk {
       void this.offer(change)
       return undefined
     }
+    if (name === 'finish_booking' && booking.told) {
+      // The same report again changes nothing, so it is no reason to talk on.
+      return FinishSchema.safeParse(rawInput).data?.result === booking.told ? undefined : 'You have already reported how the booking went. The check after the call decides.'
+    }
     if (booking.status !== 'booking' || booking.told) return 'The customer has not said yes, so you cannot book.'
     if (name === 'propose_change') return this.propose(call, rawInput, speaks)
     const input = FinishSchema.safeParse(rawInput)
@@ -329,7 +345,7 @@ export class BookingDesk {
     if (booking.askAgain) return 'The customer has not decided about the new table yet. Ask staff to hold, and call ask_customer in the same turn.'
     if (!booking.staffReplied) return 'Staff have not answered yet. Ask them for the table now.'
     // The agent hears more than our notes show, when those are late or failed.
-    if (input.data.result === 'answer_taken_back' && !booking.worse && !booking.unheard && !this.host.openNotes().length) {
+    if (input.data.result === 'answer_taken_back' && !booking.worse && !booking.unheard?.length && !this.host.openNotes().length) {
       return 'No earlier answer has become worse. If staff have agreed to the table, it is booked: call finish_booking with "agreed".'
     }
     if (input.data.result === 'agreed' && booking.worse) {
@@ -337,6 +353,12 @@ export class BookingDesk {
     }
     if (input.data.result === 'agreed' && this.unseen(booking)) {
       return `Staff have given a warning that the customer has not seen: ${JSON.stringify(this.unseen(booking))} Ask staff to hold, and call propose_change with it as the condition. If they have also named another time or day, give that too.`
+    }
+    const { words, last } = this.unchecked(call)
+    // Once for each time, because nearly always staff have only agreed.
+    if (input.data.result === 'agreed' && words && last > (booking.readAgain ?? 0)) {
+      booking.readAgain = last
+      return `Not yet. Our notes have missed these words of staff: ${JSON.stringify(words)} If they say anything about food, allergies, the kitchen, the entrance or access that the customer may not know yet, ask staff to hold, and call propose_change with it as the condition. If staff have only agreed to the table, make the same calls again, and do not say goodbye twice.`
     }
     if (input.data.result === 'full' && !booking.changes && !booking.askedForOther) {
       booking.askedForOther = true
@@ -527,6 +549,12 @@ export class BookingDesk {
     return booking?.status === 'booking' && !booking.told && this.host.openNotes().length > 0
   }
 
+  /** The agent must still report how the booking went. */
+  get reportOpen(): boolean {
+    const booking = this.open?.booking
+    return booking?.status === 'booking' && !booking.told
+  }
+
   /** Staff have said something. */
   staffSpoke(): void {
     const call = this.open
@@ -611,7 +639,7 @@ export class BookingDesk {
       if (Object.values(booking.shown ?? {}).some(({ value }) => value === 'yes' || value === 'partial')) void this.offer(booking.offer.change)
     } else if (booking.status === 'booking' && !booking.told) {
       if (this.missing(booking, lines)) booking.unsure = true
-      else if (lines > (booking.since ?? 0)) booking.unheard = true
+      else if (lines > (booking.since ?? 0)) booking.unheard = [...(booking.unheard ?? []), lines]
     }
   }
 
@@ -671,6 +699,7 @@ export class BookingDesk {
     delete booking.news
     delete booking.unsure
     delete booking.unheard
+    delete booking.readAgain
     delete booking.asked
     delete booking.warnings
     delete booking.previous
