@@ -1591,6 +1591,53 @@ describe('the whole table, and only a possible one (issues 37, 38 and 39)', () =
     expect((await booking(call)).status).toBe('confirmed')
   })
 
+  it('waits for staff when it reads the booking back and reports it in one turn', async () => {
+    const { call } = await booked()
+    const rushed = { ...AGREED, text: 'So that is 15 January at 20:00 for 2 people, under [NAME]. Is that right?' }
+    turns.push(AGREED, rushed)
+    await call.staffSay('Yes, booked.')
+    expect((await call.state()).state).toBe('connected')
+    expect(turns).toHaveLength(0)
+    expect(call.sent.filter(({ token }) => token !== undefined).at(-1)?.last).toBe(true)
+    turns.push(AGREED)
+    await call.staffSay("Yes, that is booked. Anything else?")
+    expect((await call.state()).state).toBe('ending')
+    await over(call)
+    expect((await booking(call)).status).toBe('confirmed')
+  })
+
+  it('also when the very first report comes with the read-back', async () => {
+    const { call } = await booked()
+    turns.push({ ...AGREED, text: 'So that is 15 January at 20:00 for 2 people, under [NAME]. Is that right?' })
+    await call.staffSay('Yes, booked.')
+    expect((await call.state()).state).toBe('connected')
+    turns.push(AGREED)
+    await call.staffSay('Yes, that is booked.')
+    expect((await call.state()).state).toBe('ending')
+  })
+
+  it('does not take a question of staff for a yes', async () => {
+    bookingCheck = { agreed: 'agreed', staff_quote: 'Yes, booked.', note_acknowledged: true, read_back: false }
+    const { call } = await booked()
+    turns.push({ text: 'So that is 15 January at 20:00 for 2 people, under [NAME]. Is that right?' })
+    await call.staffSay('Yes, booked.')
+    turns.push(AGREED, AGREED)
+    await call.staffSay('Sorry, which day did you say?')
+    await over(call)
+    expect((await booking(call)).status).toBe('unconfirmed')
+  })
+
+  it('keeps a condition that the diner turned down for the same table', async () => {
+    bookingCheck = { agreed: 'not_agreed', staff_quote: '', note_acknowledged: false, read_back: false }
+    const { call } = await booked()
+    turns.push({ text: 'One moment.', tools: [{ tool: 'propose_change', input: { condition: 'only bar stools' } }] }, { text: 'Then there is no booking. Goodbye.', tools: [{ tool: 'end_call', input: { outcome: 'completed' } }] })
+    await call.staffSay('Only at the bar.')
+    const { offer } = await until(call, 'offered')
+    await tap(call, offer?.id ?? '', 'decline')
+    await over(call)
+    expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'declined', time: '20:00', condition: 'only bar stools' })
+  })
+
   it.each([[false, 'unconfirmed'], [true, 'confirmed']])('without a read-back that we recognise, the check after the call decides: %s', async (read_back, status) => {
     bookingCheck = { agreed: 'agreed', staff_quote: 'Yes, that is booked.', note_acknowledged: true, read_back }
     const { call } = await booked()
@@ -1610,7 +1657,7 @@ describe('the whole table, and only a possible one (issues 37, 38 and 39)', () =
     else await vi.advanceTimersByTimeAsync(31_000)
     await over(call)
     const end = await booking(call)
-    expect(end).toMatchObject({ status: 'not_booked', time: '20:00', partySize: 2 })
+    expect(end).toMatchObject({ status: 'not_booked', reason: 'full', time: '20:00', partySize: 2 })
     expect(end.condition).toBeUndefined()
   })
 

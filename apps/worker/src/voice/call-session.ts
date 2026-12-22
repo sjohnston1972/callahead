@@ -1784,7 +1784,9 @@ export class CallSession implements DurableObject {
   private useTools(call: StoredCall, blocks: Anthropic.ContentBlock[], mayAskAgain: boolean): boolean {
     let refused = false
     let reportRefused = false
-    const speaks = blocks.some((block) => block.type === 'text' && block.text.trim())
+    this.desk.staffMustAnswer = false
+    const words = blocks.map((block) => (block.type === 'text' ? block.text : '')).join(' ').trim()
+    const speaks = words !== ''
     // When it asks staff to hold, it sometimes also says that it is on hold itself. Then the diner's answer would wait for staff.
     const asksDiner = blocks.some((block) => block.type === 'tool_use' && ['ask_customer', 'propose_change'].includes(block.name))
     // Hanging up comes last, whatever order Claude wrote them in. Otherwise the call ends before a refused booking is put right.
@@ -1796,11 +1798,12 @@ export class CallSession implements DurableObject {
           ? 'Do not hang up yet: finish_booking was refused. Do first what it says there.'
           : asksDiner && block.name === 'hold'
             ? undefined
-            : this.useTool(call, block.name, block.input, speaks)
+            : this.useTool(call, block.name, block.input, words)
       if (block.name === 'finish_booking' && problem) reportRefused ||= this.desk.reportOpen
       if (block.name === 'switch_language') this.mustSpeak = !problem
       else if (speaks) this.mustSpeak = false
-      if (problem) refused = true
+      // After a question to staff, the agent waits for them instead of talking on.
+      if (problem && !(speaks && this.desk.staffMustAnswer)) refused = true
       this.note(`tool ${block.name}${problem ? ' refused' : ''}`, JSON.stringify(block.input))
       call.toolResults.push({
         type: 'tool_result',
@@ -1814,7 +1817,8 @@ export class CallSession implements DurableObject {
   }
 
   /** Returns a message for Claude if the tool call was refused. */
-  private useTool(call: StoredCall, name: string, rawInput: unknown, speaks: boolean): string | undefined {
+  private useTool(call: StoredCall, name: string, rawInput: unknown, words: string): string | undefined {
+    const speaks = words !== ''
     if (name === 'end_call') {
       const input = EndCallSchema.safeParse(rawInput)
       if (!input.success) return 'That input is not valid.'
@@ -1861,7 +1865,7 @@ export class CallSession implements DurableObject {
     }
     if (name === 'schedule_callback') return this.agreeCallback(call, rawInput)
     if (BOOKING_TOOLS.some((tool) => tool.name === name)) {
-      const problem = this.desk.useTool(name, rawInput, speaks)
+      const problem = this.desk.useTool(name, rawInput, words)
       // We have asked staff to hold, so wait for the diner in silence.
       if (this.desk.waiting) this.staySilent = true
       return problem

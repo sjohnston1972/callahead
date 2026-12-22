@@ -341,7 +341,8 @@ export function finalFindings(
       value,
       text,
       caveats,
-      eligibleForSharing: agreed && questionId !== 'custom' && !answer.personal && ![text, ...caveats].some(hasPersonalDetails),
+      // A limit from the notes was not confirmed, so it is only for the diner.
+      eligibleForSharing: agreed && !(status !== 'answered' && limit.length) && questionId !== 'custom' && !answer.personal && ![text, ...caveats].some(hasPersonalDetails),
     }
   })
 
