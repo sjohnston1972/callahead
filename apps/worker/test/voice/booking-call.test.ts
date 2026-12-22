@@ -784,7 +784,7 @@ describe('a head start, before Twilio is sure that staff have finished', () => {
     expect(heard()).toBe('Thank you.')
   })
 
-  it('waits for a short silence, and begins only four times in one sentence', async () => {
+  it('waits for a short silence, and begins only twelve times in one sentence', async () => {
     const call = await connected()
     turns.push({ text: 'And the entrance?' })
     await call.staffSay('No peanuts.')
@@ -795,12 +795,14 @@ describe('a head start, before Twilio is sure that staff have finished', () => {
       await vi.advanceTimersByTimeAsync(60)
     }
     expect(requests).toHaveLength(before)
-    turns.push(...Array.from({ length: 6 }, () => ({ text: 'EARLY.' })))
-    for (let i = 0; i < 6; i++) {
+    turns.push(...Array.from({ length: 14 }, () => ({ text: 'EARLY.' })))
+    for (let i = 0; i < 14; i++) {
       await call.staffSay((words += ' and'), false)
       await vi.advanceTimersByTimeAsync(200)
     }
-    expect(requests).toHaveLength(before + 4)
+    expect(requests).toHaveLength(before + 12)
+    await call.staffSay(`${words}.`)
+    expect(await starts(call)).toEqual(['head start: none left at the end, after 12'])
   })
 
   it('is not used when the diner typed a question in the meantime', async () => {
@@ -823,7 +825,34 @@ describe('a head start, before Twilio is sure that staff have finished', () => {
     expect((await call.state()).outcome).toBeUndefined()
   })
 
-  it('does not begin while the diner decides, or on hold', async () => {
+  it('begins only eight times while booking, because that model costs more', async () => {
+    const { call } = await booked()
+    const before = requests.length
+    turns.push(...Array.from({ length: 10 }, () => ({ text: 'EARLY.' })))
+    let words = 'Well'
+    for (let i = 0; i < 10; i++) {
+      await call.staffSay((words += ' and'), false)
+      await vi.advanceTimersByTimeAsync(200)
+    }
+    expect(requests).toHaveLength(before + 8)
+  })
+
+  it('also begins when staff come back from "one moment"', async () => {
+    const call = await connected()
+    turns.push({ text: 'Of course.', tools: [{ tool: 'hold' }] })
+    await call.staffSay('One moment, I will ask the kitchen.')
+    turns.push({ text: 'EARLY.' })
+    const before = { requests: requests.length, spoken: call.spoken().length }
+    await call.staffSay('No, no peanuts', false)
+    await vi.advanceTimersByTimeAsync(130)
+    await vi.waitFor(() => expect(requests).toHaveLength(before.requests + 1))
+    expect(call.spoken().slice(before.spoken)).toBe('')
+    await call.staffSay('No, no peanuts.')
+    expect(requests).toHaveLength(before.requests + 1)
+    expect(call.spoken().slice(before.spoken)).toBe('EARLY.')
+  })
+
+  it('does not begin while the diner decides', async () => {
     const { call } = await offered()
     const before = requests.length
     await call.staffSay('Are you still', false)

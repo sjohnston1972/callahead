@@ -91,10 +91,12 @@ const AFTER_HELLO_MS = 4_000
 const FILLER_AFTER_MS = 1_500
 /**
  * Twilio waits 0.3 to 1.2 seconds before it calls a sentence finished. After this much of that, we begin to think.
- * If they do go on speaking, that work is thrown away. So only a few times for each sentence.
+ * If they do go on speaking, that work is thrown away. So there is a limit for each sentence. It was 4 at first, and in a
+ * real call of 22 December 2026 those were gone before the last word. The careful model costs more, so it gets fewer.
  */
 const EARLY_AFTER_MS = 120
-const MAX_EARLY_STARTS = 4
+const MAX_EARLY_STARTS = 12
+const MAX_EARLY_STARTS_BOOKING = 8
 /** While we book, a reply waits for the notes. That should not make us say "one moment" every time. */
 const FILLER_WHILE_BOOKING_MS = 3_500
 const GIVE_UP_AFTER_MS = 6_000
@@ -1214,7 +1216,9 @@ export class CallSession implements DurableObject {
     if (this.lastPartialAt) this.note(`their last new word came ${Date.now() - this.lastPartialAt} ms before that`)
     this.lastPartialAt = undefined
     this.staffUtteranceId = undefined
+    const { headStarts } = this
     const head = this.takeHeadStart()
+    if (headStarts && !head) this.note(`head start: none left at the end, after ${headStarts}`)
     call.transcript.push({ id: utteranceId, speaker: 'staff', text, lang })
     // Our own speech that they cut off may be added below, after this line.
     const theirLine = call.transcript.length
@@ -1254,7 +1258,7 @@ export class CallSession implements DurableObject {
     this.headStart = undefined
     clearTimeout(this.headStartTimer)
     this.headStartWords = words
-    if (this.headStarts >= MAX_EARLY_STARTS) return
+    if (this.headStarts >= (call.booking?.tapped ? MAX_EARLY_STARTS_BOOKING : MAX_EARLY_STARTS)) return
     this.headStartTimer = setTimeout(() => this.startEarly(call, line, words), EARLY_AFTER_MS)
   }
 
@@ -1271,7 +1275,7 @@ export class CallSession implements DurableObject {
   /** Asks Claude what we would ask if these were all their words. Changes nothing in the call. */
   private startEarly(call: StoredCall, line: TranscriptLine, words: string): void {
     // Only in the plain part of a conversation. Anywhere else, their last word changes more than the transcript.
-    if (call !== this.call || call.state !== 'connected' || call.outcome || !call.person || call.holdUntil || call.history.length === 0) return
+    if (call !== this.call || call.state !== 'connected' || call.outcome || !call.person || call.history.length === 0) return
     if (this.turn || this.introducing || this.deciding || this.saidDuringIntro.length || this.desk.waiting) return
     // A typed question counts as asked only when staff have finished.
     if (call.recent[0]?.asked.length || call.followUps.some(({ status }) => status === 'accepted')) return
