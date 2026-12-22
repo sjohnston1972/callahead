@@ -14,7 +14,8 @@ vi.mock('../../src/api/call-store', async (original) => ({
 // ---------- A pretend Claude and Twilio ----------
 
 type Tool = { tool: string; input?: object }
-type Turn = { text?: string; tools?: Tool[]; thinking?: string }
+/** `open`: Claude is still writing. */
+type Turn = { text?: string; tools?: Tool[]; thinking?: string; open?: boolean }
 type Request = { stream?: boolean; system: unknown; messages: unknown[]; model: string }
 
 let turns: Turn[]
@@ -34,7 +35,7 @@ let checks: string[]
 let review: object
 let twilioCalls: URLSearchParams[]
 
-function speak({ text, tools = [], thinking }: Turn): Response {
+function speak({ text, tools = [], thinking, open }: Turn): Response {
   const blocks = [
     ...(thinking ? [{ start: { type: 'thinking', thinking: '', signature: '' }, delta: { type: 'thinking_delta', thinking } }] : []),
     ...(text ? [{ start: { type: 'text', text: '' }, delta: { type: 'text_delta', text } }] : []),
@@ -54,7 +55,11 @@ function speak({ text, tools = [], thinking }: Turn): Response {
     { type: 'message_delta', delta: { stop_reason: tools.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } },
     { type: 'message_stop' },
   ]
-  const body = events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
+  const body = (open ? events.slice(0, 3) : events).map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
+  if (open) {
+    const stream = new ReadableStream({ start: (controller) => controller.enqueue(new TextEncoder().encode(body)) })
+    return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+  }
   return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
 }
 
@@ -1300,6 +1305,42 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
     const now = await until(call, 'offered')
     expect(now.condition).toBe('the fryer is shared')
     expect(now.offer).toMatchObject({ kind: 'not_all_met', change: true })
+  })
+
+  it('does not hang up when "agreed" is refused, also when it has tried to hang up before', async () => {
+    const { call } = await booked()
+    const end = { tool: 'end_call', input: { outcome: 'completed' } }
+    turns.push({ text: 'Goodbye.', tools: [end] }, { text: 'I will wait.' })
+    await call.staffSay('Let me check the book.')
+    notes = FAILS
+    mayAskAgain = true
+    turns.push(AGREED, { text: 'One moment, I will ask.', tools: [{ tool: 'propose_change', input: { condition: 'the fryer is shared' } }] })
+    await call.staffSay('Yes, that is booked, but the fryer is shared.')
+    expect((await call.state()).state).toBe('connected')
+    expect((await until(call, 'offered')).condition).toBe('the fryer is shared')
+  })
+
+  it('tells Twilio that the goodbye is over when nothing follows it', async () => {
+    const { call } = await booked()
+    notes = FAILS
+    mayAskAgain = true
+    turns.push(AGREED, { ...AGREED, text: '' })
+    await call.staffSay('Yes, that is booked.')
+    expect(call.sent.filter(({ token }) => token !== undefined).at(-1)?.last).toBe(true)
+    await over(call)
+    expect((await booking(call)).status).toBe('confirmed')
+  })
+
+  it('quotes the words of staff, not our own speech that they cut off', async () => {
+    const { call } = await booked()
+    mayAskAgain = true
+    turns.push({ text: 'So that is 8 pm on 15 January for two. ', open: true }, { text: 'One moment.' })
+    void call.staffSay('Let me see.')
+    await turnsDone(3)
+    await vi.advanceTimersByTimeAsync(100)
+    notes = FAILS
+    await call.staffSay('Yes, but the fryer is shared.')
+    expect(lastNote()).toMatch(/missed these words of staff: [^A-Za-z]*Yes, but the fryer is shared/)
   })
 
   it('says the same while such a note is late', async () => {
