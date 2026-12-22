@@ -401,7 +401,7 @@ The speaking model does not take notes. In rehearsals on 19 Dec 2026, saving fin
 These items add to or change `Frontend.md`. The web agent implements them using the `Frontend.md` design system and accessibility rules.
 
 ### 12.1 Judge demo route `/demo`
-- Public page. Starting a demo call needs a demo access code, given in the Devpost submission. A correct code signs the judge in to the shared demo account (`users.is_demo = 1`). Attempts are rate limited and the code can be changed at any time.
+- Public page. Starting a demo call needs a demo access code, given in the Devpost submission. A correct code signs the judge in to the shared demo account (`users.is_demo = 1`). Wrong codes are limited to 5 in 15 minutes for each internet address. Right ones do not count, because several judges can share an address. The code can be changed at any time.
 - The demo account sees only the demo branch calls started from the same browser session, so judges cannot see each other's captions.
 - Fields: phone number with country picker (E.164), "Language you will answer in" (English or Portuguese), a fixture branch "Casa Lima (demo)", the standard question selector, and a required checkbox "I agree to receive one automated call to this number".
 - "Start demo call" goes to the standard `/calls/:id/live` screen. The page states clearly that the agent will call the number entered and the judge plays the restaurant.

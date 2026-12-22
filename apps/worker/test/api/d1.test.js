@@ -494,6 +494,15 @@ it('limits demo attempts only on the offending network', async () => {
   expect((await attempt('192.0.2.1', 'correct')).status).toBe(204)
 })
 
+it('counts only wrong demo codes, so that an office full of judges gets in', async () => {
+  const attempt = async code => {
+    return (await post('/auth/demo-code', { code }, { ...(await session()).headers, ...address('192.0.2.7') })).status
+  }
+  for (let i = 0; i < 8; i++) expect(await attempt('correct')).toBe(204)
+  for (let i = 0; i < 5; i++) expect(await attempt('wrong')).toBe(403)
+  expect(await attempt('correct')).toBe(429)
+})
+
 it('limits photos per minute and expires references after one day', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   const now = Date.now()

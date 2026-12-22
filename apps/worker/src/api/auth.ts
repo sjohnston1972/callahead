@@ -239,7 +239,8 @@ export async function demoUser(env: Env): Promise<string> {
 }
 
 export async function demoLogin(env: Env, old: Session, ip: string, code: string) {
-  await limit(env, 'demo', ip, 5, 900)
+  // Only wrong codes count, because several judges can share one address. The place is taken first and given back after a right one.
+  const release = await limit(env, 'demo', ip, 5, 900)
   const expected = env.DEMO_ACCESS_CODE?.trim()
   if (!expected) throw new Failure('not_allowed')
   // Compare fixed-size MACs with the native verifier, without a string comparison.
@@ -249,6 +250,7 @@ export async function demoLogin(env: Env, old: Session, ip: string, code: string
   )
   const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(expected.toLowerCase()))
   if (!await crypto.subtle.verify('HMAC', key, mac, encoder.encode(code.trim().toLowerCase()))) throw new Failure('not_allowed')
+  await release()
   const user = await demoUser(env)
   return new Response(null, { status: 204, headers: (await replace(env, old, user)).headers })
 }
