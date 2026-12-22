@@ -18,7 +18,7 @@ export function secretsOf({ firstName, lastName, phoneNumber }: BookingRequest, 
     PHONE: `${PLUS[speaking]} ${digits.map((group) => [...group].join(' ')).join(', ')}`,
     names: [firstName, lastName],
     hidden: [
-      new RegExp([`${firstName} ${lastName}`, lastName, firstName].map((name) => `(?<!\\p{L})${escaped(name)}(?!\\p{L})`).join('|'), 'giu'),
+      new RegExp([`${firstName} ${lastName}`, lastName, firstName].map((name) => `(?<!\\p{L})${escaped(withoutAccents(name))}(?!\\p{L})`).join('|'), 'giu'),
       // The last nine digits, whatever comes before them: "+44", "0044" or "0".
       new RegExp(`\\+?[\\d\\s.-]*${[...phoneNumber.slice(1).slice(-9)].join('[\\s.,-]*')}`, 'g'),
     ],
@@ -68,6 +68,9 @@ export function beforeSecrets(text: string, heard: string, secrets: Secrets | un
   return text.slice(0, at < 0 ? heard.length : at).trim()
 }
 
+/** Letter by letter, so the length stays the same. Speech recognition often leaves accents out, or adds them. */
+const withoutAccents = (text: string) => text.normalize('NFC').replace(/\p{L}/gu, (letter) => letter.normalize('NFD').charAt(0) || letter)
+
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /**
@@ -76,9 +79,9 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
  */
 export function mayEndInSecret(text: string, { NAME, names }: Pick<Secrets, 'NAME' | 'names'>): boolean {
   if (/\d(?:[\s.,-]*\d){3}/.test(text.replace(/\b\d{1,2}[:.h]\d\d\b/g, ' '))) return true
-  const said = text.toLowerCase().replace(/[\s.,!?]+$/, '')
+  const said = withoutAccents(text).toLowerCase().replace(/[\s.,!?]+$/, '')
   return [NAME, ...names].some((name) => {
-    const letters = name.toLowerCase()
+    const letters = withoutAccents(name).toLowerCase()
     for (let length = 2; length <= letters.length; length++) {
       const start = letters.slice(0, length)
       if (said.endsWith(start) && !/[\p{L}\p{N}]$/u.test(said.slice(0, -length))) return true
@@ -89,5 +92,12 @@ export function mayEndInSecret(text: string, { NAME, names }: Pick<Secrets, 'NAM
 
 /** Hides exact repeats by staff. Speech recognition can garble a name, so this cannot be complete. */
 export function hide(text: string, { hidden: [names = /$^/, number = /$^/] }: Secrets): string {
-  return text.replace(names, '[NAME]').replace(number, (found) => `${/^\s*/.exec(found)?.[0] ?? ''}[PHONE]`)
+  const whole = text.normalize('NFC')
+  let result = ''
+  let from = 0
+  for (const found of withoutAccents(whole).matchAll(names)) {
+    result += `${whole.slice(from, found.index)}[NAME]`
+    from = found.index + found[0].length
+  }
+  return (result + whole.slice(from)).replace(number, (found) => `${/^\s*/.exec(found)?.[0] ?? ''}[PHONE]`)
 }

@@ -730,7 +730,7 @@ describe('a head start, before Twilio is sure that staff have finished', () => {
     return { call, before, heard: () => call.spoken().slice(before.spoken) }
   }
 
-  it.each(['Yes, no problem.', 'yes no problem'])('thinks and takes notes once, and says nothing before they have finished: %s', async (final) => {
+  it.each(['Yes, no problem.', 'yes, no problem'])('thinks and takes notes once, and says nothing before they have finished: %s', async (final) => {
     const { call, before, heard } = await saying('Yes, no problem')
     await vi.waitFor(() => expect(requests).toHaveLength(before.requests + 1))
     expect(noteRequests()).toBe(before.notes + 1)
@@ -755,7 +755,33 @@ describe('a head start, before Twilio is sure that staff have finished', () => {
     expect(JSON.stringify(requests.at(-1)?.messages)).toContain(final)
     expect(noteRequests()).toBe(before.notes + 2)
     expect((await call.state()).outcome).toBeUndefined()
-    expect(await starts(call)).toEqual(['head start: not used'])
+    expect(await starts(call)).toEqual([`head start: not used, other ${final.endsWith('problem?') ? 'punctuation' : 'words'}`])
+  })
+
+  // A comma can turn the meaning around. The notes and the reply must rest on what Twilio said in the end.
+  it.each([
+    ['não tem amendoim', 'Não, tem amendoim.'],
+    ['no tiene cacahuetes', 'No, tiene cacahuetes.'],
+    ['no we have nuts in everything', 'No. We have nuts in everything.'],
+    ['non il y en a', 'Non, il y en a.'],
+  ])('is not used when only a comma or full stop inside differs: %s', async (partial, final) => {
+    const { call, before, heard } = await saying(partial)
+    await vi.waitFor(() => expect(requests).toHaveLength(before.requests + 1))
+    turns.push({ text: 'Thank you.' })
+    await call.staffSay(final)
+    expect(heard()).toBe('Thank you.')
+    expect(noteRequests()).toBe(before.notes + 2)
+    expect(sentToClaude.filter((body) => body.includes('You take notes')).at(-1)).toContain(final)
+    expect(await starts(call)).toEqual(['head start: not used, other punctuation'])
+  })
+
+  it('stops when the last words turn out to be nothing', async () => {
+    const { call, before, heard } = await saying('Yes, no problem')
+    await vi.waitFor(() => expect(requests).toHaveLength(before.requests + 1))
+    await call.staffSay('')
+    turns.push({ text: 'Thank you.' })
+    await call.staffSay('Yes, no problem.')
+    expect(heard()).toBe('Thank you.')
   })
 
   it('waits for a short silence, and begins only four times in one sentence', async () => {
@@ -820,7 +846,7 @@ describe('a head start, before Twilio is sure that staff have finished', () => {
     expect(call.spoken().slice(before.spoken)).not.toContain('EARLY')
   })
 
-  it.each(['And the number is 0770 09', 'So that is 7 7 0 0', 'For Zoë Quill', 'Quillf', 'It is Zo'])('never shows a model half a name or number: %s', async (words) => {
+  it.each(['And the number is 0770 09', 'So that is 7 7 0 0', 'For Zoë Quill', 'Quillf', 'It is Zo', 'For Zoe Quill'])('never shows a model half a name or number: %s', async (words) => {
     const { call } = await booked()
     const before = sentToClaude.length
     await call.staffSay(words, false)
@@ -828,7 +854,7 @@ describe('a head start, before Twilio is sure that staff have finished', () => {
     expect(sentToClaude).toHaveLength(before)
   })
 
-  it.each(['Yes, at 20:00 on the 15th', 'Under [NAME], yes', 'For Zoë Quillfeather'])('does begin after: %s', async (words) => {
+  it.each(['Yes, at 20:00 on the 15th', 'Under [NAME], yes', 'For Zoë Quillfeather', 'For Zoe Quillféather', 'ZOE'])('does begin after: %s', async (words) => {
     const { call } = await booked()
     turns.push({ text: 'Thank you.' })
     const before = requests.length
@@ -836,6 +862,7 @@ describe('a head start, before Twilio is sure that staff have finished', () => {
     await vi.advanceTimersByTimeAsync(130)
     await vi.waitFor(() => expect(requests).toHaveLength(before + 1))
     expect(sentToClaude.join()).not.toMatch(SECRET)
+    expect(sentToClaude.join()).not.toMatch(/\bzoe\b|quillf/i)
   })
 
   it('is over when the call is', async () => {

@@ -274,8 +274,11 @@ type Thought = {
  */
 type HeadStart = { words: string; startedAt: number; talk: string; thought: Thought; asked: string; notes: ReturnType<typeof takeNotes> }
 
-/** Twilio's last version of a sentence often only adds a full stop or a capital. A question mark is another meaning. */
-const sameWords = (text: string): string => text.toLowerCase().replace(/[.,!…]+(?=\s|$)/g, '').replace(/\s+/g, ' ').trim()
+/**
+ * Twilio's last version of a sentence may add a capital, or a full stop at the very end. Any other difference counts:
+ * "não tem amendoim" has no peanuts, and "Não, tem amendoim." has.
+ */
+const sameWords = (text: string): string => text.toLowerCase().replace(/\s+/g, ' ').trim().replace(/[.,!…]+$/, '')
 
 export class CallSession implements DurableObject {
   private call: StoredCall | undefined
@@ -1189,7 +1192,10 @@ export class CallSession implements DurableObject {
   private async staffSaid(call: StoredCall, message: Extract<RelayMessage, { type: 'prompt' }>): Promise<void> {
     const secrets = this.desk.secrets()
     const text = secrets ? hide(message.voicePrompt.trim(), secrets) : message.voicePrompt.trim()
-    if (!text) return
+    if (!text) {
+      if (message.last) this.takeHeadStart()?.thought.drop()
+      return
+    }
     // Before and after the pretend call, nothing that the caller says is part of it.
     if (call.phoneIn && (call.outcome || Date.now() < (call.explainingUntil ?? 0))) return
     clearTimeout(this.keyTimer)
@@ -1282,6 +1288,9 @@ export class CallSession implements DurableObject {
       notes.catch(() => undefined)
       const thought = this.think(call, this.statusNote(call, this.desk.needsNotes), this.withWords(call, line.text))
       this.headStart = { words, startedAt: Date.now(), talk: this.talkKey(call), thought, asked: this.noteKey(questions, transcript), notes }
+    } catch (error) {
+      // We only lose time: the answer begins when they have finished.
+      this.note(`head start failed: ${errorName(error)}`)
     } finally {
       call.transcript.pop()
       if (openNotes) call.openNotes = openNotes
@@ -1727,7 +1736,12 @@ export class CallSession implements DurableObject {
       const { needsNotes } = this.desk
       const expected = this.statusNote(call, needsNotes)
       const ahead = head && sameTalk && head.thought.status === expected ? head.thought : undefined
-      if (head) this.note(ahead ? `head start: ${startedAt - head.startedAt} ms` : 'head start: not used')
+      if (head) {
+        // Without their words. It tells us from real calls if we are too strict.
+        const onlyLetters = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase()
+        const why = sameWords(staffText ?? '') === head.words ? 'something else changed' : onlyLetters(staffText ?? '') === onlyLetters(head.words) ? 'other punctuation' : 'other words'
+        this.note(ahead ? `head start: ${startedAt - head.startedAt} ms` : `head start: not used, ${why}`)
+      }
       if (!ahead) head?.thought.drop()
       const early = ahead ? use(ahead) : needsNotes ? think(expected) : undefined
       await this.desk.beforeReply()
