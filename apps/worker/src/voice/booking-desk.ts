@@ -719,9 +719,9 @@ export class BookingDesk {
     if (booking.tapped) {
       // Staff may have agreed, whatever the agent reported. The check decides.
       // Staff may hang up after their yes, before the agent can report it again. If nothing else stood in the way,
-      // the check after the call decides alone.
+      // the check after the call decides alone. It waits for notes that are only late, so those are not in the way.
       const call = this.host.call() as BookingCall & { booking: StoredBooking }
-      const inTheWay = waiting || booking.askAgain || booking.worse || this.unseen(booking) || this.unchecked(call).words ||
+      const inTheWay = waiting || booking.askAgain || booking.worse || this.unseen(booking, true) || this.unchecked(call, true).words ||
         this.otherTime(call, 'staff') || this.otherTime(call, 'assistant') || call.followUps.some(({ status, reason }) => status === 'accepted' || reason === 'call_over')
       if (!booking.told && booking.askedToReadBack !== undefined && !inTheWay) {
         booking.reportCut = true

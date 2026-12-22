@@ -1634,6 +1634,24 @@ describe('the whole table, and only a possible one (issues 37, 38 and 39)', () =
     expect((await booking(call)).status).toBe(status)
   })
 
+  it('also when they hang up before the note about their yes is ready', async () => {
+    mayAskAgain = true
+    const { call } = await booked()
+    turns.push(AGREED, { text: 'So that is 15 January at 20:00 for 2 people, under [NAME]. Is that right?' })
+    await call.staffSay('Yes, booked.')
+    let late: (value: object) => void = () => undefined
+    notes = () => new Promise((resolve) => (late = resolve))
+    turns.push({ text: 'Thank you.' })
+    void call.staffSay('Yes, that is booked.')
+    await vi.advanceTimersByTimeAsync(500)
+    await call.status('completed', 9)
+    await call.hangUp()
+    late({ answers: [] })
+    await vi.advanceTimersByTimeAsync(100)
+    for (let i = 0; i < 4; i++) await call.alarm()
+    expect((await booking(call)).status).toBe('confirmed')
+  })
+
   it('does not take a question of staff for a yes', async () => {
     bookingCheck = { agreed: 'agreed', staff_quote: 'Yes, booked.', note_acknowledged: true, read_back: false }
     const { call } = await booked()
