@@ -53,7 +53,8 @@ describe('Calls list screen (/calls)', () => {
       state: 'queued',
       statusDetail: 'Scheduled outside busy lunch hours',
       scheduledFor: scheduledIso,
-      createdAt: '2026-12-19T16:00:00Z',
+      // Now, because the calls beside it are a few days old, and the newest comes first.
+      createdAt: new Date().toISOString(),
       sharing: { status: 'private' },
       spokenLang: 'pt-PT',
       readingLang: 'en-GB',

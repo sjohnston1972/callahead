@@ -248,6 +248,178 @@ html[data-contrast='high'] .ca-band {
     transform: scaleY(0.55);
   }
 }
+/* The menu and magnifying glass beside "Checking website". One round is one page. */
+.website-reading {
+  overflow: visible;
+  fill: none;
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+.reading-sheet {
+  fill: var(--color-surface);
+  stroke: var(--color-border-control);
+  stroke-width: 1.5;
+}
+.reading-title {
+  fill: var(--color-unknown-text);
+}
+.reading-unread {
+  stroke: var(--color-border-control);
+  opacity: 0.35;
+}
+.reading-read {
+  stroke: var(--color-action);
+}
+/* Without movement: nothing read yet, and the glass on the second line. */
+.reading-page .reading-read path {
+  clip-path: inset(-3px 100% -3px -3px);
+}
+.reading-lens {
+  fill: var(--color-surface);
+}
+.reading-rim {
+  stroke: var(--color-action);
+}
+.reading-handle {
+  stroke: var(--color-action);
+  stroke-width: 7;
+}
+.reading-glass {
+  transform: translate(62px, 53px);
+}
+.reading-glass-inside {
+  transform: translate(-62px, -53px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reading-glass,
+  .reading-glass-inside,
+  .reading-page,
+  .reading-page .reading-read path {
+    animation: 7s ease-in-out infinite;
+  }
+  .reading-glass {
+    animation-name: reading-glass;
+  }
+  .reading-glass-inside {
+    animation-name: reading-glass-inside;
+  }
+  .reading-page {
+    transform-origin: 23px 92px;
+    animation-name: reading-page;
+  }
+  .reading-page .reading-read .reading-line-1 {
+    animation-name: reading-line-1;
+  }
+  .reading-page .reading-read .reading-line-2 {
+    animation-name: reading-line-2;
+  }
+  .reading-page .reading-read .reading-line-3 {
+    animation-name: reading-line-3;
+  }
+  .reading-page .reading-read .reading-line-4 {
+    animation-name: reading-line-4;
+  }
+}
+@keyframes reading-glass {
+  0%, 100% {
+    transform: translate(36px, 41px);
+  }
+  15% {
+    transform: translate(82px, 41px);
+  }
+  20% {
+    transform: translate(36px, 53px);
+  }
+  35% {
+    transform: translate(82px, 53px);
+  }
+  40% {
+    transform: translate(36px, 65px);
+  }
+  55% {
+    transform: translate(82px, 65px);
+  }
+  60% {
+    transform: translate(36px, 77px);
+  }
+  75% {
+    transform: translate(82px, 77px);
+  }
+  81%, 93% {
+    transform: translate(98px, 86px);
+  }
+}
+@keyframes reading-glass-inside {
+  0%, 100% {
+    transform: translate(-36px, -41px);
+  }
+  15% {
+    transform: translate(-82px, -41px);
+  }
+  20% {
+    transform: translate(-36px, -53px);
+  }
+  35% {
+    transform: translate(-82px, -53px);
+  }
+  40% {
+    transform: translate(-36px, -65px);
+  }
+  55% {
+    transform: translate(-82px, -65px);
+  }
+  60% {
+    transform: translate(-36px, -77px);
+  }
+  75% {
+    transform: translate(-82px, -77px);
+  }
+  81%, 93% {
+    transform: translate(-98px, -86px);
+  }
+}
+@keyframes reading-line-1 {
+  0% {
+    clip-path: inset(-3px 100% -3px -3px);
+  }
+  15%, 100% {
+    clip-path: inset(-3px -3px -3px -3px);
+  }
+}
+@keyframes reading-line-2 {
+  0%, 20% {
+    clip-path: inset(-3px 100% -3px -3px);
+  }
+  35%, 100% {
+    clip-path: inset(-3px -3px -3px -3px);
+  }
+}
+@keyframes reading-line-3 {
+  0%, 40% {
+    clip-path: inset(-3px 100% -3px -3px);
+  }
+  55%, 100% {
+    clip-path: inset(-3px -3px -3px -3px);
+  }
+}
+@keyframes reading-line-4 {
+  0%, 60% {
+    clip-path: inset(-3px 100% -3px -3px);
+  }
+  75%, 100% {
+    clip-path: inset(-3px -3px -3px -3px);
+  }
+}
+@keyframes reading-page {
+  0%, 82% {
+    transform: none;
+    opacity: 1;
+  }
+  94%, 100% {
+    transform: translateX(-8px) rotate(-12deg);
+    opacity: 0;
+  }
+}
 .live-actions button {
   min-width: 0;
   padding: 8px;

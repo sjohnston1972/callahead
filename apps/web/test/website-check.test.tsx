@@ -305,6 +305,9 @@ describe('Website check screen and app routes', () => {
     })
     expect(screen.getByText('Tasca Mouraria')).toBeInTheDocument()
     expect(getCalls).toBe(1)
+    // The menu under the magnifying glass is only a picture: the words beside it say the same.
+    expect(screen.getByTestId('website-reading')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getAllByText(/Looking for an allergen guide/).length).toBeGreaterThan(0)
 
     // Backoff step 1: 1000ms -> should NOT poll at 900ms, SHOULD poll at 1000ms.
     await act(async () => {
