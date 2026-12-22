@@ -521,7 +521,7 @@ Before each outgoing call, including a demo or a retry, CallAhead checks whether
 - Sign-in links show the account address and warn when the browser lacks the matching request cookie. GET displays the page and POST consumes the link.
 - After a failed website check, wait 60 seconds before retrying.
 - Every claim from a website is checked twice before it is shown: by fixed wording rules, and by a second Claude request that judges its meaning. Promises that an allergen is absent or that something is safe are never shown. Labels for gluten or lactose on single dishes are. Without a complete answer from the second check, no claim is shown. If a claim was left out, the page says that it could not read everything.
-- At most 20 error reports a day are emailed. The others are saved. An IPv6 network counts as one address by its first 48 bits, and one address can use at most a quarter of what guests have together.
+- At most 20 error reports a day are emailed. The others are saved. An IPv6 network counts as one address by its first 48 bits, and one address can use at most a third of what guests have together.
 - A refused typed question says why, with no more than 10 typed questions in a call. A refused booking note counts towards the same limit as a refused question.
 - Rate limits on search, checks, corrections and sign-in emails; 429 responses include `Retry-After`.
 - Idempotency keys stored for 24 hours.
