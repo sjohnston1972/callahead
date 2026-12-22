@@ -69,7 +69,8 @@ export function beforeSecrets(text: string, heard: string, secrets: Secrets | un
 }
 
 /** Letter by letter, so the length stays the same. Speech recognition often leaves accents out, or adds them. */
-const withoutAccents = (text: string) => text.normalize('NFC').replace(/\p{L}/gu, (letter) => letter.normalize('NFD').charAt(0) || letter)
+const withoutAccents = (text: string) =>
+  text.normalize('NFC').replace(/’/g, "'").replace(/\p{L}/gu, (letter) => (letter.length === 1 ? letter.normalize('NFD').charAt(0) : letter))
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 

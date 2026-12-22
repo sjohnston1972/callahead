@@ -216,3 +216,14 @@ it('knows which clock times do not exist on the day the clocks change', () => {
   expect(clockExists('Europe/London', '2027-10-31', '01:30')).toBe(true) // twice, but it exists
   expect(clockExists('Europe/London', '2027-02-30', '20:00')).toBe(false)
 })
+
+it.each([
+  ['Zoë', 'Quillfeather', '𝒜 Zoë is here', '𝒜 [NAME] is here'],
+  ['Zoë', 'Quillfeather', '𠀀 Zoë 𠀀 Zoe, 07700 900456', '𠀀 [NAME] 𠀀 [NAME], [PHONE]'],
+  ['Zoë', 'Quillfeather', 'Zoe\u0308 and QUILLFEATHER', '[NAME] and [NAME]'],
+  ['Sean', "O'Brien", 'For O’Brien, yes', 'For [NAME], yes'],
+  ['Ana', 'Silva', 'Não há mesas, Aná. Silvas?', 'Não há mesas, [NAME]. Silvas?'],
+])('hides the name %s %s in "%s"', (firstName, lastName, text, hidden) => {
+  const secrets = secretsOf({ date: '2027-01-15', time: '20:00', partySize: 2, firstName, lastName, phoneNumber: '+447700900456' }, 'en-GB')
+  expect(hide(text, secrets)).toBe(hidden)
+})
