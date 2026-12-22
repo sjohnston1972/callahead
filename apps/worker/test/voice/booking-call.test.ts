@@ -14,7 +14,7 @@ vi.mock('../../src/api/call-store', async (original) => ({
 // ---------- A pretend Claude and Twilio ----------
 
 type Tool = { tool: string; input?: object }
-/** `open`: Claude is still writing. */
+/** `open`: Claude is still writing. The text comes twice, because the last piece waits until we know if more follows. */
 type Turn = { text?: string; tools?: Tool[]; thinking?: string; open?: boolean }
 type Request = { stream?: boolean; system: unknown; messages: unknown[]; model: string }
 
@@ -55,7 +55,7 @@ function speak({ text, tools = [], thinking, open }: Turn): Response {
     { type: 'message_delta', delta: { stop_reason: tools.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } },
     { type: 'message_stop' },
   ]
-  const body = (open ? events.slice(0, 3) : events).map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
+  const body = (open ? [...events.slice(0, 3), ...events.slice(2, 3)] : events).map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
   if (open) {
     const stream = new ReadableStream({ start: (controller) => controller.enqueue(new TextEncoder().encode(body)) })
     return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
