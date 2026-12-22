@@ -2,6 +2,7 @@ import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
 import type { RouteObject } from 'react-router'
 import { ExploreScreen } from '../features/explore/ExploreScreen'
 import { AppShell } from './AppShell'
+import { clearChunkReload } from './chunkReload'
 import { NotFoundScreen } from './NotFoundScreen'
 
 const failedLazyResetters = new Set<() => void>()
@@ -22,12 +23,18 @@ export function resetFailedLazyRoutes(): void {
 function lazyRoute(loader: () => Promise<{ default: ComponentType }>) {
   const make = (): LazyExoticComponent<ComponentType> =>
     lazy(() =>
-      loader().catch((error: unknown) => {
-        failedLazyResetters.add(() => {
-          Component = make()
-        })
-        throw error
-      }),
+      loader().then(
+        (page) => {
+          clearChunkReload()
+          return page
+        },
+        (error: unknown) => {
+          failedLazyResetters.add(() => {
+            Component = make()
+          })
+          throw error
+        },
+      ),
     )
   let Component = make()
   return function LazyRoute() {

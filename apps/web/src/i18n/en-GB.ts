@@ -311,6 +311,8 @@ export const enGB = {
       'Your session expired and has been refreshed. Press the button again to continue.',
     offlineBody: 'You appear to be offline. Check your internet connection and try again.',
     backOnlineBody: 'You are back online. Try again to load this page.',
+    pageFileMissingBody:
+      'This page could not be loaded. There may be a new version of CallAhead, so please reload the page.',
     connectionFailedBody:
       'Could not connect to CallAhead. Check your internet connection and try again.',
     loadFailedGeneric: 'Something went wrong while loading this page. Try again.',
@@ -888,6 +890,7 @@ export const enGB = {
       'This deletes your account, saved preferences, all of your calls, answers, summaries, captions, follow-up questions, call logs and any reports you published. You will be signed out. This cannot be undone.',
     deleteAccountBookingWarning:
       'This does not cancel any table that is booked. Ring the restaurant to cancel.',
+    deleteAccountSignedOutError: 'You were signed out. Your account was not deleted.',
     deleteAccountChangedError:
       'Another account is now signed in. Your account was not deleted.',
     deleteAccountConfirmButton: 'Delete my account',

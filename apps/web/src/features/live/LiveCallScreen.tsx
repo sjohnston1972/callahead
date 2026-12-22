@@ -4,7 +4,7 @@ import { useLiveConnection } from './useLiveConnection'
 import { LanguageFlag } from '../../ui'
 import { useMutation } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import {
@@ -94,14 +94,15 @@ function getFollowUpRejectionMessage(error: unknown, t: TFunction): string {
 /**
  * After a follow-up is accepted, removes the sent question from the start of the
  * composer box and keeps any new words typed while it was in flight.
- * If the box was edited in any other way, leaves it untouched.
+ * `onlyAdded`: the sent words stood in the box all the time. If they were cleared or changed,
+ * what is there now is a new question, even when it begins in the same way.
  */
-function stripSentFollowUpPrefix(current: string, sentText: string): string {
+function stripSentFollowUpPrefix(current: string, sentText: string, onlyAdded: boolean): string {
   const trimmedStart = current.trimStart()
-  if (!trimmedStart.startsWith(sentText)) {
-    return current
-  }
-  return trimmedStart.slice(sentText.length).trimStart()
+  if (!onlyAdded || !trimmedStart.startsWith(sentText)) return current
+  const rest = trimmedStart.slice(sentText.length)
+  // "Is the oil" is not the start of "Is the oily fish grilled?".
+  return rest === '' || /^\s/.test(rest) ? rest.trimStart() : current
 }
 
 /**
@@ -182,6 +183,12 @@ function LiveCallScreenContent({
     snapshotQuery,
     isTerminal,
   } = model
+  /** The question being sent, and whether its words have stood in the box ever since. */
+  const sentBoxRef = useRef<{ clientMessageId: string; text: string; onlyAdded: boolean } | null>(null)
+  useEffect(() => {
+    const box = sentBoxRef.current
+    if (box && !followUpText.trimStart().startsWith(box.text)) box.onlyAdded = false
+  }, [followUpText])
   const followUpMutation = useMutation({
     // Never queue follow-ups for silent offline replay (Finding 5).
     networkMode: 'always',
@@ -260,7 +267,9 @@ function LiveCallScreenContent({
         draftClientMessageIdRef.current = null
       }
       if (resolvedStatus !== 'failed' && (vars.fromComposer || wasDraft)) {
-        setFollowUpText((current) => stripSentFollowUpPrefix(current, vars.text))
+        const box = sentBoxRef.current
+        const onlyAdded = box?.clientMessageId === vars.clientMessageId && box.onlyAdded
+        setFollowUpText((current) => stripSentFollowUpPrefix(current, vars.text, onlyAdded))
       }
     },
     onError: (error, vars) => {
@@ -422,6 +431,7 @@ function LiveCallScreenContent({
     // Keep keyboard focus inside the text box while sending so typing is never lost (#45).
     followUpTextareaRef.current?.focus()
     isSendingFollowUpRef.current = true
+    sentBoxRef.current = { clientMessageId, text: trimmed, onlyAdded: true }
     followUpMutation.mutate({
       clientMessageId,
       text: trimmed,

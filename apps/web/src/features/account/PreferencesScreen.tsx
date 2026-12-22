@@ -100,11 +100,13 @@ export function PreferencesScreen() {
     if (deleteTarget && (!canDeleteAccount || user?.id !== deleteTarget.userId)) {
       setDeleteTarget(null)
       setDeleteAccountError({
-        message: t('preferences.deleteAccountChangedError'),
+        message: user
+          ? t('preferences.deleteAccountChangedError')
+          : t('preferences.deleteAccountSignedOutError'),
         requiresSignIn: false,
       })
     }
-  }, [canDeleteAccount, deleteTarget, t, user?.id])
+  }, [canDeleteAccount, deleteTarget, t, user])
 
   // Hydrate account form state when server preferences load for the active session scope.
   useEffect(() => {

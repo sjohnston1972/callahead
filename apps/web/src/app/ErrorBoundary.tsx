@@ -1,9 +1,8 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import i18next from '../i18n'
 import { Button, LinkButton } from '../ui'
+import { CHUNK_RELOAD_STORAGE_KEY } from './chunkReload'
 import { resetFailedLazyRoutes } from './router'
-
-export const CHUNK_RELOAD_STORAGE_KEY = 'callahead.chunkReloaded.v1'
 
 const CHUNK_LOAD_ERROR_RE =
   /Loading chunk|Loading CSS chunk|ChunkLoadError|Importing a module script failed|dynamically imported module|Failed to load module script|Unable to preload CSS/i
@@ -74,6 +73,8 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   private triggeredReload = false
+  private retried = false
+  private heading: HTMLHeadingElement | null = null
   private focusObserver: MutationObserver | null = null
   private focusCleanup: (() => void) | null = null
 
@@ -113,6 +114,14 @@ export class ErrorBoundary extends Component<Props, State> {
 
     if (this.state.reloading) {
       this.setState({ reloading: false })
+    }
+  }
+
+  override componentDidUpdate(_props: Props, previous: State): void {
+    // "Try again" failed again, and its button is a new one. Do not leave the keyboard at the start of the page.
+    const shown = this.state.hasError && !this.state.reloading
+    if (this.retried && shown && !(previous.hasError && !previous.reloading)) {
+      this.heading?.focus({ preventScroll: true })
     }
   }
 
@@ -233,6 +242,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   private handleRetry = (): void => {
     this.triggeredReload = false
+    this.retried = true
     resetFailedLazyRoutes()
     this.setState(
       {
@@ -283,33 +293,45 @@ export class ErrorBoundary extends Component<Props, State> {
         ? i18next.t('errors.offlineBody')
         : wasOffline
           ? i18next.t('errors.backOnlineBody')
-          : i18next.t('errors.connectionFailedBody')
+          : isChunkError
+            ? i18next.t('errors.pageFileMissingBody')
+            : i18next.t('errors.connectionFailedBody')
 
     const showReloadAlongsideRetry = isConnectionError && !offline && (isChunkError || !wasOffline)
+    // Asking for the same missing file again rarely helps, so then the main button reloads.
+    const reloadFirst = showReloadAlongsideRetry && isChunkError && !wasOffline
+    const reloadButton = (variant: 'primary' | 'secondary') => (
+      <Button variant={variant} onClick={() => this.reloadPage()}>
+        {i18next.t('errors.reload')}
+      </Button>
+    )
 
     return (
       <div className="mx-auto max-w-[680px] px-5 py-10">
-        <div role="alert" className="ca-card rounded-2xl border-2 border-destructive bg-surface p-6">
-          <h1 tabIndex={-1} className="m-0">
+        <div className="ca-card rounded-2xl border-2 border-destructive bg-surface p-6">
+          <h1
+            ref={(element) => {
+              this.heading = element
+            }}
+            tabIndex={-1}
+            className="m-0"
+          >
             {i18next.t('errors.unexpectedTitle')}
           </h1>
-          <p className="mt-3 text-base text-ink-secondary">{bodyText}</p>
+          <p role="alert" className="mt-3 text-base text-ink-secondary">
+            {bodyText}
+          </p>
           <div className="mt-6 flex flex-wrap gap-3">
             {isConnectionError ? (
               <>
-                <Button variant="primary" onClick={this.handleRetry}>
+                {reloadFirst ? reloadButton('primary') : null}
+                <Button variant={reloadFirst ? 'secondary' : 'primary'} onClick={this.handleRetry}>
                   {i18next.t('common.retry')}
                 </Button>
-                {showReloadAlongsideRetry ? (
-                  <Button variant="secondary" onClick={() => this.reloadPage()}>
-                    {i18next.t('errors.reload')}
-                  </Button>
-                ) : null}
+                {showReloadAlongsideRetry && !reloadFirst ? reloadButton('secondary') : null}
               </>
             ) : (
-              <Button variant="primary" onClick={() => this.reloadPage()}>
-                {i18next.t('errors.reload')}
-              </Button>
+              reloadButton('primary')
             )}
             <LinkButton variant="secondary" to="/" onClick={this.handleResetAndLeave}>
               {i18next.t('placeholders.backToExplore')}

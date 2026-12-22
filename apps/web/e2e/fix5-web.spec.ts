@@ -459,7 +459,7 @@ test.describe('Fix5 Playwright tests (#40, #41, #42, #43, #45)', () => {
 
       await expect(
         page.getByText(
-          'Could not connect to CallAhead. Check your internet connection and try again.',
+          'This page could not be loaded. There may be a new version of CallAhead, so please reload the page.',
         ),
       ).toBeVisible({ timeout: 10_000 })
       await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()

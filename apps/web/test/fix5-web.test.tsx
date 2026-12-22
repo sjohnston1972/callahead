@@ -12,7 +12,8 @@ import {
   type CallStreamHandlers,
 } from '../src/api'
 import { App, createAppQueryClient } from '../src/app/App'
-import { CHUNK_RELOAD_STORAGE_KEY, ErrorBoundary } from '../src/app/ErrorBoundary'
+import { CHUNK_RELOAD_STORAGE_KEY, clearChunkReload } from '../src/app/chunkReload'
+import { ErrorBoundary } from '../src/app/ErrorBoundary'
 import { LiveCallScreen } from '../src/features/live/LiveCallScreen'
 import { seedMockCall } from '../src/mocks/callEngine'
 import {
@@ -644,6 +645,37 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
       })
       expect(textarea).toHaveValue('Do you have oat milk?')
     })
+
+    it.each([
+      ['a new question that begins in the same way', 'Is it halal', true, 'Is it halal certified?', 'Is it halal certified?'],
+      ['the same question again, on purpose', 'Is it halal', true, 'Is it halal', 'Is it halal'],
+      ['a longer word', 'Is the oil', false, 'y fish grilled?', 'Is the oily fish grilled?'],
+      ['only the words that were added', 'Is it halal', false, ' And vegan?', 'And vegan?'],
+    ])('after sending, the box keeps %s', async (_, sent, clears, typed, left) => {
+      const user = userEvent.setup()
+      seedMockCall(makeBaseSnapshot({ id: 'call-45-same', state: 'connected', lastSeq: 2 }))
+      const stream = createManualStreamAdapter()
+      let answer: ((response: Response) => void) | null = null
+      server.use(
+        http.post(
+          `${API_BASE}/calls/call-45-same/follow-ups`,
+          () => new Promise<Response>((resolve) => (answer = resolve)),
+        ),
+      )
+      renderLiveWithAdapter('call-45-same', stream.adapter)
+      await screen.findByText('Casa Lima')
+      await user.click(screen.getByRole('button', { name: 'Type a follow-up' }))
+      const textarea = screen.getByLabelText('Ask a follow-up question')
+      await user.type(textarea, sent)
+      await user.click(screen.getByRole('button', { name: 'Send' }))
+      if (clears) await user.clear(textarea)
+      await user.type(textarea, typed)
+      await act(async () => {
+        answer?.(HttpResponse.json({ messageId: 'm-s-1', status: 'accepted' }, { status: 202 }))
+      })
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+      expect(textarea).toHaveValue(left)
+    })
   })
 
   describe('#42 Offline requests fail immediately without endless Loading...', () => {
@@ -734,14 +766,34 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
           </MemoryRouter>,
         )
         expect(onReloadChunk2).not.toHaveBeenCalled()
-        expect(
-          screen.getByText(
-            'Could not connect to CallAhead. Check your internet connection and try again.',
-          ),
-        ).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Reload the page' })).toBeInTheDocument()
+        // The internet is fine, so it is not blamed. Only the sentence is an alert, not the title and the buttons.
+        expect(screen.getByRole('alert')).toHaveTextContent(
+          /^This page could not be loaded. There may be a new version of CallAhead, so please reload the page.$/,
+        )
+        expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual([
+          'Reload the page',
+          'Try again',
+        ])
+        // "Try again" that fails again keeps the keyboard on this page.
+        await user.click(screen.getByRole('button', { name: 'Try again' }))
+        await waitFor(() =>
+          expect(screen.getByRole('heading', { name: 'Something went wrong' })).toHaveFocus(),
+        )
+        expect(onReloadChunk2).not.toHaveBeenCalled()
         chunkView2.unmount()
+
+        // Once a page file has loaded again, the next new version may reload once more.
+        clearChunkReload()
+        const onReloadChunk3 = vi.fn()
+        const chunkView3 = render(
+          <MemoryRouter>
+            <ErrorBoundary onReload={onReloadChunk3}>
+              <ThrowChunkError />
+            </ErrorBoundary>
+          </MemoryRouter>,
+        )
+        expect(onReloadChunk3).toHaveBeenCalledTimes(1)
+        chunkView3.unmount()
 
         // 4. Offline chunk error -> offline notice updates by itself on 'online', and "Try again" focuses page heading
         sessionStorage.clear()
@@ -798,6 +850,24 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
       } finally {
         consoleErrorSpy.mockRestore()
       }
+    })
+  })
+
+  describe('#40 Signing out in another tab', () => {
+    it('says that nobody is signed in, not that another account is', async () => {
+      const user = userEvent.setup()
+      configureMockSession({ signedIn: true, userId: 'user-a', email: 'alice@example.com', isDemo: false })
+      renderAt('/preferences')
+      await user.click(await screen.findByRole('button', { name: 'Delete my account' }))
+      await screen.findByRole('dialog', { name: 'Delete your account?' })
+      configureMockSession({ signedIn: false })
+      act(() => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      expect(
+        await screen.findByText('You were signed out. Your account was not deleted.'),
+      ).toBeInTheDocument()
+      expect(screen.queryByText(/Another account is now signed in/)).not.toBeInTheDocument()
     })
   })
 
