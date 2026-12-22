@@ -103,7 +103,7 @@ export async function session(env: Env, existing: Session | null, ip: string) {
   }), { headers: fresh?.headers ?? { 'Cache-Control': 'no-store' } })
 }
 
-export async function magic(env: Env, ip: string, data: MagicLinkRequest) {
+export async function magic(env: Env, ctx: ExecutionContext, ip: string, data: MagicLinkRequest) {
   const email = data.email.toLowerCase()
   const path = input(LocalPathSchema.refine(s => ! /\p{Cc}/u.test(s)), data.returnTo ?? '/')
   await limit(env, 'magic-ip', ip, 10, 900)
@@ -112,26 +112,30 @@ export async function magic(env: Env, ip: string, data: MagicLinkRequest) {
   const base = local.split('+')[0] ?? ''
   const mailbox = domain === 'gmail.com' || domain === 'googlemail.com'
     ? base.replaceAll('.', '') + '@gmail.com' : base + '@' + domain
-  await limit(env, 'magic-email', mailbox, 3, 900)
-  const account = await env.DB.prepare('SELECT 1 FROM users WHERE email=? AND is_demo=0').bind(email).first()
-  // So that nobody can use up the pool for existing accounts by asking for links to their own.
-  const release = await limit(env, 'daily-emails-to', mailbox, 5, 86400)
-  let keepReservation = false
+  const requester = JSON.stringify([mailbox, ip])
+  const releases: Awaited<ReturnType<typeof limit>>[] = []
   try {
-    if (await dailyLimit(env, 'emails', account ? 'member/' + ip : ip) === null) {
-      keepReservation = true
-      return acknowledge(randomToken())
-    }
-    return await sendLink(env, email, path, () => { keepReservation = true })
-  } finally {
-    if (!keepReservation) await release()
+    releases.push(await limit(env, 'magic-email', requester, 3, 900))
+    releases.push(await limit(env, 'daily-email-requester', requester, 3, 86400))
+    releases.push(await limit(env, 'daily-emails-to', mailbox, 8, 86400))
+    const account = await env.DB.prepare('SELECT 1 FROM users WHERE email=? AND is_demo=0').bind(email).first()
+    const pool = await dailyLimit(env, 'emails', account ? 'member/' + ip : ip)
+    const token = randomToken()
+    await env.DB.prepare('INSERT INTO sign_in_tokens(token_hash,email,return_to,expires_at) VALUES(?,?,?,?)')
+      .bind(await hash(token), email, path, iso(Date.now() + 900000)).run()
+    const response = await acknowledge(token)
+    ctx.waitUntil((async () => {
+      if (!pool || !await sendLink(env, email, token)) await Promise.all(releases.map(release => release()))
+    })())
+    return response
+  } catch (error) {
+    await Promise.all(releases.map(release => release()))
+    throw error
   }
 }
 
-async function sendLink(env: Env, email: string, path: string, accepted: () => void) {
-  const token = randomToken()
-  await env.DB.prepare('INSERT INTO sign_in_tokens(token_hash,email,return_to,expires_at) VALUES(?,?,?,?)')
-    .bind(await hash(token), email, path, iso(Date.now() + 900000)).run()
+async function sendLink(env: Env, email: string, token: string) {
+  let accepted = false
   const link = `https://${env.APP_HOST}${API_BASE}/auth/verify?token=${token}`
   const note = 'This link expires in 15 minutes. Ignore this email if you did not request it.'
   try {
@@ -144,14 +148,14 @@ async function sendLink(env: Env, email: string, path: string, accepted: () => v
         html: `<p><a href="${link}">Sign in to CallAhead</a></p><p>${note}</p>`
       }),
     })
-    if (response.ok) accepted()
+    if (response.ok) accepted = true
     else console.error('Resend', response.status)
     await response.body?.cancel()
   } catch (error) {
     logUnexpected('/auth/magic-link', error)
     // Keep the same acknowledgement even on provider failure.
   }
-  return acknowledge(token)
+  return accepted
 }
 
 async function acknowledge(token: string) {

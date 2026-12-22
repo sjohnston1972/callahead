@@ -1,3 +1,5 @@
+import { checkStreams } from '../../src/api/crawl'
+import { retryCaptions } from '../../src/api/erase'
 import { extract } from '../../src/api/claims'
 import { Buffer } from 'node:buffer'
 import { deflateSync } from 'node:zlib'
@@ -523,8 +525,8 @@ it('removes only expired data from all five tables', async () => {
   await cleanupExpired(env)
   for (const table of ['sessions', 'sign_in_tokens', 'rate_limits', 'report_previews', 'idempotency_keys']) {
     const rows = sql.prepare('SELECT * FROM ' + table).all()
-    // guest, magic-ip, magic-email, the daily limit for one address, and the two daily limits for emails
-    expect(rows).toHaveLength(table === 'rate_limits' ? 6 : 1)
+    // guest, magic-ip, two requester limits, the mailbox limit, and the two daily limits for emails
+    expect(rows).toHaveLength(table === 'rate_limits' ? 7 : 1)
     expect(JSON.stringify(rows)).not.toContain('"old"')
   }
   expect(sql.prepare("PRAGMA index_info('previews_expiry')").get().name).toBe('expires_at')
@@ -2430,14 +2432,14 @@ it('chooses the email pool by the address, not by who asks', async () => {
   await link()
 })
 
-it('sends at most 5 sign-in emails a day to one address', async () => {
+it('sends at most 8 sign-in emails a day to one address', async () => {
   sql.prepare("INSERT INTO users(id,email,created_at) VALUES('returning',?,?)").run(email,new Date().toISOString())
   // 16 minutes apart, so the limit for 15 minutes is not what stops it.
   vi.useFakeTimers({ toFake: ['Date'] })
   try {
-    for (let i=0;i<6;i++) {
+    for (let i=0;i<9;i++) {
       vi.setSystemTime(Date.parse('2027-01-10T08:00:00Z') + i * 16 * 60_000)
-      expect((await post('/auth/magic-link', { email }, { ...guest.headers, 'CF-Connecting-IP': '192.0.2.' + i })).status).toBe(i < 5 ? 202 : 429)
+      expect((await post('/auth/magic-link', { email }, { ...guest.headers, 'CF-Connecting-IP': '192.0.2.' + i })).status).toBe(i < 8 ? 202 : 429)
     }
   } finally { vi.useRealTimers() }
 })
@@ -2698,7 +2700,8 @@ it('counts only accepted sign-in messages toward the recipient cap',async()=>{
   remote.mockResolvedValueOnce(new Response(null,{status:503})).mockRejectedValueOnce(new Error())
   for (let i=0;i<8;i++) {
     vi.setSystemTime(Date.parse('2027-01-10T08:00:00Z')+i*960000)
-    expect((await post('/auth/magic-link',{email})).status).toBe(i<7 ? 202 : 429)
+    expect((await post('/auth/magic-link',{email})).status).toBe(i<5 ? 202 : 429)
+    await Promise.all(pending)
   }
 })
 
@@ -2943,6 +2946,7 @@ it('keeps retrying caption deletion until confirmed',async()=>{
   expect(queue()).toEqual([{call_id:callId}])
   await cleanupExpired(env)
   expect(queue()).toHaveLength(1)
+  vi.useFakeTimers({toFake:['Date'],now:Date.now()+86400000})
   await cleanupExpired(env)
   expect(queue()).toHaveLength(0)
   await cleanupExpired(env)
@@ -3017,8 +3021,8 @@ it('counts links across mailbox aliases',async()=>{
   vi.useFakeTimers({toFake:['Date']})
   for(let i=0;i<6;i++) {
     vi.setSystemTime(Date.parse('2027-01-10T08:00:00Z')+i*960000)
-    const email = i===5 ? 'ab@gmail.com' : 'a.b+'+i+'@googlemail.com'
-    expect((await post('/auth/magic-link',{email})).status).toBe(i===5 ? 429 : 202)
+    const email = i>=3 ? 'ab@gmail.com' : 'a.b+'+i+'@googlemail.com'
+    expect((await post('/auth/magic-link',{email})).status).toBe(i>=3 ? 429 : 202)
   }
 })
 
@@ -3063,7 +3067,7 @@ it.each(['Allow: /\n'.repeat(5000),' '.repeat(127999)])('bounds robots reading %
   remote.mockResolvedValueOnce(new Response('User-agent: *\n'+rules))
   const {crawl} = await import('../../src/api/crawl')
   const begin = performance.now()
-  await expect(crawl('https://cafe.test/',new AbortController().signal,env.APP_HOST)).rejects.toBeTruthy()
+  expect((await crawl('https://cafe.test/',new AbortController().signal,env.APP_HOST)).documents.length).toBeGreaterThan(0)
   expect(performance.now()-begin).toBeLessThan(1000)
 })
 
@@ -3074,4 +3078,164 @@ it('keeps a failed follow-up reason in the saved snapshot',async()=>{
   await recordCall(env,{callId,lastSeq:5,attempt:1,state:'complete',revision:1,endedAt:new Date().toISOString(),
     result:{findings:[],followUps:[message]}})
   expect((await snapshot(h,callId)).followUps).toEqual([message])
+})
+
+const measure = bytes => checkStreams(bytes, new AbortController().signal)
+const pdfStream = (body, dict='') => '<< '+dict+' /Length '+body.length+' >>\nstream\n'+body+'\nendstream'
+const pdfBytes = objects => Buffer.from(pdfObjects(objects),'latin1')
+
+it.each([' ', ' x ', '{}'].flatMap(gap=>[[5,10,gap],[6,10,gap],[12,30,gap]]))(
+  'counts form calls at depth %i repeated %i with %j',async(depth,count,gap)=>{
+    const objects = []
+    for(let i=0;i<depth;i++) objects.push(pdfStream(('/F'+i+gap+'Do ').repeat(count),'/F'+i+' '+(i+2)+' 0 R'))
+    objects.push(pdfStream('BT (Menu) Tj ET'))
+    const bytes = pdfBytes(objects)
+    const begin = performance.now()
+    await expect(measure(bytes)).rejects.toMatchObject({reason:'budget'})
+    expect(performance.now()-begin).toBeLessThan(1000)
+  })
+
+it.each(['dictionary','operands'])('bounds comments in %s',async kind=>{
+  const bytes = pdfBytes([kind==='dictionary' ? '<< /X ['+'>>%'.repeat(333333)+'] >>' :
+    pdfStream(deflateSync('/a %'.repeat(250000)).toString('latin1'),'/Filter /FlateDecode')])
+  const begin = performance.now()
+  await expect(measure(bytes)).rejects.toMatchObject({reason:'not_text'})
+  expect(performance.now()-begin).toBeLessThan(1000)
+})
+
+it('recognises complete stream headers and skips measured text',async()=>{
+  const data = pdfStream('BT (Trout from a local stream) Tj (>> stream of water) Tj ET','/Font /Bitstream')
+  await measure(pdfBytes([data.replace('>>\n','>>% note\n')]))
+  for(const gap of [' '.repeat(1025),' extra ','%unfinished ','x'])
+    await expect(measure(pdfBytes([data.replace('>>\n','>>'+gap)]))).rejects.toMatchObject({reason:'not_text'})
+})
+
+it.each(['/F1','Do'])('refuses a split operand or operator %s',async part=>{
+  await expect(measure(pdfBytes(['<< /Contents [2 0 R 3 0 R] >>',pdfStream(part),pdfStream('q Q')]))).rejects.toMatchObject({reason:'not_text'})
+})
+
+it('skips strings, comments and inline image data while counting names',async()=>{
+  const body = '/F#31 1 -2.0 x (nested (\\) /Other Do) text) <4142> << >> % /Other Do\n Do '
+  await measure(pdfBytes([pdfStream(body+'BI /W 1 /H 1 ID /Other Do EI Q','/F1 2 0 R'),pdfStream('q')]))
+  await expect(measure(pdfBytes([pdfStream(body,'/F1 2 0 R'),pdfStream('q '.repeat(200000))]))).rejects.toMatchObject({reason:'budget'})
+})
+
+it.each([[10,3900],[8,19500]])('counts one local form per page across %i pages',async(n,steps)=>{
+  const objects = []
+  for(let i=0;i<n;i++) objects.push('<< /Type /Page /Contents '+(3*i+2)+' 0 R /Resources << /XObject << /Fm0 '+(3*i+3)+' 0 R >> >> >>',
+    pdfStream('/Fm0 Do'),pdfStream('q '.repeat(steps),'/Subtype /Form'))
+  await measure(pdfBytes(objects))
+})
+
+it.each([true,false])('keeps the larger revision, first=%s',async first=>{
+  const menu = n => Buffer.from(pdfObjects([pdfStream('/F Do /F Do','/F 2 0 R'),pdfStream('q '.repeat(first?n:1)),
+    pdfStream('q '.repeat(first?1:n))]).replace('3 0 obj','2 0 obj'))
+  await measure(menu(5))
+  await expect(measure(menu(100000))).rejects.toMatchObject({reason:'budget'})
+})
+
+it('checks address capacity before inserting a call',async()=>{
+  const h = await setupCalls()
+  for(let i=0;i<6;i++) await limit(env,'real-start','local',6,86400)
+  sql.exec("CREATE TRIGGER no_insert BEFORE INSERT ON calls BEGIN SELECT RAISE(ABORT,'unexpected insert'); END")
+  expect((await start(h,429)).error.code).toBe('rate_limited')
+})
+
+it('returns exactly one address place on insert, question and start refusal',async()=>{
+  const h = await setupCalls('demo')
+  for(let i=0;i<9;i++) await limit(env,'demo-start','local',10,86400)
+  sql.exec('CREATE TRIGGER skip BEFORE INSERT ON calls BEGIN SELECT RAISE(IGNORE); END')
+  await start(h,409,demoPlan)
+  sql.exec('DROP TRIGGER skip')
+  for(let i=0;i<20;i++) await limit(env,'questions-address','local',20,3600)
+  await start(h,429,{...demoPlan,customQuestion:'Is there a lift?'})
+  voice.startCall.mockResolvedValueOnce({ok:false,reason:'refused'})
+  await start(h,500,demoPlan)
+  await start(h,201,demoPlan)
+  await expect(limit(env,'demo-start','local',10,86400)).rejects.toMatchObject({code:'rate_limited'})
+})
+
+it('groups mailbox requests by IPv6 /48 and leaves room for other requesters',async()=>{
+  const ask = ip=>post('/auth/magic-link',{email},{...guest.headers,'CF-Connecting-IP':ip})
+  for(let i=0;i<4;i++) expect((await ask('2001:db8:1:'+i+'::1')).status).toBe(i<3?202:429)
+  expect((await ask('2001:db8:2::1')).status).toBe(202)
+})
+
+it('writes tokens for a full pool and releases all mailbox places',async()=>{
+  for(let i=0;i<30;i++) await dailyLimit(env,'emails',String(i))
+  for(let i=0;i<4;i++) {
+    expect((await post('/auth/magic-link',{email})).status).toBe(202)
+    await Promise.all(pending)
+  }
+  expect(remote).not.toHaveBeenCalled()
+  expect(sql.prepare('SELECT count(*) n FROM sign_in_tokens').get().n).toBe(4)
+  sql.prepare("INSERT INTO users(id,email,created_at) VALUES('returning',?,?)").run(email,new Date().toISOString())
+  for(let i=0;i<3;i++) await link()
+})
+
+it('answers while email delivery is pending',async()=>{
+  const delivery = Promise.withResolvers()
+  remote.mockReturnValueOnce(delivery.promise)
+  try {
+    const response = await Promise.race([post('/auth/magic-link',{email}),new Promise(resolve=>setTimeout(resolve,500))])
+    expect(response?.status).toBe(202)
+    expect(pending).toHaveLength(1)
+  } finally {
+    delivery.resolve(new Response())
+    await Promise.all(pending)
+  }
+})
+
+it('retries the oldest 300 and retires a fortieth failed attempt',async()=>{
+  const insert = sql.prepare("INSERT INTO pending_caption_cleanup(call_id,queued_at,attempts) VALUES(?,datetime('now',?),?)")
+  for(let i=0;i<301;i++) insert.run(String(i),'-'+i+' minutes',i===300?39:0)
+  insert.run('old','-41 days',0)
+  voice.eraseCall.mockResolvedValue('busy')
+  await retryCaptions(env)
+  await retryCaptions(env)
+  expect(voice.eraseCall.mock.calls.map(([,id])=>id)).toEqual(Array.from({length:300},(_,i)=>String(300-i)))
+  expect(sql.prepare('SELECT count(*) n FROM pending_caption_cleanup').get().n).toBe(300)
+})
+
+it('retries at the start of the next UTC month',async()=>{
+  vi.useFakeTimers({toFake:['Date'],now:Date.parse('2026-12-21T23:00Z')})
+  const h = await setupCalls()
+  env.USER_CALLS_PER_MONTH='0'
+  const response = await post('/calls',plan,keyed(h))
+  expect(response.headers.get('Retry-After')).toBe(String(10*86400+3600))
+})
+
+it('retries after the scheduled restaurant day',async()=>{
+  vi.useFakeTimers({toFake:['Date'],now:Date.parse('2026-12-21T23:00Z')})
+  const h = await setupCalls()
+  const confirmed = {...plan,confirmRecentCheck:true}
+  for(let i=0;i<2;i++) await finish((await start(h,201,confirmed)).callId)
+  const response = await post('/calls',confirmed,keyed(h))
+  expect((await response.json()).error.code).toBe('restaurant_limit')
+  expect(response.headers.get('Retry-After')).toBe(String(86400+3600))
+})
+
+it.each(['*','CallAheadBot'])('reads a later robots group for %s',async agent=>{
+  restaurant()
+  const rules = 'User-agent: Other\nDisallow: /\n'.repeat(600)+'User-agent: '+agent+'\nDisallow: /\n'
+  remote.mockResolvedValueOnce(new Response(rules))
+  const {crawl} = await import('../../src/api/crawl')
+  await expect(crawl('https://cafe.test/',new AbortController().signal,env.APP_HOST)).rejects.toMatchObject({reason:'robots'})
+  expect(remote).toHaveBeenCalledTimes(1)
+})
+
+it('honours a late specific group after a wildcard exclusion',async()=>{
+  restaurant()
+  const rules = 'User-agent: *\nDisallow: /\n'+'User-agent: Other\nDisallow: /\n'.repeat(600)+'User-agent: CallAheadBot\nAllow: /\n'
+  remote.mockResolvedValueOnce(new Response(rules))
+  const {crawl} = await import('../../src/api/crawl')
+  expect((await crawl('https://cafe.test/',new AbortController().signal,env.APP_HOST)).documents.length).toBeGreaterThan(0)
+})
+
+it('stops robots at the last complete line in 64 KB',async()=>{
+  restaurant()
+  const rules = 'User-agent: *\n#'.padEnd(63987,'x')+'\nDisallow: /'+'x'.repeat(5000)+'\nDisallow: /\n'
+  remote.mockResolvedValueOnce(new Response(rules,{headers:{'content-length':String(rules.length)}}))
+  const {crawl} = await import('../../src/api/crawl')
+  expect((await crawl('https://cafe.test/',new AbortController().signal,env.APP_HOST)).documents.length).toBeGreaterThan(0)
 })

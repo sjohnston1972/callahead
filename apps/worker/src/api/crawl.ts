@@ -24,7 +24,7 @@ async function download(response: Response, fixedLimit?: number) {
   // Some sites serve PDFs as generic binary downloads. Sniff across chunk boundaries.
   let maximum = fixedLimit ?? (pdf ? 10_000_000 : 2_000_000)
   let sniff = !fixedLimit && !pdf && !/^text\/html\b/i.test(type)
-  const oversized = declared > (sniff ? 10_000_000 : maximum)
+  const oversized = !fixedLimit && declared > (sniff ? 10_000_000 : maximum)
   if (oversized || /^(?:image|video|audio|font)\//i.test(response.headers.get('content-type') ?? '')) {
     await response.body?.cancel()
     throw new CheckError(oversized ? 'too_large' : 'not_text')
@@ -33,6 +33,7 @@ async function download(response: Response, fixedLimit?: number) {
   if (!reader) throw new Error()
   const chunks = []
   let prefix = ''
+  let truncated = false
   let size = 0
   while (true) {
     const { done, value } = await reader.read()
@@ -43,18 +44,28 @@ async function download(response: Response, fixedLimit?: number) {
       if (prefix === '%PDF-') maximum = 10_000_000
       sniff = prefix.length < 5 && '%PDF-'.startsWith(prefix)
     }
-    if (size > maximum || (!sniff && declared > maximum)) {
+    if (fixedLimit && size > maximum) {
+      chunks.push(value.subarray(0, value.length - (size - maximum)))
+      truncated = true
+      size = maximum
+      await reader.cancel()
+      break
+    }
+    if (size > maximum || (!fixedLimit && !sniff && declared > maximum)) {
       await reader.cancel()
       throw new CheckError('too_large')
     }
     chunks.push(value)
   }
-  if (declared > maximum) throw new CheckError('too_large')
+  if (!fixedLimit && declared > maximum) throw new CheckError('too_large')
   const bytes = new Uint8Array(size)
   let offset = 0
   for (const chunk of chunks) {
     bytes.set(chunk, offset)
     offset += chunk.length
+  }
+  if (truncated) {
+    return bytes.subarray(0, Math.max(bytes.lastIndexOf(10), bytes.lastIndexOf(13)) + 1)
   }
   return bytes
 }
@@ -102,13 +113,11 @@ function allowed(rules: string, path: string) {
   let specific = false
   let group = new Set<string>()
   let ended = false
-  let count = 0
   const target = octets(path)
   for (const line of rules.split(/[\r\n]+/)) {
     const clean = line.split('#')[0]?.trim() ?? ''
     const colon = clean.indexOf(':')
     if (colon < 0) continue
-    if (++count > 512 || clean.length > 4096) throw new CheckError('robots')
     const key = clean.slice(0,colon).trim().toLowerCase()
     const value = clean.slice(colon+1).trim()
     if (key === 'user-agent') {
@@ -266,19 +275,32 @@ function rank(value: string) {
 const blankImage = encoder.encode('<< /Subtype /Image /Length 1 >>\nstream\n \nendstream')
 
 // Measure decoded stream bytes before extracting text.
-async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
+export async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
   const source = new TextDecoder('windows-1252').decode(bytes)
   let remaining = 4_000_000
   let offset = 0
   let streams = 0
-  const drawings = new Map<string, Drawing>()
+  const drawings = new Map<string, Drawing[]>()
+  function remember(id: string, item: Drawing) {
+    const versions = drawings.get(id) ?? []
+    versions.push(item)
+    drawings.set(id, versions)
+  }
   const resources = new Map<string, Set<string>>()
-  const marker = />>(?:[\s\0]|%[^\r\n]*[\r\n])*stream\b/g
+  const marker = /\/[^\s\0()[\]{}<>/%]*|stream\b/g
   while (true) {
     const match = marker.exec(source)
     if (!match) break
+    if (match[0] !== 'stream') continue
     if (++streams > 256 || signal.aborted) throw new CheckError('budget')
-    const before = source.slice(offset, match.index + 2)
+    const window = source.slice(Math.max(offset, match.index - 1024), match.index)
+    let close = -1
+    for (const token of window.matchAll(/>{2,}|%[^\r\n]*|[^\s\0]/g)) {
+      if (token[0].startsWith('>>')) close = token.index + token[0].length
+      else if (!token[0].startsWith('%') || token.index + token[0].length === window.length) close = -1
+    }
+    if (close < 0) throw new CheckError('not_text')
+    const before = source.slice(offset, match.index - window.length + close)
     const header = before.lastIndexOf('obj')
     const dictionary = header + 3
     const hasHeader = header >= 0 &&
@@ -299,17 +321,13 @@ async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
       if (source[end - 1] === '\n') end--
       if (source[end - 1] === '\r') end--
     }
-    marker.lastIndex = start
-    const nested = marker.exec(source)
-    if (nested && nested.index < end) throw new CheckError('not_text')
     const next = source.indexOf('endstream', end) + 9
     // Use raw byte offsets for replacement, even with escaped PDF names.
     collectReferences(metadata, resources)
     const object = /(\d+)\s+\d+\s+obj$/.exec(before.slice(Math.max(0, header - 40), dictionary))?.[1]
     const id = object ? String(Number(object)) : 'stream-' + streams
-    if (drawings.has(id)) throw new CheckError('not_text')
     if (image) {
-      drawings.set(id, { steps: 0, uses: [] })
+      remember(id, { steps: 0, uses: [] })
       const from = offset + dictionary
       if (!hasHeader || next - from <= blankImage.length ||
         !/^\s*endobj\b/.test(source.slice(next, next + 64))) throw new CheckError('not_text')
@@ -325,7 +343,7 @@ async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
     if (!filters.length) {
       remaining -= end - start
       if (remaining < 0) throw new CheckError('too_large')
-      drawings.set(id, drawing(source.slice(start, end)))
+      remember(id, drawing(source.slice(start, end)))
       continue
     }
     if (!/\/Filter\s*(?:\/Fl(?:ateDecode)?\b|\[\s*\/Fl(?:ateDecode)?\s*\])/.test(metadata)) throw new CheckError('not_text')
@@ -346,17 +364,17 @@ async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
     }
     const content = chunks.join('')
     if (/\/Type\s*\/ObjStm\b/.test(metadata)) collectReferences(content, resources)
-    drawings.set(id, drawing(content))
+    remember(id, drawing(content))
   }
+  if (!streams) throw new CheckError('not_text')
   collectReferences(source.slice(offset), resources)
   checkDrawings(drawings, resources)
 }
 
 type Drawing = { steps: number; uses: string[] }
 
-// Names can be local to a page. Count every possible target when names overlap.
 function collectReferences(text: string, resources: Map<string, Set<string>>) {
-  for (const match of text.matchAll(/\/([^\s\0()[\]<>/%]+)[\s\0]+(\d+)[\s\0]+\d+[\s\0]+R\b/g)) {
+  for (const match of text.matchAll(/\/([^\s\0()[\]{}<>/%]+)[\s\0]+(\d+)[\s\0]+\d+[\s\0]+R\b/g)) {
     const [, name, id] = match
     if (!name || !id) continue
     const targets = resources.get(name) ?? new Set<string>()
@@ -368,37 +386,98 @@ function collectReferences(text: string, resources: Map<string, Set<string>>) {
 function drawing(text: string): Drawing {
   const uses: string[] = []
   let steps = 0
-  for (const token of text.matchAll(/\/[^\s\0()[\]<>/%]+|[a-zA-Z]+/g)) {
-    steps++
-    if (token[0].startsWith('/')) {
-      const tail = text.slice(token.index + token[0].length)
-      if (/^(?:[\s\0]|%[^\r\n]*[\r\n])*Do/.test(tail)) {
-        uses.push(token[0].slice(1).replace(/#([\da-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))))
+  let name: string | undefined
+  let trailingName = false
+  let inline = false
+  const tokens = /[\s\0]+|%[^\r\n]*|\/[^\s\0()[\]{}<>/%]*|<<|>>|[+-]?(?:\d+\.?\d*|\.\d+)|[^\s\0()[\]{}<>/%]+|./gy
+  while (tokens.lastIndex < text.length) {
+    const value = tokens.exec(text)?.[0]
+    if (!value) throw new CheckError('not_text')
+    if (/^[\s\0%]/.test(value)) continue
+    trailingName = value.startsWith('/')
+    if (trailingName) {
+      name = value.slice(1).replace(/#([\da-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+      steps++
+    } else if (value === '(') {
+      let level = 1
+      let i = tokens.lastIndex
+      while (level && i < text.length) {
+        const c = text[i++]
+        if (c === '\\') i++
+        else if (c === '(') level++
+        else if (c === ')') level--
+      }
+      if (level) throw new CheckError('not_text')
+      tokens.lastIndex = i
+    } else if (value === '<') {
+      const end = text.indexOf('>', tokens.lastIndex)
+      if (end < 0) throw new CheckError('not_text')
+      tokens.lastIndex = end + 1
+    } else if (value === 'ID' && inline) {
+      const end = /[\s\0]EI(?=[\s\0]|$)/g
+      end.lastIndex = tokens.lastIndex
+      if (!end.test(text)) throw new CheckError('not_text')
+      tokens.lastIndex = end.lastIndex
+      inline = false
+    } else if (/^[a-zA-Z'"]/.test(value)) {
+      steps++
+      if (value === 'BI') inline = true
+      if (value === 'Do') {
+        if (name === undefined) throw new CheckError('not_text')
+        uses.push(name)
       }
     }
   }
+  if (trailingName || inline) throw new CheckError('not_text')
   return { steps, uses }
 }
 
-// A long page is fine: its size is limited above. What counts here is work that is done again each time a part is used.
-// Measured on real menus, 22 Dec 2026: up to 500,000 steps on their own pages, under 80,000 in parts that are used again, and 7 levels deep.
-function checkDrawings(drawings: Map<string, Drawing>, resources: Map<string, Set<string>>) {
+type Cost = { steps: number; depth: number }
+
+// A page pays only for its references. Each use pays for the largest possible local target.
+function checkDrawings(drawings: Map<string, Drawing[]>, resources: Map<string, Set<string>>) {
   let remaining = 200_000
-  function visit(item: Drawing, depth: number) {
-    if (depth) remaining -= item.steps + 1
-    if (depth > 12 || remaining < 0) throw new CheckError('budget')
-    for (const name of item.uses) {
-      const targets = resources.get(name)
-      if (!targets) throw new CheckError('not_text')
-      for (const id of targets) {
-        const child = drawings.get(id)
-        if (!child) throw new CheckError('not_text')
-        if (child.steps) visit(child, depth + 1)
-        else if (--remaining < 0) throw new CheckError('budget')
-      }
+  const objects = new Map<string, Cost>()
+  const names = new Map<string, Cost>()
+  function target(name: string, depth: number): Cost {
+    const cached = names.get(name)
+    if (cached) return cached
+    const ids = resources.get(name)
+    if (!ids) throw new CheckError('not_text')
+    const cost = { steps: 0, depth: 0 }
+    for (const id of ids) {
+      const child = visit(id, depth)
+      cost.steps = Math.max(cost.steps, child.steps)
+      cost.depth = Math.max(cost.depth, child.depth)
     }
+    names.set(name, cost)
+    return cost
   }
-  for (const item of drawings.values()) visit(item, 0)
+  function visit(id: string, depth: number): Cost {
+    if (depth > 12) throw new CheckError('budget')
+    const cached = objects.get(id)
+    if (cached) return cached
+    const versions = drawings.get(id)
+    if (!versions) throw new CheckError('not_text')
+    const cost = { steps: 0, depth: 0 }
+    let repeated = 0
+    for (const item of versions) {
+      let work = 0
+      for (const name of item.uses) {
+        const child = target(name, depth + 1)
+        work += child.steps
+        cost.depth = Math.max(cost.depth, child.depth + 1)
+        if (work > remaining || cost.depth + depth > 12) throw new CheckError('budget')
+      }
+      repeated = Math.max(repeated, work)
+      cost.steps = Math.max(cost.steps, item.steps + 1 + work)
+    }
+    remaining -= repeated
+    if (remaining < 0) throw new CheckError('budget')
+    objects.set(id, cost)
+    return cost
+  }
+  for (const id of drawings.keys()) visit(id, 0)
 }
 
 export type Document = { sourceUrl: string; pdf: boolean; pages: { page: number; text: string }[] }

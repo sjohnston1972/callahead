@@ -179,7 +179,7 @@ export async function handleApi(request: Request, env: Env, ctx: ExecutionContex
     }
     switch (path) {
       // The pool is chosen by the address the link goes to, not by who asks for it.
-      case '/auth/magic-link': return await magic(env, ip, input(MagicLinkRequestSchema, body))
+      case '/auth/magic-link': return await magic(env, ctx, ip, input(MagicLinkRequestSchema, body))
       case '/auth/demo-code': return await demoLogin(env, old, ip, input(DemoCodeRequestSchema, body).code)
       case '/auth/logout': return await logout(env, old)
       default: return await search(env, audience(ip, old), input(SearchRequestSchema, body), !!testPhone(env, old.user_id))

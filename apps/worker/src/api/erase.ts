@@ -95,13 +95,19 @@ async function clearCaptions(env: Env, ids: string[]) {
 }
 
 export async function retryCaptions(env: Env) {
-  let after = ''
-  while (true) {
-    const page = await env.DB.prepare('SELECT call_id FROM pending_caption_cleanup WHERE call_id>? ORDER BY call_id LIMIT 100')
-      .bind(after).all<{ call_id: string }>()
-    const last = page.results.at(-1)
-    if (!last) return
-    await clearCaptions(env, page.results.map(row => row.call_id))
-    after = last.call_id
-  }
+  const today = iso().slice(0, 10)
+  const db = env.DB
+  await db.prepare("DELETE FROM pending_caption_cleanup WHERE attempts>=40 OR queued_at < date(?, '-40 days')").bind(today).run()
+  // Claim one batch per UTC night, including when the scheduler retries.
+  const claimed = await db.prepare(`INSERT OR IGNORE INTO rate_limits(key,window_start,expires_at,count)
+    SELECT 'caption-cleanup',?,date(?, '+1 day'),1 WHERE EXISTS(SELECT 1 FROM pending_caption_cleanup)
+    RETURNING count`).bind(today, today).first()
+  if (!claimed) return
+  const page = await db.prepare(`UPDATE pending_caption_cleanup SET attempts=attempts+1
+    WHERE rowid IN (SELECT rowid FROM pending_caption_cleanup
+      ORDER BY queued_at,rowid LIMIT ?)
+    RETURNING call_id,queued_at,rowid`).bind(300).all<{ call_id: string; queued_at: string; rowid: number }>()
+  page.results.sort((a,b) => a.queued_at.localeCompare(b.queued_at) || a.rowid - b.rowid)
+  await clearCaptions(env, page.results.map(row => row.call_id))
+  await db.prepare('DELETE FROM pending_caption_cleanup WHERE attempts>=?').bind(40).run()
 }

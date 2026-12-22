@@ -20,3 +20,18 @@
 ## Handoff
 
 No open questions or requested contract changes. No separate phone acceptance test is specified for this patch. Changes are uncommitted.
+
+## Second round
+
+### Files
+
+- `apps/worker/src/api/admission.ts`, `auth.ts`, `crawl.ts`, `erase.ts`, `handler.ts`
+- `apps/worker/migrations/0010_caption_cleanup.sql`
+- `apps/worker/test/api/d1.test.js`
+
+### Commands and results
+
+- `pnpm --filter @callahead/worker test test/api/d1.test.js` was blocked by PowerShell. The `pnpm.cmd` run passed 351 of 352 tests.
+- Root `pnpm.cmd check` passed typecheck, lint, tests and the web build. Wrangler could not access its default local directory.
+- Root `pnpm.cmd check` with temporary `XDG_CONFIG_HOME` and `WRANGLER_LOG_PATH` and `VITEST_MAX_WORKERS=2` passed typecheck, lint, 16 contract tests, 296 web tests, 809 Worker tests, the web build and the Wrangler dry run.
+- `git diff --check` passed.
