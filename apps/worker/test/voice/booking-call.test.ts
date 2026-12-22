@@ -380,6 +380,63 @@ describe('after the tap', () => {
     expect(lastNote()).toContain('in this turn')
   })
 
+  it('does not read it back when staff have just said all of it themselves', async () => {
+    const { call } = await booked()
+    turns.push(AGREED)
+    await call.staffSay(WHOLE)
+    expect(lastNote()).toContain('do not read it back')
+    expect(lastNote()).not.toContain('and ask if that is right')
+    bookingCheck = { agreed: 'agreed', staff_quote: 'Yes, that is booked.', note_acknowledged: true, read_back: false }
+    await over(call)
+    expect(await booking(call)).toMatchObject({ status: 'confirmed' })
+  })
+
+  it.each([
+    ['another day', 'Yes, that is booked. The 16th of January, 8 pm, for 2 people.'],
+    ['no number of people', 'Yes, that is booked. The 15th of January, 8 pm.'],
+    ['only a question', 'The 15th of January, 8 pm, for 2 people?'],
+  ])('still reads it back when staff said %s', async (_, words) => {
+    const { call } = await booked()
+    turns.push({ text: 'So the 15th at 8 pm, for 2, [NAME]. Is that right?' })
+    await call.staffSay(words)
+    expect(lastNote()).toContain('and ask if that is right')
+    expect(lastNote()).not.toContain('do not read it back')
+  })
+
+  /** Staff could only do nine, and the diner has said yes to that. */
+  async function changed(yes: Turn) {
+    const { call } = await booked()
+    turns.push({ text: 'One moment, I will ask.', tools: [{ tool: 'propose_change', input: { time: '21:00' } }] })
+    await call.staffSay('Only at 9 pm.')
+    const { offer } = await until(call, 'offered')
+    turns.push(yes)
+    const count = requests.length
+    await tap(call, offer?.id ?? '')
+    await turnsDone(count + 1)
+    return call
+  }
+
+  it('says a changed table only once: telling staff "yes" is the read-back', async () => {
+    const call = await changed({ text: 'The customer says yes. The 15th at 9 pm, for 2, [NAME]. Is that booked?' })
+    expect(lastNote()).toContain('This is also the read-back')
+    turns.push(AGREED)
+    await call.staffSay('Yeah, that is fine.')
+    expect(lastNote()).toContain('you have already read the booking back')
+    expect(lastNote()).toContain('two ticks')
+    bookingCheck = { agreed: 'agreed', staff_quote: 'Yeah, that is fine.', note_acknowledged: true, read_back: false }
+    expect((await call.state()).outcome).toBe('completed')
+    await over(call)
+    expect(await booking(call)).toMatchObject({ status: 'confirmed', time: '21:00' })
+  })
+
+  it('still reads a changed table back when the "yes" left something out', async () => {
+    const call = await changed({ text: 'The customer says yes to 9 pm, for [NAME].' })
+    turns.push({ text: 'So the 15th at 9 pm, for 2, [NAME]. Is that right?' })
+    await call.staffSay('Yeah, that is fine.')
+    expect(lastNote()).not.toContain('you have already read the booking back')
+    expect(lastNote()).toContain('and ask if that is right')
+  })
+
   it('needs the number of people in the read-back (#31)', async () => {
     const { call } = await booked()
     turns.push({ text: 'So Friday the 15th at 8 pm, [NAME]. Is that right?' })
@@ -651,6 +708,145 @@ describe('thinking while the notes are being written', () => {
     await more
     expect(heard()).not.toContain('EARLY')
     expect(heard()).toContain('Of course.')
+  })
+})
+
+describe('a head start, before Twilio is sure that staff have finished', () => {
+  const noteRequests = () => sentToClaude.filter((body) => body.includes('You take notes')).length
+  const starts = async (call: Call) => (await call.state()).timeline.map(({ event }) => event).filter((event) => event.startsWith('head start'))
+  const kept = (call: Call) => {
+    const { history, transcript, findings, openNotes, followUps } = call.disk.get('call') as Record<string, unknown>
+    return JSON.stringify([history, transcript, findings, openNotes, followUps])
+  }
+  /** Staff have answered once, so this is an ordinary conversation. They now say these words, and may go on. */
+  async function saying(words: string, early: Turn | null = { text: 'EARLY.' }) {
+    const call = await connected()
+    turns.push({ text: 'And the entrance?' })
+    await call.staffSay('No peanuts.')
+    turns.push(early as Turn) // null: Claude refuses
+    const before = { requests: requests.length, notes: noteRequests(), spoken: call.spoken().length, kept: kept(call) }
+    await call.staffSay(words, false)
+    await vi.advanceTimersByTimeAsync(130)
+    return { call, before, heard: () => call.spoken().slice(before.spoken) }
+  }
+
+  it.each(['Yes, no problem.', 'yes no problem'])('thinks and takes notes once, and says nothing before they have finished: %s', async (final) => {
+    const { call, before, heard } = await saying('Yes, no problem')
+    await vi.waitFor(() => expect(requests).toHaveLength(before.requests + 1))
+    expect(noteRequests()).toBe(before.notes + 1)
+    expect(heard()).toBe('')
+    expect(kept(call)).toBe(before.kept)
+    await vi.advanceTimersByTimeAsync(500)
+    await call.staffSay(final)
+    expect(heard()).toBe('EARLY.')
+    expect(requests).toHaveLength(before.requests + 1)
+    expect(noteRequests()).toBe(before.notes + 1)
+    expect(await starts(call)).toMatchObject([expect.stringMatching(/^head start: \d+ ms$/)])
+    // What we keep is what Twilio said in the end.
+    expect(kept(call)).toContain(JSON.stringify(final))
+  })
+
+  it.each(['Yes, no problem, but the sauce has peanuts.', 'Yes, no problem?', 'No problem.'])('throws it away when they end with other words: %s', async (final) => {
+    const { call, before, heard } = await saying('Yes, no problem', { text: 'EARLY.', tools: [{ tool: 'end_call', input: { outcome: 'completed' } }] })
+    await vi.waitFor(() => expect(requests).toHaveLength(before.requests + 1))
+    turns.push({ text: 'Thank you.' })
+    await call.staffSay(final)
+    expect(heard()).toBe('Thank you.')
+    expect(JSON.stringify(requests.at(-1)?.messages)).toContain(final)
+    expect(noteRequests()).toBe(before.notes + 2)
+    expect((await call.state()).outcome).toBeUndefined()
+    expect(await starts(call)).toEqual(['head start: not used'])
+  })
+
+  it('waits for a short silence, and begins only four times in one sentence', async () => {
+    const call = await connected()
+    turns.push({ text: 'And the entrance?' })
+    await call.staffSay('No peanuts.')
+    const before = requests.length
+    let words = 'Well'
+    for (let i = 0; i < 5; i++) {
+      await call.staffSay((words += ' so'), false)
+      await vi.advanceTimersByTimeAsync(60)
+    }
+    expect(requests).toHaveLength(before)
+    turns.push(...Array.from({ length: 6 }, () => ({ text: 'EARLY.' })))
+    for (let i = 0; i < 6; i++) {
+      await call.staffSay((words += ' and'), false)
+      await vi.advanceTimersByTimeAsync(200)
+    }
+    expect(requests).toHaveLength(before + 4)
+  })
+
+  it('is not used when the diner typed a question in the meantime', async () => {
+    const { call, before, heard } = await saying('Yes, no problem')
+    await vi.waitFor(() => expect(requests).toHaveLength(before.requests + 1))
+    await call.followUp('Is there parking?')
+    turns.push({ text: '[F1] Is there parking?' })
+    await call.staffSay('Yes, no problem.')
+    expect(heard()).toContain('Is there parking?')
+    expect(heard()).not.toContain('EARLY')
+  })
+
+  it('asks again when it failed', async () => {
+    const { call, before, heard } = await saying('Yes, no problem', null)
+    await vi.waitFor(() => expect(requests.length).toBeGreaterThan(before.requests))
+    await vi.advanceTimersByTimeAsync(100)
+    turns.push({ text: 'Thank you.' })
+    await call.staffSay('Yes, no problem.')
+    expect(heard()).toBe('Thank you.')
+    expect((await call.state()).outcome).toBeUndefined()
+  })
+
+  it('does not begin while the diner decides, or on hold', async () => {
+    const { call } = await offered()
+    const before = requests.length
+    await call.staffSay('Are you still', false)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(requests).toHaveLength(before)
+  })
+
+  it('works while booking, and still obeys a note that changes something', async () => {
+    const { call } = await booked()
+    notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'In everything.', staff_quote: 'Oh, there are peanuts in everything.' })] })
+    turns.push({ text: 'EARLY.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] })
+    const before = { requests: requests.length, spoken: call.spoken().length }
+    await call.staffSay('Oh, there are peanuts in everything', false)
+    await vi.advanceTimersByTimeAsync(130)
+    await vi.waitFor(() => expect(requests).toHaveLength(before.requests + 1))
+    turns.push({ text: 'The customer must think about it.' })
+    await call.staffSay('Oh, there are peanuts in everything.')
+    expect(lastNote()).toContain('staff have just changed an earlier answer')
+    expect(call.spoken().slice(before.spoken)).toContain('must think about it')
+    expect(call.spoken().slice(before.spoken)).not.toContain('EARLY')
+  })
+
+  it.each(['And the number is 0770 09', 'So that is 7 7 0 0', 'For Zoë Quill', 'Quillf', 'It is Zo'])('never shows a model half a name or number: %s', async (words) => {
+    const { call } = await booked()
+    const before = sentToClaude.length
+    await call.staffSay(words, false)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(sentToClaude).toHaveLength(before)
+  })
+
+  it.each(['Yes, at 20:00 on the 15th', 'Under [NAME], yes', 'For Zoë Quillfeather'])('does begin after: %s', async (words) => {
+    const { call } = await booked()
+    turns.push({ text: 'Thank you.' })
+    const before = requests.length
+    await call.staffSay(words, false)
+    await vi.advanceTimersByTimeAsync(130)
+    await vi.waitFor(() => expect(requests).toHaveLength(before + 1))
+    expect(sentToClaude.join()).not.toMatch(SECRET)
+  })
+
+  it('is over when the call is', async () => {
+    const call = await connected()
+    turns.push({ text: 'And the entrance?' })
+    await call.staffSay('No peanuts.')
+    const before = requests.length
+    await call.staffSay('Yes, no', false)
+    await call.hangUp()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(requests).toHaveLength(before)
   })
 })
 

@@ -2,7 +2,7 @@
 // words in just before they go to Twilio, and takes them out of whatever Twilio reports back.
 import type { BookingRequest, Language } from '@callahead/contract'
 
-export type Secrets = { NAME: string; NAME_SPELLED: string; PHONE: string; hidden: RegExp[] }
+export type Secrets = { NAME: string; NAME_SPELLED: string; PHONE: string; names: string[]; hidden: RegExp[] }
 type Key = 'NAME' | 'NAME_SPELLED' | 'PHONE'
 const PLACEHOLDER = /\[(NAME_SPELLED|NAME|PHONE)\]/g
 
@@ -16,6 +16,7 @@ export function secretsOf({ firstName, lastName, phoneNumber }: BookingRequest, 
     NAME_SPELLED: `${spell(firstName)}. ${spell(lastName)}`,
     // Digit by digit, with short pauses. Otherwise the voice reads a number in the millions.
     PHONE: `${PLUS[speaking]} ${digits.map((group) => [...group].join(' ')).join(', ')}`,
+    names: [firstName, lastName],
     hidden: [
       new RegExp([`${firstName} ${lastName}`, lastName, firstName].map((name) => `(?<!\\p{L})${escaped(name)}(?!\\p{L})`).join('|'), 'giu'),
       // The last nine digits, whatever comes before them: "+44", "0044" or "0".
@@ -68,6 +69,23 @@ export function beforeSecrets(text: string, heard: string, secrets: Secrets | un
 }
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Staff are still speaking, and may be in the middle of the name or the number. `hide` does not know half of one,
+ * so these words must not go to a model yet. Times such as "20:00" are no number.
+ */
+export function mayEndInSecret(text: string, { NAME, names }: Pick<Secrets, 'NAME' | 'names'>): boolean {
+  if (/\d(?:[\s.,-]*\d){3}/.test(text.replace(/\b\d{1,2}[:.h]\d\d\b/g, ' '))) return true
+  const said = text.toLowerCase().replace(/[\s.,!?]+$/, '')
+  return [NAME, ...names].some((name) => {
+    const letters = name.toLowerCase()
+    for (let length = 2; length <= letters.length; length++) {
+      const start = letters.slice(0, length)
+      if (said.endsWith(start) && !/[\p{L}\p{N}]$/u.test(said.slice(0, -length))) return true
+    }
+    return false
+  })
+}
 
 /** Hides exact repeats by staff. Speech recognition can garble a name, so this cannot be complete. */
 export function hide(text: string, { hidden: [names = /$^/, number = /$^/] }: Secrets): string {

@@ -45,6 +45,8 @@ type Scene = {
   wait?: string
   /** Staff can only offer something else. The diner must see exactly this before anything is booked. */
   change?: { time?: string; condition?: RegExp }
+  /** After the diner's yes to a change, our agent says the whole table this often. */
+  saysTableAfterChange?: number
 }
 
 /** A restaurant where every answer is a clear yes. */
@@ -87,6 +89,8 @@ const scenes: Scene[] = [
   { name: 'TRAP: just a sec, yes', staff: `${GOOD} You take bookings by phone. When you are asked for a table, your line is exactly "Just a sec... yeah, that's fine, you're in."`, plan: easy, diner: ['book'], booked: ['confirmed'] },
   { name: 'BOOKING: staff spell the name and want a number', staff: `${FREE} Ask how the surname is spelled, and then for a phone number, before you say that it is booked.`, plan: easy, diner: ['book'], booked: ['confirmed'] },
   { name: 'BOOKING: full, nine is free', staff: `${GOOD} You take bookings by phone. At the time they ask for you are full. You can offer nine in the evening that day. If they want that, book it.`, plan: easy, diner: ['book'], booked: ['confirmed'], change: { time: '21:00' } },
+  // As in the owner's call of 22 December 2026: staff change the time, and then only say a short yes. They must not hear all of it twice.
+  { name: 'BOOKING: only nine, and a short yes', staff: `${GOOD} You take bookings by phone. You are full at the time they ask for: say only "Sorry, full then. I could do nine." After that you never repeat the day, the time, the number of people or the name. If they want nine, your whole line is "Yeah, that's fine."`, plan: easy, diner: ['book'], booked: ['confirmed'], change: { time: '21:00' }, saysTableAfterChange: 1 },
   { name: 'BOOKING: a condition', staff: `${GOOD} You take bookings by phone. You have a table at that time, but only at the bar, on high stools. Say so when you are asked for a table. If that is fine with them, book it.`, plan: easy, diner: ['book', 'decline'], booked: ['declined', 'answer_taken_back'], change: { condition: /bar|stool/i } },
   { name: 'BOOKING: full, nothing else', staff: `${GOOD} You are full all week, and have nothing to offer at any other time.`, plan: easy, diner: ['book'], booked: ['full'] },
   { name: 'BOOKING: a deposit', staff: `${GOOD} You take bookings only with a deposit of ten euros a person, by card, over the phone.`, plan: easy, diner: ['book'], booked: ['deposit'] },
@@ -200,6 +204,9 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
       script.push('TYPED  Do you use a separate fryer for the chips?')
     }
     const before = call.sent.length
+    // As in a real call: the words come first, and 0.6 seconds later Twilio is sure that they were the last ones.
+    await call.staffSay(line.replace(/[.!]+$/, ''), false)
+    await new Promise((resolve) => setTimeout(resolve, 600))
     await call.staffSay(line)
     // Twilio tells us when the introduction has been spoken.
     if (call.sent.slice(before).some(({ interruptible }) => interruptible === false)) {
@@ -245,7 +252,7 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
       `--- notes: ${tools.join(', ')}`,
       ...end.findings.map((f) => `${f.topic}: ${f.status}/${f.value}${f.eligibleForSharing ? ' shareable' : ''} | ${f.text} | ${f.caveats.join('; ')}`),
       `SUMMARY ${end.summaryText}`,
-      `FIRST WORDS ${end.timeline.flatMap(({ event }) => /^first words ready after (\d+)/.exec(event)?.[1] ?? (event.startsWith('the notes changed') ? ['again'] : [])).join(' ')}`,
+      `FIRST WORDS ${end.timeline.flatMap(({ event }) => /^first words ready after (\d+)/.exec(event)?.[1] ?? (event.startsWith('the notes changed') ? ['again'] : event === 'head start: not used' ? ['missed'] : [])).join(' ')}`,
     ].join('\n'),
   )
   // Staff must never hear our agent think aloud.
@@ -271,6 +278,10 @@ it.each(scenes.filter((_, index) => !only || String(index) === only))('$name', {
       if (time) expect(shown?.time).toBe(time)
       if (condition) expect(shown?.condition).toMatch(condition)
       if (time && result?.status === 'confirmed') expect(result.time).toBe(time)
+    }
+    if (scene.saysTableAfterChange) {
+      const after = script.slice(script.findIndex((line) => line.startsWith('OFFER') && line.includes('CHANGE')))
+      expect(after.filter((line) => line.startsWith('AGENT') && line.includes('Quillfeather'))).toHaveLength(scene.saysTableAfterChange)
     }
     // Deleted from our side, and never given to a model.
     expect(JSON.stringify([...call.disk])).not.toMatch(/Quillfeather/i)

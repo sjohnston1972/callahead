@@ -43,7 +43,7 @@ import { tableInWords } from './booking'
 import { BOOKING_EXTRA_SECONDS, BOOKING_TOOLS, BookingDesk, reportsFull, type StoredBooking } from './booking-desk'
 import { LiveEvents } from './live-events'
 import { PHONE_IN, PHRASES, RESULT_WORDS } from './phrases'
-import { beforeSecrets, fill, heardOf, hide } from './placeholders'
+import { beforeSecrets, fill, heardOf, hide, mayEndInSecret } from './placeholders'
 import { describe, parseRelayMessage, type RelayMessage, type RelayReply, spokenText } from './relay-messages'
 import { finalFindings, isFitToAsk, isOldNews, type QuestionToCheck, type Review, reviewBooking, reviewCall, takeNotes, type TranscriptLine, whyUnfit } from './review'
 import { atGoodHour, atLocalClock, isNight, localTime, minutesLater } from './times'
@@ -89,6 +89,12 @@ const AFTER_INTRO_MS = 1_500
 /** "Hello?" is not an answer. Staff heard our question at the end, so give them time to answer it. */
 const AFTER_HELLO_MS = 4_000
 const FILLER_AFTER_MS = 1_500
+/**
+ * Twilio waits 0.3 to 1.2 seconds before it calls a sentence finished. After this much of that, we begin to think.
+ * If they do go on speaking, that work is thrown away. So only a few times for each sentence.
+ */
+const EARLY_AFTER_MS = 120
+const MAX_EARLY_STARTS = 4
 /** While we book, a reply waits for the notes. That should not make us say "one moment" every time. */
 const FILLER_WHILE_BOOKING_MS = 3_500
 const GIVE_UP_AFTER_MS = 6_000
@@ -250,6 +256,27 @@ type Speech = {
   asked: { label: string; from: number }[]
 }
 
+/** Claude's next words, while it is still writing them. */
+type Thought = {
+  status: string
+  finished: Promise<Anthropic.Message>
+  /** Passes on every piece, also those from before. */
+  listen: (hear: (piece: string) => void) => void
+  /** Called at every sign of life. */
+  onProgress?: () => void
+  failed?: boolean
+  drop: () => void
+}
+
+/**
+ * Work that we began before staff had finished. It counts only if Claude would now be asked exactly the same thing.
+ * Nothing in it is spoken, saved or shown before that.
+ */
+type HeadStart = { words: string; startedAt: number; talk: string; thought: Thought; asked: string; notes: ReturnType<typeof takeNotes> }
+
+/** Twilio's last version of a sentence often only adds a full stop or a capital. A question mark is another meaning. */
+const sameWords = (text: string): string => text.toLowerCase().replace(/[.,!…]+(?=\s|$)/g, '').replace(/\s+/g, ' ').trim()
+
 export class CallSession implements DurableObject {
   private call: StoredCall | undefined
   private socket: WebSocket | undefined
@@ -298,6 +325,11 @@ export class CallSession implements DurableObject {
   private staySilent = false
   /** When Twilio last sent words of a sentence that is still going on. */
   private lastPartialAt: number | undefined
+  private headStart: HeadStart | undefined
+  private headStartTimer: Timer
+  /** The words that the timer waits with, and how often we have begun in this sentence. */
+  private headStartWords = ''
+  private headStarts = 0
   /** We have changed language, and said nothing in it yet. */
   private mustSpeak = false
   /** The check of the answers while a demo caller waits for them. */
@@ -657,6 +689,7 @@ export class CallSession implements DurableObject {
   private async finish(call: StoredCall): Promise<void> {
     if (isTerminalState(call.state) || call.state === 'summarising' || call.ringAt) return
     this.stopTurn()
+    this.takeHeadStart()?.thought.drop()
     for (const timer of [this.introTimer, this.endTimer, this.silenceTimer, this.answerTimer, this.keyTimer, this.limitTimer]) clearTimeout(timer)
     if (call.outcome === 'voicemail') {
       // A recording is not staff. Nothing it said may count as an answer.
@@ -769,13 +802,13 @@ export class CallSession implements DurableObject {
   }
 
   /** Writes down what staff just said, beside the conversation, so it never delays our reply. */
-  private async writeNotes(call: StoredCall, transcript: TranscriptLine[], theirLine: number): Promise<void> {
+  private async writeNotes(call: StoredCall, transcript: TranscriptLine[], theirLine: number, head?: HeadStart): Promise<void> {
     const { attempt } = call
     try {
       const questions = this.questions(call)
       const take = () => takeNotes(this.claude(15_000), this.env.CALL_MODEL, questions, transcript, call.plan.readingLang)
       const startedAt = Date.now()
-      let notes = await take().catch((error: unknown) => {
+      let notes = await (head?.asked === this.noteKey(questions, transcript) ? head.notes : take()).catch((error: unknown) => {
         // One bad reply is no reason to miss a warning. After a long wait, or after the goodbye, a second try would come too late to help.
         if (Date.now() - startedAt > NOTES_RETRY_MS || call.state !== 'connected' || call.outcome) throw error
         this.note(`notes failed once: ${errorName(error)}`)
@@ -1166,6 +1199,7 @@ export class CallSession implements DurableObject {
     this.caption(utteranceId, 'staff', text, message.last, lang)
     if (!message.last) {
       this.lastPartialAt = Date.now()
+      this.planHeadStart(call, { id: utteranceId, speaker: 'staff', text, lang })
       // The rest of this sentence is still to come, so what they said during our introduction waits again.
       this.answerAfterIntro(call)
       return
@@ -1174,11 +1208,13 @@ export class CallSession implements DurableObject {
     if (this.lastPartialAt) this.note(`their last new word came ${Date.now() - this.lastPartialAt} ms before that`)
     this.lastPartialAt = undefined
     this.staffUtteranceId = undefined
+    const head = this.takeHeadStart()
     call.transcript.push({ id: utteranceId, speaker: 'staff', text, lang })
     // Our own speech that they cut off may be added below, after this line.
     const theirLine = call.transcript.length
     this.save()
     const talking = call.state === 'connected' && !call.outcome
+    if (!talking) head?.thought.drop()
     if (talking && call.history.length === 0) return this.firstWords(call, text)
     if (talking && call.holdUntil) {
       delete call.holdUntil
@@ -1197,9 +1233,73 @@ export class CallSession implements DurableObject {
     const heardSoFar = structuredClone(call.transcript)
     call.openNotes = [...(call.openNotes ?? []), theirLine]
     this.save()
-    this.notes = this.notes.then(() => this.writeNotes(call, heardSoFar, theirLine))
+    this.notes = this.notes.then(() => this.writeNotes(call, heardSoFar, theirLine, head))
     // Last words during our goodbye are still noted, but not answered.
-    await Promise.all([talking ? this.reply(call, this.withEarlierWords(text)) : undefined, this.notes])
+    await Promise.all([talking ? this.reply(call, this.withEarlierWords(text), head) : undefined, this.notes])
+  }
+
+  // ---------- A head start ----------
+
+  /** Staff may have said their last word. If no other word comes, begin. */
+  private planHeadStart(call: StoredCall, line: TranscriptLine): void {
+    const words = sameWords(line.text)
+    if (words === this.headStartWords) return
+    this.headStart?.thought.drop()
+    this.headStart = undefined
+    clearTimeout(this.headStartTimer)
+    this.headStartWords = words
+    if (this.headStarts >= MAX_EARLY_STARTS) return
+    this.headStartTimer = setTimeout(() => this.startEarly(call, line, words), EARLY_AFTER_MS)
+  }
+
+  /** Their sentence is over, or the call is. Whoever takes it, uses it or drops it. */
+  private takeHeadStart(): HeadStart | undefined {
+    const head = this.headStart
+    clearTimeout(this.headStartTimer)
+    this.headStart = undefined
+    this.headStartWords = ''
+    this.headStarts = 0
+    return head
+  }
+
+  /** Asks Claude what we would ask if these were all their words. Changes nothing in the call. */
+  private startEarly(call: StoredCall, line: TranscriptLine, words: string): void {
+    // Only in the plain part of a conversation. Anywhere else, their last word changes more than the transcript.
+    if (call !== this.call || call.state !== 'connected' || call.outcome || !call.person || call.holdUntil || call.history.length === 0) return
+    if (this.turn || this.introducing || this.deciding || this.saidDuringIntro.length || this.desk.waiting) return
+    // A typed question counts as asked only when staff have finished.
+    if (call.recent[0]?.asked.length || call.followUps.some(({ status }) => status === 'accepted')) return
+    const secrets = this.desk.secrets()
+    if (secrets && mayEndInSecret(line.text, secrets)) return
+    this.headStarts += 1
+    const { openNotes } = call
+    call.transcript.push(line)
+    call.openNotes = [...(openNotes ?? []), call.transcript.length]
+    try {
+      const questions = this.questions(call)
+      const transcript = structuredClone(call.transcript)
+      const notes = takeNotes(this.claude(15_000), this.env.CALL_MODEL, questions, transcript, call.plan.readingLang)
+      notes.catch(() => undefined)
+      const thought = this.think(call, this.statusNote(call, this.desk.needsNotes), this.withWords(call, line.text))
+      this.headStart = { words, startedAt: Date.now(), talk: this.talkKey(call), thought, asked: this.noteKey(questions, transcript), notes }
+    } finally {
+      call.transcript.pop()
+      if (openNotes) call.openNotes = openNotes
+      else delete call.openNotes
+    }
+  }
+
+  /** Everything that a reply rests on, apart from the last words of staff and the note that goes with them. */
+  private talkKey(call: StoredCall): string {
+    return JSON.stringify([call.history, call.toolResults, call.booking?.tapped === true, this.instructions(call)])
+  }
+
+  private noteKey(questions: QuestionToCheck[], transcript: TranscriptLine[]): string {
+    return JSON.stringify([questions, transcript.map(({ speaker, text }) => [speaker, sameWords(text)])])
+  }
+
+  private withWords(call: StoredCall, text: string): Anthropic.MessageParam[] {
+    return [...call.history, { role: 'user', content: [...call.toolResults, { type: 'text', text }] }]
   }
 
   // ---------- The conversation ----------
@@ -1528,13 +1628,51 @@ export class CallSession implements DurableObject {
     return new Anthropic({ apiKey: this.env.ANTHROPIC_API_KEY, maxRetries: 1, timeout })
   }
 
+  /** Asks Claude for the next words. They wait until `listen` is called. */
+  private think(call: StoredCall, status: string, messages: Anthropic.MessageParam[]): Thought {
+    const careful = call.booking?.tapped === true
+    const stream = this.claude(GIVE_UP_AFTER_MS * 2).messages.stream({
+      model: careful ? this.env.BOOKING_MODEL : this.env.CALL_MODEL,
+      max_tokens: careful ? 4000 : 1000,
+      // Measured on 19 Dec 2026: the first words take about 0.4 s like this, and over 1 s with thinking on.
+      // While booking it may think, at the lowest effort. Without that, Sonnet said its reasoning aloud to staff.
+      // Measured again on 22 Dec: Haiku is 0.5 s faster there, but asked for the name twice and turned staff's offer down.
+      thinking: { type: careful ? 'adaptive' : 'disabled' },
+      output_config: { effort: 'low' },
+      system: [{ type: 'text', text: this.instructions(call), cache_control: { type: 'ephemeral' } }],
+      tools: call.booking ? [...TOOLS, ...BOOKING_TOOLS] : TOOLS,
+      messages: [...messages, { role: 'system', content: status }],
+    })
+    const pieces: string[] = []
+    let listener: ((piece: string) => void) | undefined
+    const thought: Thought = {
+      status,
+      finished: stream.finalMessage(),
+      listen: (hear) => {
+        listener = hear
+        pieces.splice(0).forEach(hear)
+      },
+      drop: () => stream.abort(),
+    }
+    // Thinking is progress too, although nobody hears it.
+    stream.on('streamEvent', () => thought.onProgress?.())
+    stream.on('text', (piece) => {
+      if (listener) listener(piece)
+      else pieces.push(piece)
+    })
+    // Nobody may be waiting for it when it fails. Whoever does wait still hears about it.
+    thought.finished.catch(() => (thought.failed = true))
+    return thought
+  }
+
   /** Staff have finished speaking: get Claude's answer and speak it while it is being written. */
-  private async reply(call: StoredCall, staffText?: string): Promise<void> {
+  private async reply(call: StoredCall, staffText?: string, head?: HeadStart): Promise<void> {
     const turn = new AbortController()
     this.turn = turn
     const startedAt = Date.now()
+    const sameTalk = head !== undefined && staffText !== undefined && !head.thought.failed && sameWords(staffText) === head.words && this.talkKey(call) === head.talk
     if (staffText !== undefined) {
-      call.history.push({ role: 'user', content: [...call.toolResults, { type: 'text', text: staffText }] })
+      call.history = this.withWords(call, staffText)
       call.toolResults = []
     }
     this.save()
@@ -1570,51 +1708,28 @@ export class CallSession implements DurableObject {
     /** We asked the model to look again if there is really no table. What it writes next waits until we know if it is meant for staff. */
     let lookedAgain = false
     let saidGoodbye = false
-    const careful = call.booking?.tapped === true
-    const model = careful ? this.env.BOOKING_MODEL : this.env.CALL_MODEL
-
-    const claude = this.claude(GIVE_UP_AFTER_MS * 2)
-    /** Asks Claude for the next words. They wait in `pieces` until `listen` is called. */
-    const think = (status: string) => {
-      const stream = claude.messages.stream(
-        {
-          model,
-          max_tokens: careful ? 4000 : 1000,
-          // Measured on 19 Dec 2026: the first words take about 0.4 s like this, and over 1 s with thinking on.
-          // While booking it may think, at the lowest effort. Without that, Sonnet said its reasoning aloud to staff.
-          thinking: { type: careful ? 'adaptive' : 'disabled' },
-          output_config: { effort: 'low' },
-          system: [{ type: 'text', text: this.instructions(call), cache_control: { type: 'ephemeral' } }],
-          tools: call.booking ? [...TOOLS, ...BOOKING_TOOLS] : TOOLS,
-          messages: [...call.history, { role: 'system', content: status }],
-        },
-        { signal: turn.signal },
-      )
-      // Thinking is progress too, although nobody hears it.
-      stream.on('streamEvent', () => {
+    /** From now on, this thought lives and dies with our turn. */
+    const use = (thought: Thought): Thought => {
+      thought.onProgress = () => {
         if (!turn.signal.aborted) progress()
-      })
-      const pieces: string[] = []
-      let listener: ((piece: string) => void) | undefined
-      stream.on('text', (piece) => {
-        if (listener) listener(piece)
-        else pieces.push(piece)
-      })
-      // Nobody may be waiting for it when it fails. Whoever does wait still hears about it.
-      const finished = stream.finalMessage()
-      finished.catch(() => undefined)
-      const listen = (hear: (piece: string) => void) => {
-        listener = hear
-        pieces.splice(0).forEach(hear)
       }
-      return { status, finished, listen, drop: () => stream.abort() }
+      if (turn.signal.aborted) thought.drop()
+      else turn.signal.addEventListener('abort', thought.drop, { once: true })
+      return thought
     }
+    const think = (status: string) => use(this.think(call, status, call.history))
 
     try {
       // While we book, the reply must know the notes about what staff just said. Usually they change nothing.
       // So Claude starts at once, as if they do. Not a word of it is used until we know: if they do change
       // something, it is thrown away and Claude is asked again.
-      const early = this.desk.needsNotes ? think(this.statusNote(call, true)) : undefined
+      // Often it could begin even earlier, before Twilio was sure that staff had finished.
+      const { needsNotes } = this.desk
+      const expected = this.statusNote(call, needsNotes)
+      const ahead = head && sameTalk && head.thought.status === expected ? head.thought : undefined
+      if (head) this.note(ahead ? `head start: ${startedAt - head.startedAt} ms` : 'head start: not used')
+      if (!ahead) head?.thought.drop()
+      const early = ahead ? use(ahead) : needsNotes ? think(expected) : undefined
       await this.desk.beforeReply()
       if (turn.signal.aborted) return
       for (let round = 1; ; round++) {

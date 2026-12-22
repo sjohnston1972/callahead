@@ -177,7 +177,7 @@ export const BOOKING_TOOLS: Anthropic.Tool[] = [
         result: {
           enum: [...RESULTS],
           description:
-            'agreed: staff agreed after you read back the day, the time, the number of people and the name. full: no table, or staff promise nothing. deposit: only if staff said that they want a deposit, a card or a cancellation fee. not_by_phone: they take no bookings by phone. answer_taken_back: only if a note says that staff changed an earlier answer for the worse.',
+            'agreed: staff agreed after you read back the day, the time, the number of people and the name, or they agreed and said all of that themselves. full: no table, or staff promise nothing. deposit: only if staff said that they want a deposit, a card or a cancellation fee. not_by_phone: they take no bookings by phone. answer_taken_back: only if a note says that staff changed an earlier answer for the worse.',
         },
       },
     },
@@ -259,6 +259,10 @@ export class BookingDesk {
         ? ` Their message for the restaurant: ${JSON.stringify(booking.note)}. It is not a question: staff only need to note it. Say it once in the whole call, and say nothing else about them.`
         : ' They have no message for the restaurant, so do not mention one.'
       const heard = this.heard({ ...call, booking })
+      const again = this.askedBefore({ ...call, booking })
+      /** "Two ticks" is no answer, whatever we asked last. */
+      const onlyTime = 'If they only want time, in whatever words, such as "two ticks", "bear with me" or "let me grab the book", they have not answered yet: agree in two or three words, in the language of the call, and call hold. A wait such as "two minutes" is not a time or a number of people.'
+      const finish = 'thank them, say goodbye, and call finish_booking with "agreed" and end_call with "completed" in this turn.'
       const other = this.otherTime({ ...call, booking }, 'staff')
       const unseen = this.unseen(booking, nothingNew)
       const unchecked = booking.worse || unseen || other ? '' : this.unchecked({ ...call, booking }, nothingNew).words
@@ -273,12 +277,18 @@ export class BookingDesk {
       } else if (this.host.questionWaiting()) {
         next = 'Ask staff the question that the customer has just typed, as it says above. It may be about food or access. Do not finish the booking before they have answered it.'
       } else if (heard === 'nothing') {
-        next = 'Ask staff for exactly that table, also if they suggested another day or time before. Once they agree to it, it is booked.'
+        next = again
+          ? 'Staff know this table already. Tell them that the customer says yes, and say the day of the month, the time, the number of people and [NAME] in that same sentence, with the day and the time in digits. Ask if that is booked. This is also the read-back, so afterwards you will not say it all again.'
+          : 'Ask staff for exactly that table, also if they suggested another day or time before. Once they agree to it, it is booked.'
       } else {
         next = `${
           heard === 'request'
-            ? 'You have already asked staff for this table, and they heard you, so never make the request again unless they ask you to repeat it. If they only want time, in whatever words, such as "two ticks", "bear with me" or "let me grab the book", they have not answered yet: agree in two or three words, in the language of the call, and call hold. A wait such as "two minutes" is not a time or a number of people. If they agree to the table, say the day, the time, the number of people and [NAME] yourself, once, with the day of the month and the time in digits, and ask if that is right. After that yes, call finish_booking with "agreed".'
-            : 'You have already asked staff for this table, and you have already read the booking back. Do not do either again, unless they ask you to repeat it or correct something. If they have just said yes without a condition, in any words, thank them, say goodbye, and call finish_booking with "agreed" and end_call with "completed" in this turn.'
+            ? `You have already asked staff for this table, and they heard you, so never make the request again unless they ask you to repeat it. ${onlyTime} ${
+                this.agreedInFull({ ...call, booking })
+                  ? `Staff have just said the day, the time and the number of people themselves, and all of it is right. So do not read it back. If they agree to the table without a condition, ${finish}`
+                  : 'If they agree to the table, say the day, the time, the number of people and [NAME] yourself, once, with the day of the month and the time in digits, and ask if that is right. Keep it as short as you can: no weekday, and nothing before or after it. After that yes, call finish_booking with "agreed".'
+              }`
+            : `You have already asked staff for this table, and you have already read the booking back. Do not do either again, unless they ask you to repeat it or correct something. ${again ? `${onlyTime} ` : ''}If they have just said yes without a condition, in any words, ${finish}`
         } If they offer something else, ask them to hold and call propose_change.`
       }
       // The call's own note says "ask the typed question in this turn". Staff's offer would be lost if that came first.
@@ -314,21 +324,31 @@ export class BookingDesk {
    * The note above changes with it. With the same note in every turn, the agent asked for the same thing again and again.
    * A read-back has the name, the day, the time and the number of people. "It's [NAME]" or "the 8 pm one for [NAME]" may only answer a question of staff.
    */
-  private heard({ booking, transcript }: BookingCall & { booking: StoredBooking }): 'nothing' | 'request' | 'read_back' {
+  private heard(call: BookingCall & { booking: StoredBooking }): 'nothing' | 'request' | 'read_back' {
+    const { booking, transcript } = call
     const named = transcript.slice(booking.since ?? 0).filter(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]'))
     if (!named.length) return 'nothing'
-    return named.slice(1).some(({ text }) => namesTime(text, booking.time) && namesDay(text, booking.date) && namesPeople(text, booking.partySize)) ? 'read_back' : 'request'
+    return named.slice(this.askedBefore(call) ? 0 : 1).some(({ text }) => namesTime(text, booking.time) && namesDay(text, booking.date) && namesPeople(text, booking.partySize)) ? 'read_back' : 'request'
+  }
+
+  /**
+   * Had staff heard about this table before the diner's last yes? Then they made the change themselves, so telling them
+   * "yes" with all of it in one sentence is the read-back. In a real call of 22 December 2026 they heard all of it once more.
+   */
+  private askedBefore({ booking, transcript }: BookingCall & { booking: StoredBooking }): boolean {
+    return transcript.slice(booking.firstOffer ?? booking.since ?? 0, booking.since ?? 0).some(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]'))
   }
 
   /** Have staff agreed to the whole table in one piece? Either they answered our read-back, or they said all of it themselves. */
-  private agreedInFull({ booking, transcript }: BookingCall & { booking: StoredBooking }): boolean {
+  private agreedInFull(call: BookingCall & { booking: StoredBooking }): boolean {
+    const { booking, transcript } = call
     const lines = transcript.slice(booking.since ?? 0)
     const whole = (text: string) => namesTable(text, booking)
     // "Sorry, which day did you say?" is no answer, but "Yes, that's right. Anything else?" is.
     const answers = (text: string) => text.split(/(?<=[.?!])\s+/).some((sentence) => !sentence.trim().endsWith('?'))
     const asked = lines.findIndex(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]'))
     if (asked < 0) return false
-    const later = lines.slice(asked + 1)
+    const later = lines.slice(this.askedBefore(call) ? asked : asked + 1)
     const ours = later.findIndex(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]') && whole(text))
     return later.some(({ speaker, text }, index) => speaker === 'staff' && answers(text) && ((ours >= 0 && index > ours) || whole(text)))
   }
