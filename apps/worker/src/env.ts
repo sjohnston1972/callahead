@@ -3,7 +3,12 @@ export interface Env {
   // Settings (all text; see wrangler.toml)
   APP_HOST: string
   MAIL_FROM: string
+  /** 'true' lets the accounts in REAL_CALLS_USER_IDS ring real restaurants. */
   REAL_CALLS_ENABLED: string
+  /** Account IDs, with commas between them. Empty: nobody. */
+  REAL_CALLS_USER_IDS: string
+  /** 'true' lets visitors with the access code have the website demo ring their own phone. */
+  DEMO_CALLS_ENABLED: string
   /** 'true' lets people book a table in the call. */
   BOOKINGS_ENABLED: string
   DEV_TOOLS_ENABLED: string
@@ -22,6 +27,9 @@ export interface Env {
   JUDGING_ENDS: string
   JUDGING_CALLS_PER_NUMBER_PER_DAY: string
   JUDGING_CALLS_PER_DAY: string
+  /** How many of the demo calls above may be people who ring us. The rest is kept for the website demo. */
+  PHONE_IN_CALLS_PER_DAY: string
+  PHONE_IN_CALLS_PER_NUMBER_PER_DAY: string
   /** 'true' answers people who ring our number with the demo. Otherwise they hear that it is closed. */
   PHONE_IN_ENABLED: string
   MAX_CALL_SECONDS: string

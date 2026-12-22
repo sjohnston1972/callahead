@@ -87,7 +87,9 @@ it('may always ring our own test phone and the robot, and nobody else, while cal
   // A judge who types our number does not ring us.
   expect(switchedOn(env, 'demo', '+447700900123')).toBe(false)
   const open = { ...env, REAL_CALLS_ENABLED: 'true' } as Env
-  expect(['real', 'demo', 'test'].map((kind) => switchedOn(open, kind, '+351211234567'))).toEqual([true, true, false])
+  expect(['real', 'demo', 'test'].map((kind) => switchedOn(open, kind, '+351211234567'))).toEqual([true, false, false])
+  const demo = { ...env, DEMO_CALLS_ENABLED: 'true' } as Env
+  expect(['real', 'demo', 'test'].map((kind) => switchedOn(demo, kind, '+351211234567'))).toEqual([false, true, false])
   expect(switchedOn(env, 'test', '+447700900123')).toBe(true)
 })
 

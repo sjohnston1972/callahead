@@ -66,6 +66,7 @@ export function fakeCall(overrides: Partial<Env> = {}, plan: CallPlan = testPlan
     TWILIO_AUTH_TOKEN: 'token',
     TWILIO_FROM_NUMBER: '+1',
     REAL_CALLS_ENABLED: 'true',
+    DEMO_CALLS_ENABLED: 'true',
     DEV_CALL_NUMBER: '+447700900123',
     DB: database,
     ANTHROPIC_API_KEY: 'test',

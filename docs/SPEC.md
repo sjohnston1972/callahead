@@ -413,11 +413,11 @@ Decided by Steven on 19 Dec 2026. Built in I1.
 - Our Twilio numbers answer, the American one and the British one. A short welcome says that this is an automated demo, that the call is turned into text, and that the caller plays the restaurant.
 - The agent then runs its normal call in English with five set questions (the same five as Scenario A). The caller can ask for another supported language.
 - The caller is asked to stay on the line after the agent's goodbye. The normal check of the answers then runs, and the caller hears a short summary of what the diner would see, always in English. Every uncertain answer is named, and the caller hears how many warnings the screen also shows. If the checks found a mistake in the summary, the checked answers are read out with their warnings instead. If the check takes longer than 25 seconds, the caller is told so.
-- `PHONE_IN_ENABLED` (default false) switches it on. When it is off, callers hear that the demo is closed. It does not need `REAL_CALLS_ENABLED`, because we ring nobody.
+- `PHONE_IN_ENABLED` (default false) switches it on. When it is off, callers hear that the demo is closed. It needs neither `REAL_CALLS_ENABLED` nor `DEMO_CALLS_ENABLED`, because we ring nobody.
 - A phone-in call lasts at most 8 minutes. Twilio is asked to enforce that, and our own timer hangs up as well, and tries again until Twilio confirms it.
 - It never rings the caller back, and its findings attach only to the demo branch and are never published.
 - The caller's number is never shown, logged or stored. A keyed hash of it, different every day, is kept only to count calls, and the clean-up deletes it in the night after that day. Callers who hide their number share one limit.
-- It shares the demo limits of section 15 with `/demo`. Over a limit, the caller hears a polite message with the website address.
+- It shares the demo limits of section 15 with `/demo`, and has its own lower limit inside them. Over a limit, the caller hears a polite message with the website address.
 - Retention is the same as for every other call.
 
 ### 12.2 Topic list
@@ -497,9 +497,9 @@ Before each outgoing call, including a demo or a retry, CallAhead checks whether
 
 ## 15. Abuse and cost controls
 
-- Real calls require sign-in. Quota: 3 calls per user per day, 10 per month.
+- Real calls require sign-in with an account in `REAL_CALLS_USER_IDS` (section 17). Quota: 3 calls per user per day, 10 per month.
 - Global cap: 30 real calls per day (config). When reached, "Start call" is disabled with an explanation.
-- Demo calls, web and phone-in together: 5 per number per day and 50 per day in total. From 24 Jan 2027 until judging ends on 17 Feb 2027, 01:00 GMT: 20 per number and 100 in total. Then back to 5 and 50. The dates are in `wrangler.toml`, so this happens by itself. Measure the real cost of a call before raising them, and keep enough Twilio credit for judging.
+- Demo calls, web and phone-in together: 5 per number per day and 50 per day in total. From 24 Jan 2027 until judging ends on 17 Feb 2027, 01:00 GMT: 20 per number and 100 in total. Then back to 5 and 50. The dates are in `wrangler.toml`, so this happens by itself. Of these, people who ring us can use at most 30 a day in total and 5 per number, so that calls remain for the website demo. Measure the real cost of a call before raising them, and keep enough Twilio credit for judging.
 - A branch checked by phone in the last 14 days shows existing reports first; calling again needs explicit confirmation.
 - A request for no more calls applies to the number wherever it appears, including in demos. The permanent list stores keyed hashes. Each call except our test restaurant keeps its hash until 30 days after the call ends, even though demo numbers are cleared after 24 hours.
 - Changing `SESSION_SECRET` effectively empties the list of refused numbers, so never change it without a plan to preserve the list.
@@ -539,7 +539,7 @@ Browser-facing routes: `Frontend.md` "Proposed Worker contract" plus section 12.
 
 Secrets via `wrangler secret`, set by Steven: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `TWILIO_UK_FROM_NUMBER` (optional), `ANTHROPIC_API_KEY`, `GOOGLE_PLACES_API_KEY`, `RESEND_API_KEY`, `SESSION_SECRET`, `DEMO_ACCESS_CODE`.
 
-Vars in `wrangler.toml`: host, model names, quotas, caps, demo limits, call length cap, supported languages, `REAL_CALLS_ENABLED` (default false), `BOOKINGS_ENABLED` (default false), `DEV_TOOLS_ENABLED` (default false). `REAL_CALLS_ENABLED` controls calls to restaurants and judges. Test calls from `/dev` routes are separate: they need `DEV_TOOLS_ENABLED` and the secret `DEV_TOOLS_KEY`, and can only ring the number in the secret `DEV_CALL_NUMBER` or the test robot. Decided by Steven on 20 Dec 2026: the call log at `/dev/call-log` stays, and needs only `DEV_TOOLS_KEY`, so that we can read judges' calls. Test calls, the test robot and the test restaurant are switched off (`DEV_TOOLS_ENABLED=false`) before judging starts, and are kept in the code for testing after it.
+Vars in `wrangler.toml`: host, model names, quotas, caps, demo limits, call length cap, supported languages, `REAL_CALLS_ENABLED` (default false), `REAL_CALLS_USER_IDS` (default empty), `DEMO_CALLS_ENABLED` (default false), `BOOKINGS_ENABLED` (default false), `DEV_TOOLS_ENABLED` (default false). There are two switches (22 Dec 2026). `REAL_CALLS_ENABLED` controls calls to restaurants, and only for the accounts in `REAL_CALLS_USER_IDS`: everybody else, signed in or not, reads that calls are switched off. `DEMO_CALLS_ENABLED` controls the website demo, which rings the visitor's own phone and needs the access code. Neither opens the other. Test calls from `/dev` routes are separate: they need `DEV_TOOLS_ENABLED` and the secret `DEV_TOOLS_KEY`, and can only ring the number in the secret `DEV_CALL_NUMBER` or the test robot. Decided by Steven on 20 Dec 2026: the call log at `/dev/call-log` stays, and needs only `DEV_TOOLS_KEY`, so that we can read judges' calls. Test calls, the test robot and the test restaurant are switched off (`DEV_TOOLS_ENABLED=false`) before judging starts, and are kept in the code for testing after it.
 
 **Test restaurant:** "Casa Lima (test)" (`casa-lima-test`) appears in search only for the two accounts named in `TEST_USER_ID` and `TEST_ROBOT_USER_ID`. For everybody else it does not exist. It rings `DEV_CALL_NUMBER` (our own phone) or the test robot, never a restaurant, so it works while `REAL_CALLS_ENABLED` is false. Its calls have their own limit of 20 a day and do not count towards the limits for real restaurants. It exists only while `DEV_TOOLS_ENABLED=true`.
 
@@ -578,7 +578,7 @@ Cross-review: no agent reviews its own work. Codex reviews Track W; AGY reviews 
 | 23 Dec | **V1:** echo call. Done when Steven's mobile rings and the agent repeats what he says | **W1:** app shell, design system tokens, Explore and Website check on Lisbon fixtures | **D1:** D1 schema, auth, session, Places search, photos proxy |
 | 30 Dec | **V2:** English script, tools, findings, SSE events, follow-ups. Done when Steven plays staff and captions, findings and a follow-up appear live on the test page (below) | **W2:** Ask the restaurant, Live call (mock stream), Call summary | **D2:** website check, branch evidence, corrections |
 | 6 Jan | **V3:** Portuguese calls, translation, phone menus, hold, voicemail, call-back-later, hang-up. Done when the section 18.4 script passes | **W3:** Share, Saved, Calls, Preferences, Sign-in, `/demo`; Frontend.md acceptance tests 1 to 4 on mocks | **D3:** POST /calls quota and idempotency, snapshot, preview, publish, withdraw |
-| 13 Jan | **I1 integration (Claude Code):** mocks off in production build, `REAL_CALLS_ENABLED` on for demo and Steven's account, full Lisbon journey end to end with a real call, and the phone-in demo. Done when Steven also rings our number, plays the restaurant and hears the summary | | |
+| 13 Jan | **I1 integration (Claude Code):** mocks off in production build, `DEMO_CALLS_ENABLED` on, `REAL_CALLS_ENABLED` on for Steven's account only, full Lisbon journey end to end with a real call, and the phone-in demo. Done when Steven also rings our number, plays the restaurant and hears the summary | | |
 | 20 Jan | **I2:** Frontend.md acceptance tests 5 and 6, accessibility pass, a friend completes `/demo` cold, README with architecture section, stretch items only if everything passes | | |
 | 24 Jan | **I3:** demo video, Devpost submission with the phone number and the access code, judge access code checked, demo limits raised for judging | | |
 

@@ -17,7 +17,11 @@ run_worker_first = true
 [vars]
 APP_HOST = "callahead.clydeford.net"
 MAIL_FROM = "CallAhead <signin@clydeford.net>"
+# Two switches. Restaurants: only for the accounts listed here, and nobody when the list is empty.
 REAL_CALLS_ENABLED = "false"
+REAL_CALLS_USER_IDS = ""
+# The website demo, which rings the visitor's own phone and needs the access code.
+DEMO_CALLS_ENABLED = "false"
 BOOKINGS_ENABLED = "false"
 DEV_TOOLS_ENABLED = "false"
 CALL_MODEL = "claude-haiku-5-5"
@@ -34,6 +38,9 @@ JUDGING_STARTS = "2027-01-24T00:00:00Z"
 JUDGING_ENDS = "2027-02-17T01:00:00Z"
 JUDGING_CALLS_PER_NUMBER_PER_DAY = "20"
 JUDGING_CALLS_PER_DAY = "100"
+# Of all demo calls in a day, at most this many can be people who ring us.
+PHONE_IN_CALLS_PER_DAY = "30"
+PHONE_IN_CALLS_PER_NUMBER_PER_DAY = "5"
 PHONE_IN_ENABLED = "false"
 MAX_CALL_SECONDS = "300"
 CAPTION_RETENTION_DAYS = "30"

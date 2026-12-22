@@ -19,12 +19,20 @@ export function testPhone(env: Env, userId: string | null | undefined): string |
 }
 
 /**
- * May this call ring? REAL_CALLS_ENABLED is the main switch for calls to restaurants and judges.
- * Without it, only our own phone and the robot can ring, and never because a judge typed our number.
+ * May this call ring? There are two switches: REAL_CALLS_ENABLED for restaurants, DEMO_CALLS_ENABLED for the demo
+ * on the website, which rings the visitor's own phone. One never opens the other.
+ * Without them, only our own phone and the robot can ring, and never because a judge typed our number.
  * Developer calls ("test") can never ring anything else.
  */
 export function switchedOn(env: Env, kind: string, to: string | undefined): boolean {
-  if (kind !== 'test' && env.REAL_CALLS_ENABLED === 'true') return true
+  if (kind === 'real' && env.REAL_CALLS_ENABLED === 'true') return true
+  if (kind === 'demo') return env.DEMO_CALLS_ENABLED === 'true'
   const ours = !!to && (to === env.DEV_CALL_NUMBER || (!!env.DEV_ROBOT_APP && to === `app:${env.DEV_ROBOT_APP}`))
-  return ours && kind !== 'demo'
+  return ours
+}
+
+/** May this account ring real restaurants? Only the accounts in REAL_CALLS_USER_IDS, and only while the switch is on. An empty list means nobody. */
+export function mayRingRestaurants(env: Env, userId: string | null | undefined): boolean {
+  if (!userId || env.REAL_CALLS_ENABLED !== 'true') return false
+  return (env.REAL_CALLS_USER_IDS ?? '').split(',').some((id) => id.trim() === userId)
 }
