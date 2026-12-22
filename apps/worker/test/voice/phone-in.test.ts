@@ -47,8 +47,12 @@ const STEPS = 'No steps at all.'
 const answer = (key: string, value: string, text: string, staff_quote: string, caveats: string[] = []) => ({ key, status: 'answered', value, text, staff_quote, caveats, personal: false })
 const clear = [answer('peanuts', 'no', 'The satay contains peanuts.', PEANUTS), answer('step_free_route', 'yes', 'There are no steps.', STEPS)]
 
+/** What the notes during the call say. */
+let noted: object[]
+
 beforeEach(() => {
   vi.useFakeTimers()
+  noted = clear
   turns = []
   systems = []
   twilioCalls = []
@@ -68,7 +72,7 @@ beforeEach(() => {
     const isReview = request.model.includes('sonnet')
     if (isReview && review === 'fail') return Response.json({}, { status: 400 })
     if (isReview && review === 'slow') await new Promise((resolve) => setTimeout(resolve, 40_000))
-    const body = isReview ? (typeof review === 'string' ? { answers: clear, summary: 'Late.' } : review) : { answers: clear }
+    const body = isReview ? (typeof review === 'string' ? { answers: clear, summary: 'Late.' } : review) : { answers: noted }
     return Response.json(message([{ type: 'text', text: JSON.stringify(body) }], 'end_turn'))
   })
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -292,6 +296,15 @@ describe('what the customer sees, read aloud', () => {
     const call = await played()
     await wait(100)
     expect(call.spoken()).toContain('Only the satay has peanuts. The screen also shows one warning from staff with these answers.')
+  })
+
+  it('reads out a warning that the summary had lost (#36)', async () => {
+    noted = [answer('peanuts', 'no', 'The satay contains peanuts.', PEANUTS, ['The fryer is shared.']), clear[1] as object]
+    review = { answers: [answer('peanuts', 'no', 'The satay contains peanuts.', PEANUTS), clear[1]], summary: 'Only the satay has peanuts.' }
+    const call = await played()
+    await wait(100)
+    expect(call.spoken()).toContain('The fryer is shared.')
+    expect(call.spoken()).not.toContain('Only the satay has peanuts.')
   })
 
   it('names what staff were unsure about', async () => {

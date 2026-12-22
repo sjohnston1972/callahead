@@ -83,9 +83,9 @@ export async function snapshot(env: Env, c: Row, ip: string) {
     const findings = await env.DB.prepare(`SELECT id,question_id AS questionId,topic,status,value,coalesce(text,'') AS text,
       caveats_json,source,observed_at AS observedAt,eligible_for_sharing FROM findings WHERE call_id=? ORDER BY rowid`)
       .bind(c.id).all<{ caveats_json: string; eligible_for_sharing: number }>()
-    const messages = await env.DB.prepare(`SELECT id AS messageId,client_message_id AS clientMessageId,text,status
+    const messages = await env.DB.prepare(`SELECT id AS messageId,client_message_id AS clientMessageId,text,status,reason
       FROM follow_ups WHERE call_id=? ORDER BY rowid`).bind(c.id).all()
-    parts = {lastSeq: c.last_seq, revision: c.revision, captions: [], followUps: messages.results,
+    parts = {lastSeq: c.last_seq, revision: c.revision, captions: [], followUps: messages.results.map(m => ({ ...m, reason: m.reason ?? undefined })),
       findings: findings.results.map(f => ({ ...f, caveats: JSON.parse(f.caveats_json), eligibleForSharing: !!f.eligible_for_sharing }))}
   }
   return Response.json(CallSnapshotSchema.parse({...base, spokenLang: c.spoken_lang, readingLang: c.reading_lang,
@@ -107,7 +107,7 @@ export async function followUp(env: Env, s: Session, c: Row, body: unknown) {
   return idempotent(env.DB, idempotencyOwner(s), 'message/' + c.id, message.clientMessageId, async () => {
     const result = await sendFollowUp(env, c.id, message)
     if (result === 'not_connected') throw new Failure('conflict')
-    if (result === 'too_many') throw new Failure('rate_limited', 60)
+    if (result === 'too_many') throw new Failure('question_limit')
     return Response.json(FollowUpResponseSchema.parse(result), { status: 202 })
   })
 }

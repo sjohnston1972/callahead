@@ -120,12 +120,13 @@ export function newWarnings(before: Record<string, Finding>, after: Record<strin
   })
 }
 
-/** `told`: what the agent reported. `checked`: what the check after the call found, or null if it failed. */
+/** `told`: what the agent reported. `checked`: what the check after the call found, or null if it failed. `readBack`: staff agreed to the day, the time and the number of people together. */
 export function bookingResult(
   told: 'agreed' | BookingReason | undefined,
   checked: 'agreed' | 'unclear' | 'not_agreed' | null,
+  readBack = true,
 ): { status: Extract<BookingStatus, 'confirmed' | 'unconfirmed' | 'not_booked'>; reason?: BookingReason } {
-  if (told === 'agreed') return { status: checked === 'agreed' ? 'confirmed' : 'unconfirmed' }
+  if (told === 'agreed') return { status: checked === 'agreed' && readBack ? 'confirmed' : 'unconfirmed' }
   const sure = checked === 'not_agreed' || (told && checked === null)
   return sure ? { status: 'not_booked', reason: told ?? 'call_ended' } : { status: 'unconfirmed' }
 }

@@ -81,7 +81,7 @@ export const PHRASES: Record<Language, Phrases> = {
 /** Said to somebody who rings our number and plays the restaurant. It is not part of the pretend call. */
 export const PHONE_IN = {
   welcome:
-    'Welcome to CallAhead. This is an automated demo, and the call is turned into text. ' +
+    'Welcome to CallAhead. This is an automated demo. The call is turned into text, which we keep for 30 days. ' +
     'You play a restaurant. I ring you for a customer who has a peanut allergy and uses a wheelchair. Make up any answers you like. ' +
     'After my goodbye, stay on the line to hear what the customer sees. ' +
     'Now, please answer the phone as your restaurant would.',

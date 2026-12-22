@@ -113,7 +113,7 @@ function visitor(request: Request) {
   const start = left ? left.split(':') : []
   const end = right ? right.split(':') : []
   const zeros = Array<string>(8 - start.length - end.length).fill('0')
-  return [...start, ...zeros, ...end].slice(0, 4).join(':') + '::/64'
+  return [...start, ...zeros, ...end].slice(0, 3).join(':') + '::/48'
 }
 
 export async function handleApi(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -179,7 +179,7 @@ export async function handleApi(request: Request, env: Env, ctx: ExecutionContex
     }
     switch (path) {
       // The pool is chosen by the address the link goes to, not by who asks for it.
-      case '/auth/magic-link': return await magic(env, ip, input(MagicLinkRequestSchema, body))
+      case '/auth/magic-link': return await magic(env, ctx, ip, input(MagicLinkRequestSchema, body))
       case '/auth/demo-code': return await demoLogin(env, old, ip, input(DemoCodeRequestSchema, body).code)
       case '/auth/logout': return await logout(env, old)
       default: return await search(env, audience(ip, old), input(SearchRequestSchema, body), !!testPhone(env, old.user_id))

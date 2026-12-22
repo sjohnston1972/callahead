@@ -22,6 +22,8 @@ const OFFER_MS = 30_000
 const MAX_CHANGES = 2
 /** When an open offer must change, the diner gets this long at least to read the new one. Staff are waiting. */
 const CHANGED_OFFER_MS = 20_000
+/** With less time than this before the table itself, nobody can read an offer and answer it. */
+const SHORTEST_OFFER_MS = 5_000
 const NOTES_WAIT_MS = 5_000
 const NOTES_BEFORE_REPLY_MS = 3_500
 /** An offer needs this much time before the call must end. */
@@ -77,6 +79,12 @@ export type StoredBooking = Omit<Booking, keyof Terms> &
     askedForQuestion?: string[] | boolean
     /** How many lines the call had when the first offer was shown. Staff ask for a deposit after that. */
     firstOffer?: number
+    /** We have told the model once to read the booking back before it reports it: how many lines the call had then. */
+    askedToReadBack?: number
+    /** The call ended when only that read-back, or its report, was still missing. */
+    reportCut?: boolean
+    /** Staff agreed after they had heard all of it, or said all of it themselves. */
+    readBack?: boolean
     /** What the agent reported. */
     told?: 'agreed' | BookingReason
     askedForResult?: boolean
@@ -99,6 +107,7 @@ type BookingCall = {
   plan: { readingLang: Language }
   findings: Record<string, Finding>
   transcript: TranscriptLine[]
+  followUps: { status: string; reason?: string | undefined }[]
 }
 
 export type Host = {
@@ -175,12 +184,17 @@ export const BOOKING_TOOLS: Anthropic.Tool[] = [
   },
 ]
 
+/** Does this name the day, the time and the number of people of the table? */
+const namesTable = (text: string, { date, time, partySize }: Terms): boolean => namesTime(text, time) && namesDay(text, date) && namesPeople(text, partySize)
+
 const GOODBYE = 'Thank staff, say goodbye and call end_call with "completed".'
 
 // ---------- The desk ----------
 
 export class BookingDesk {
   private timer: ReturnType<typeof setTimeout> | undefined
+  /** The last tool call was refused only because staff must answer first. So the agent stops talking and waits. */
+  staffMustAnswer = false
   /** Counts offers being prepared. An older one must not appear any more. */
   private preparations = 0
 
@@ -306,6 +320,19 @@ export class BookingDesk {
     return named.slice(1).some(({ text }) => namesTime(text, booking.time) && namesDay(text, booking.date) && namesPeople(text, booking.partySize)) ? 'read_back' : 'request'
   }
 
+  /** Have staff agreed to the whole table in one piece? Either they answered our read-back, or they said all of it themselves. */
+  private agreedInFull({ booking, transcript }: BookingCall & { booking: StoredBooking }): boolean {
+    const lines = transcript.slice(booking.since ?? 0)
+    const whole = (text: string) => namesTable(text, booking)
+    // "Sorry, which day did you say?" is no answer, but "Yes, that's right. Anything else?" is.
+    const answers = (text: string) => text.split(/(?<=[.?!])\s+/).some((sentence) => !sentence.trim().endsWith('?'))
+    const asked = lines.findIndex(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]'))
+    if (asked < 0) return false
+    const later = lines.slice(asked + 1)
+    const ours = later.findIndex(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]') && whole(text))
+    return later.some(({ speaker, text }, index) => speaker === 'staff' && answers(text) && ((ours >= 0 && index > ours) || whole(text)))
+  }
+
   /** A time that staff or we named last, and that the diner has not said yes to. Nobody may book that for them. */
   private otherTime({ booking, transcript }: BookingCall & { booking: StoredBooking }, speaker: TranscriptLine['speaker']): string | undefined {
     const last = transcript.slice(booking.since ?? 0).findLast((line) => line.speaker === speaker)?.text ?? ''
@@ -318,7 +345,8 @@ export class BookingDesk {
   }
 
   /** Returns a message for the model if the tool call was refused. */
-  useTool(name: string, rawInput: unknown, speaks: boolean): string | undefined {
+  useTool(name: string, rawInput: unknown, spoken: string): string | undefined {
+    const speaks = spoken !== ''
     const call = this.open
     if (!call) return 'There is no booking in this call.'
     const { booking } = call
@@ -382,6 +410,24 @@ export class BookingDesk {
       booking.askedForQuestion = [...asked, ...waiting]
       return 'Not yet: the customer has just typed a question. Ask staff that first.'
     }
+    // A misheard day or number of people only comes out when staff hear all of it. We ask for that once: if the
+    // words were spoken in another form, we may not recognise them, and the check after the call decides.
+    booking.readBack = this.agreedInFull(call)
+    if (input.data.result === 'agreed' && !booking.readBack) {
+      // It reads the booking back and reports it in one turn. Then staff must get the time to answer.
+      const { askedToReadBack } = booking
+      const silentSince = askedToReadBack !== undefined && !call.transcript.slice(askedToReadBack).some(({ speaker }) => speaker === 'staff')
+      if (namesTable(spoken, booking) || (silentSince && speaks)) {
+        booking.askedToReadBack ??= call.transcript.length
+        this.staffMustAnswer = true
+        return 'Not yet: staff have not answered your read-back. Wait for their answer. After their yes, make the same calls again.'
+      }
+      booking.readBack = false
+    }
+    if (input.data.result === 'agreed' && !booking.readBack && booking.askedToReadBack === undefined) {
+      booking.askedToReadBack = call.transcript.length
+      return 'Not yet: staff have not agreed to all of it together. Say the day of the month, the time, the number of people and [NAME] now, once, in one sentence with digits, and ask if that is right. Call nothing in that turn. After their yes, make the same calls again.'
+    }
     // Issue #27: a vague answer is no table, not a deposit. The checks above ran on what the agent said;
     // only the reason that the diner sees changes.
     const paid = call.transcript.slice(booking.firstOffer ?? 0).some(({ speaker, text }) => speaker === 'staff' && asksForMoney(text))
@@ -442,7 +488,13 @@ export class BookingDesk {
       return { ...question, draft: { ...draft, status: 'unsure' as const, value: 'unknown' as const, text: unconfirmed, caveats } }
     })
     const list = concerns(questions, call.plan.readingLang)
-    const lasts = until ? Math.max(until - Date.now(), CHANGED_OFFER_MS) : OFFER_MS
+    // Nobody can book a table whose time has come, so the offer ends then at the latest.
+    const beforeTable = localMoment(call.timeZone, booking.date, booking.time) - Date.now()
+    const lasts = Math.min(until ? Math.max(until - Date.now(), CHANGED_OFFER_MS) : OFFER_MS, beforeTable)
+    if (lasts < SHORTEST_OFFER_MS) {
+      this.close('not_booked', 'time_passed')
+      return this.host.speak('(CUSTOMER, in the app: it is too late for that table now. Tell staff clearly that there is no booking.)')
+    }
     if (this.host.timeLeft() < lasts) {
       this.close('not_booked', booking.tapped ? 'call_ended' : 'not_offered')
       return this.host.speak('(CUSTOMER, in the app: no answer in time. Tell staff clearly that there is no booking.)')
@@ -516,6 +568,7 @@ export class BookingDesk {
       delete booking.staffReplied
       delete booking.askedForQuestion
       delete booking.askedForResult
+      delete booking.askedToReadBack
       this.host.changed('Booking your table')
       this.host.speak(`(CUSTOMER, in the app: I pressed yes. Please book exactly this for me: ${tableInWords(booking)}. Staff are back on the line: ask them now.)`)
     }
@@ -665,6 +718,15 @@ export class BookingDesk {
     delete booking.preparing
     if (booking.tapped) {
       // Staff may have agreed, whatever the agent reported. The check decides.
+      // Staff may hang up after their yes, before the agent can report it again. If nothing else stood in the way,
+      // the check after the call decides alone. It waits for notes that are only late, so those are not in the way.
+      const call = this.host.call() as BookingCall & { booking: StoredBooking }
+      const inTheWay = waiting || booking.askAgain || booking.worse || this.unseen(booking, true) || this.unchecked(call, true).words ||
+        this.otherTime(call, 'staff') || this.otherTime(call, 'assistant') || call.followUps.some(({ status, reason }) => status === 'accepted' || reason === 'call_over')
+      if (!booking.told && booking.askedToReadBack !== undefined && !inTheWay) {
+        booking.reportCut = true
+        booking.readBack = this.agreedInFull(call)
+      }
       booking.told ??= waiting || booking.askAgain ? 'call_ended' : undefined
       booking.status = 'checking'
       delete booking.reason
@@ -681,13 +743,23 @@ export class BookingDesk {
     const booking = this.host.call()?.booking
     if (!booking) return
     if (booking.status === 'checking') {
-      const { status, reason } = bookingResult(booking.told, booking.checked?.agreed ?? null)
+      const news = gotWorse(booking.before ?? {}, findings) || newWarnings(booking.before ?? {}, findings, (key) => booking.news?.includes(key) === true).length > 0
+      const told = booking.told ?? (booking.reportCut && booking.checked?.agreed === 'agreed' && !news ? 'agreed' : undefined)
+      const { status, reason } = bookingResult(told, booking.checked?.agreed ?? null, booking.readBack === true || booking.checked?.read_back === true)
+      // The diner turned staff's other table down, or did not answer. Then the table that they did want is the one to show.
+      // If staff may think that they have a booking, it is about the other one.
+      const { previous } = booking
+      const other = previous && (previous.date !== booking.date || previous.time !== booking.time || previous.partySize !== booking.partySize)
       booking.status = status
       if (reason) booking.reason = reason
+      if (status === 'not_booked' && other) {
+        delete booking.condition
+        Object.assign(booking, previous)
+        // "You chose not to book" is about the other table. For this one, staff had nothing.
+        if (reason === 'declined' || reason === 'no_answer') booking.reason = 'full'
+      }
       if (booking.note && status === 'confirmed') booking.noteConfirmed = booking.checked?.note_acknowledged === true
-      const { before = {} } = booking
-      const isNews = (key: string) => booking.news?.includes(key) === true
-      if (status !== 'not_booked' && (gotWorse(before, findings) || newWarnings(before, findings, isNews).length)) booking.lateWarning = true
+      if (status !== 'not_booked' && news) booking.lateWarning = true
       this.host.changed()
     }
     delete booking.request
@@ -703,6 +775,9 @@ export class BookingDesk {
     delete booking.asked
     delete booking.warnings
     delete booking.previous
+    delete booking.askedToReadBack
+    delete booking.reportCut
+    delete booking.readBack
     delete booking.since
     delete booking.tapped
     delete booking.checked

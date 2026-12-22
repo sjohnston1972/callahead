@@ -73,10 +73,11 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       OR (SELECT count(*) FROM calls WHERE is_demo=1 AND to_number IN (?,?) AND created_at>=?) + ${removed}>=?`
       : branchId === testId ? `(SELECT count(*) FROM calls WHERE venue_id=? AND created_at>=?) + ${removed}>=?`
       : `(SELECT count(*) FROM calls WHERE ${counted} AND (number_hash=? OR to_number=?)
-        AND date(coalesce(scheduled_for,created_at))=?) + (SELECT coalesce(sum(count),0) FROM rate_limits WHERE key=? AND window_start=?)>=2
-      OR (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND ${sameMailbox} AND created_at>=?) + ${removed}>=?
-      OR (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND ${sameMailbox} AND created_at>=?) + ${removed}>=?`} THEN 'quota_reached'
-    WHEN ?=0 AND (SELECT count(*) FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?) + ${removed}>=? THEN 'global' END`
+        AND date(coalesce(scheduled_for,created_at))=?) + (SELECT coalesce(sum(count),0) FROM rate_limits WHERE key=? AND window_start=?)>=2 THEN 'restaurant_limit'
+      WHEN (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND ${sameMailbox} AND created_at>=?) + ${removed}>=?
+      THEN 'monthly'
+      WHEN (SELECT count(*) FROM calls WHERE is_demo=0 AND ${counted} AND ${sameMailbox} AND created_at>=?) + ${removed}>=?`} THEN 'quota_reached'
+    WHEN ?=0 AND (SELECT count(*) FROM calls WHERE is_demo=? AND ${counted} AND created_at>=?) + ${removed}>=? THEN 'daily_cap_reached' END`
   /** `caller` is how the same number counts when it rings us. */
   function parameters(now: number, hash: string | null, to?: string, caller?: string, scheduled?: string) {
     const today = iso(now).slice(0, 10)
@@ -89,17 +90,23 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       ...demo ? [hash, to, iso(now - 86400000), iso(now), 'recent:' + hash, iso(now), to, caller, today, caller, today, limits.perNumber]
         : branchId === testId ? [testId, today, testKey, today, TEST_CALLS_PER_DAY]
         : [hash, to ?? null, ringDay, hash, ringDay,
-          s.user_id, today, account, today, Number(env.USER_CALLS_PER_DAY),
-          s.user_id, month, account, month, Number(env.USER_CALLS_PER_MONTH)],
+          s.user_id, month, account, month, Number(env.USER_CALLS_PER_MONTH),
+          s.user_id, today, account, today, Number(env.USER_CALLS_PER_DAY)],
       Number(branchId === testId), +demo, today, demo ? demoKey : globalKey, today, demo ? limits.perDay : Number(env.GLOBAL_CALLS_PER_DAY)]
   }
-  async function checkDecision(args: ReturnType<typeof parameters>, now: number) {
+  async function checkDecision(args: ReturnType<typeof parameters>, now: number, scheduled?: string) {
     const reason = await env.DB.prepare('SELECT ' + decision + ' AS reason').bind(...args)
-      .first<'global' | 'do_not_call' | 'quota_reached' | 'conflict' | 'recent_check_exists'>('reason')
+      .first<'monthly' | 'restaurant_limit' | 'daily_cap_reached' | 'do_not_call' | 'quota_reached' | 'conflict' | 'recent_check_exists'>('reason')
     if (!reason) return
-    if (reason === 'global' || reason === 'quota_reached') {
-      const retry = Math.ceil((86400000 - now % 86400000) / 1000)
-      throw new Failure('quota_reached', retry, reason === 'global' ? 'Daily call limit reached' : undefined)
+    if (reason === 'monthly') {
+      const date = new Date(now)
+      const next = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)
+      throw new Failure('quota_reached', Math.ceil((next - now) / 1000))
+    }
+    if (reason === 'restaurant_limit' || reason === 'daily_cap_reached' || reason === 'quota_reached') {
+      const day = reason === 'restaurant_limit' && scheduled ? Date.parse(scheduled) : now
+      const retry = Math.ceil((day - day % 86400000 + 86400000 - now) / 1000)
+      throw new Failure(reason, retry)
     }
     throw new Failure(reason)
   }
@@ -110,7 +117,6 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
   }
   const { to, timeZone, scheduledFor } = await destination(env, s, branchId, ip, preflight, 'phoneNumber' in data ? data.phoneNumber : undefined)
   if (!switchedOn(env, demo ? 'demo' : 'real', to)) throw new Failure('calls_disabled')
-  if (demo) await limit(env, 'demo-start', ip, 10, 86400)
 
   const now = Date.now()
   const booking = prepareBooking(data.booking, timeZone, now, scheduledFor)
@@ -121,15 +127,23 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
     SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (${decision}) IS NULL RETURNING id`)
     .bind(callId, s.user_id, branchId, key, branchId === testId ? null : to, hash, +demo, s.id_hash, spokenLang, readingLang, JSON.stringify(questionIds),
       customQuestion ?? null, scheduledFor ?? null, iso(now), ...args)
+  const releaseAddress = demo || real
+    ? await limit(env, demo ? 'demo-start' : 'real-start', ip, demo ? demoLimits(env, now).perAddress : 6, 86400)
+    : undefined
   const [inserted] = await env.DB.batch([insert, ...booking ? [insertBooking(env, callId, booking)] : []])
   if (!inserted?.results.length) {
-    await checkDecision(args, now)
+    await releaseAddress?.()
+    await checkDecision(args, now, scheduledFor)
     throw new Failure('conflict')
   }
-  const release = customQuestion ? await reserveQuestion(env, s, ip, account).catch(async error => {
+  let releaseQuestion
+  try {
+    if (customQuestion || booking?.note) releaseQuestion = await reserveQuestion(env, s, ip, account)
+  } catch (error) {
+    await releaseAddress?.()
     await env.DB.prepare('DELETE FROM calls WHERE id=?').bind(callId).run()
     throw error
-  }) : undefined
+  }
   const result = await startCall(env, {callId, kind: demo ? 'demo' : 'real', to, timeZone,
     ...booking && { booking },
     plan: { spokenLang, readingLang, questionIds, ...customQuestion && { customQuestion }, ...introduceAs && { introduceAs } },
@@ -137,8 +151,8 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       // Even a typed exception from the port is ambiguous. Never release the key.
       throw new Error('Call start outcome unknown')
     })
-  if (result.ok || result.reason !== 'unfit_question') await release?.()
   if (!result.ok) {
+    await releaseAddress?.()
     await env.DB.prepare('DELETE FROM calls WHERE id=?').bind(callId).run()
     if (result.reason === 'unfit_note')
       throw new Failure('invalid_request', undefined, 'Your note must not contain names or contact details.')
@@ -146,6 +160,7 @@ export async function admit(env: Env, s: Session, ip: string, demo: boolean, key
       throw new Failure('invalid_request', undefined, 'Your question must not contain names or contact details.')
     throw new Failure(result.reason === 'refused' ? 'internal' : 'calls_disabled')
   }
+  await releaseQuestion?.()
   await env.DB.prepare('UPDATE calls SET state=?,scheduled_for=? WHERE id=? AND last_seq=0')
     .bind(result.state, result.scheduledFor ?? scheduledFor ?? null, callId).run()
   return Response.json(StartCallResponseSchema.parse({ callId, state: result.state, scheduledFor: result.scheduledFor ?? scheduledFor }), { status: 201 })
