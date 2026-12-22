@@ -1320,6 +1320,17 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
     expect((await until(call, 'offered')).condition).toBe('the fryer is shared')
   })
 
+  it('hangs up at once when the booking is reported a second time', async () => {
+    const { call } = await booked()
+    turns.push({ text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] })
+    await call.staffSay('Yes, that is booked.')
+    const before = requests.length
+    turns.push(AGREED)
+    await call.staffSay('Anything else?')
+    expect(requests).toHaveLength(before + 1)
+    expect((await call.state()).state).toBe('ending')
+  })
+
   it('tells Twilio that the goodbye is over when nothing follows it', async () => {
     const { call } = await booked()
     notes = FAILS

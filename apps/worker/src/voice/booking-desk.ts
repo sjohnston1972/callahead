@@ -334,6 +334,10 @@ export class BookingDesk {
       void this.offer(change)
       return undefined
     }
+    if (name === 'finish_booking' && booking.told) {
+      // The same report again changes nothing, so it is no reason to talk on.
+      return FinishSchema.safeParse(rawInput).data?.result === booking.told ? undefined : 'You have already reported how the booking went. The check after the call decides.'
+    }
     if (booking.status !== 'booking' || booking.told) return 'The customer has not said yes, so you cannot book.'
     if (name === 'propose_change') return this.propose(call, rawInput, speaks)
     const input = FinishSchema.safeParse(rawInput)
@@ -543,6 +547,12 @@ export class BookingDesk {
   get needsNotes(): boolean {
     const booking = this.open?.booking
     return booking?.status === 'booking' && !booking.told && this.host.openNotes().length > 0
+  }
+
+  /** The agent must still report how the booking went. */
+  get reportOpen(): boolean {
+    const booking = this.open?.booking
+    return booking?.status === 'booking' && !booking.told
   }
 
   /** Staff have said something. */
