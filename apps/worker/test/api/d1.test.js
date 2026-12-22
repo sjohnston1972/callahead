@@ -1,4 +1,3 @@
-import { checkStreams } from '../../src/api/crawl'
 import { retryCaptions } from '../../src/api/erase'
 import { extract } from '../../src/api/claims'
 import { Buffer } from 'node:buffer'
@@ -777,8 +776,9 @@ it.each(['\n','%x\n','\x00'])('counts inflated bytes across streams after %j',as
     data, Buffer.from('\nendstream\n')])
   restaurant({home:Buffer.concat([Buffer.from('%PDF-1.4\n'),stream,stream])})
   const { crawl } = await import('../../src/api/crawl')
+  // A comment before the word is so unusual that we refuse the file unread.
   await expect(crawl('https://cafe.test/',new AbortController().signal,env.APP_HOST))
-    .rejects.toMatchObject({reason:'too_large'})
+    .rejects.toMatchObject({reason:gap.includes('%') ? 'not_text' : 'too_large'})
 })
 
 it('reads a compressed menu within the text budget', async () => {
@@ -3036,32 +3036,6 @@ it('refuses a stream without a line ending',async()=>{
   await expect(readMenu(Buffer.from(makePdf([soup]).replace('stream\n','stream ')))).rejects.toMatchObject({reason:'not_text'})
 })
 
-function formMenu(depth, repeat, page = '') {
-  const stream = (dict,body) => '<< '+dict+' /Length '+body.length+' >>\nstream\n'+body+'\nendstream'
-  const refs = i => '/Resources << /XObject << /F'+i+' '+(5+i)+' 0 R >> >>'
-  const objects = ['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] '+refs(0)+' /Contents 4 0 R >>',
-    stream('',page+'/F0 Do '.repeat(repeat))]
-  for(let i=1;i<=depth;i++) objects.push(stream('/Type /XObject /Subtype /Form /BBox [0 0 600 800] '+(i<depth ? refs(i) : ''),
-    i<depth ? ('/F'+i+' Do ').repeat(repeat) : 'q Q '.repeat(20)))
-  return Buffer.from(pdfObjects(objects))
-}
-
-it.each([
-  ['drawings inside each other', 8, ''],
-  ['a long page', 1, 'q Q '.repeat(150000)],
-])('does not stop at %s',async(_,depth,page)=>{
-  // It has no words, so "not_text" means that it was read to the end.
-  await expect(readMenu(formMenu(depth,1,page))).rejects.toMatchObject({reason:'not_text'})
-})
-
-it.each([[13,1],[2,80],[6,12]])('bounds form drawing at depth %i and repeat %i',async(depth,repeat)=>{
-  const menu = formMenu(depth,repeat)
-  const begin = performance.now()
-  await expect(readMenu(menu)).rejects.toMatchObject({reason:'budget'})
-  expect(performance.now()-begin).toBeLessThan(1000)
-})
-
 it.each(['Allow: /\n'.repeat(5000),' '.repeat(127999)])('bounds robots reading %#',async rules=>{
   restaurant()
   remote.mockResolvedValueOnce(new Response('User-agent: *\n'+rules))
@@ -3080,58 +3054,13 @@ it('keeps a failed follow-up reason in the saved snapshot',async()=>{
   expect((await snapshot(h,callId)).followUps).toEqual([message])
 })
 
-const measure = bytes => checkStreams(bytes, new AbortController().signal)
-const pdfStream = (body, dict='') => '<< '+dict+' /Length '+body.length+' >>\nstream\n'+body+'\nendstream'
-const pdfBytes = objects => Buffer.from(pdfObjects(objects),'latin1')
-
-it.each([' ', ' x ', '{}'].flatMap(gap=>[[5,10,gap],[6,10,gap],[12,30,gap]]))(
-  'counts form calls at depth %i repeated %i with %j',async(depth,count,gap)=>{
-    const objects = []
-    for(let i=0;i<depth;i++) objects.push(pdfStream(('/F'+i+gap+'Do ').repeat(count),'/F'+i+' '+(i+2)+' 0 R'))
-    objects.push(pdfStream('BT (Menu) Tj ET'))
-    const bytes = pdfBytes(objects)
-    const begin = performance.now()
-    await expect(measure(bytes)).rejects.toMatchObject({reason:'budget'})
-    expect(performance.now()-begin).toBeLessThan(1000)
-  })
-
-it.each(['dictionary','operands'])('bounds comments in %s',async kind=>{
-  const bytes = pdfBytes([kind==='dictionary' ? '<< /X ['+'>>%'.repeat(333333)+'] >>' :
-    pdfStream(deflateSync('/a %'.repeat(250000)).toString('latin1'),'/Filter /FlateDecode')])
+it.each([
+  ['a comment before it', 'stream\n', '% note\nstream\n'],
+  ['many brackets and comments', 'stream\n', '\n' + '>>%'.repeat(100000) + '\nstream\n'],
+])('refuses a stream with %s, and quickly', async (_, from, to) => {
   const begin = performance.now()
-  await expect(measure(bytes)).rejects.toMatchObject({reason:'not_text'})
+  await expect(readMenu(Buffer.from(makePdf([soup]).replace(from, to)))).rejects.toMatchObject({reason:'not_text'})
   expect(performance.now()-begin).toBeLessThan(1000)
-})
-
-it('recognises complete stream headers and skips measured text',async()=>{
-  const data = pdfStream('BT (Trout from a local stream) Tj (>> stream of water) Tj ET','/Font /Bitstream')
-  await measure(pdfBytes([data.replace('>>\n','>>% note\n')]))
-  for(const gap of [' '.repeat(1025),' extra ','%unfinished ','x'])
-    await expect(measure(pdfBytes([data.replace('>>\n','>>'+gap)]))).rejects.toMatchObject({reason:'not_text'})
-})
-
-it.each(['/F1','Do'])('refuses a split operand or operator %s',async part=>{
-  await expect(measure(pdfBytes(['<< /Contents [2 0 R 3 0 R] >>',pdfStream(part),pdfStream('q Q')]))).rejects.toMatchObject({reason:'not_text'})
-})
-
-it('skips strings, comments and inline image data while counting names',async()=>{
-  const body = '/F#31 1 -2.0 x (nested (\\) /Other Do) text) <4142> << >> % /Other Do\n Do '
-  await measure(pdfBytes([pdfStream(body+'BI /W 1 /H 1 ID /Other Do EI Q','/F1 2 0 R'),pdfStream('q')]))
-  await expect(measure(pdfBytes([pdfStream(body,'/F1 2 0 R'),pdfStream('q '.repeat(200000))]))).rejects.toMatchObject({reason:'budget'})
-})
-
-it.each([[10,3900],[8,19500]])('counts one local form per page across %i pages',async(n,steps)=>{
-  const objects = []
-  for(let i=0;i<n;i++) objects.push('<< /Type /Page /Contents '+(3*i+2)+' 0 R /Resources << /XObject << /Fm0 '+(3*i+3)+' 0 R >> >> >>',
-    pdfStream('/Fm0 Do'),pdfStream('q '.repeat(steps),'/Subtype /Form'))
-  await measure(pdfBytes(objects))
-})
-
-it.each([true,false])('keeps the larger revision, first=%s',async first=>{
-  const menu = n => Buffer.from(pdfObjects([pdfStream('/F Do /F Do','/F 2 0 R'),pdfStream('q '.repeat(first?n:1)),
-    pdfStream('q '.repeat(first?1:n))]).replace('3 0 obj','2 0 obj'))
-  await measure(menu(5))
-  await expect(measure(menu(100000))).rejects.toMatchObject({reason:'budget'})
 })
 
 it('checks address capacity before inserting a call',async()=>{

@@ -274,33 +274,32 @@ function rank(value: string) {
 // read one blank byte. Space padding keeps cross-reference offsets intact.
 const blankImage = encoder.encode('<< /Subtype /Image /Length 1 >>\nstream\n \nendstream')
 
+// What is the word "stream" at this place? "Bitstream" and "from a local stream" are text. A real stream follows ">>".
+// Alone after a line end it could also follow a comment, so then we do not know.
+function streamAt(source: string, index: number): 'text' | 'stream' | 'unclear' {
+  let at = index - 1
+  let lineEnd = false
+  while (at >= 0 && /[\s\0]/.test(source.charAt(at))) lineEnd = /[\r\n]/.test(source.charAt(at--)) || lineEnd
+  if (source.slice(Math.max(0, at - 1), at + 1) === '>>') return 'stream'
+  return lineEnd ? 'unclear' : 'text'
+}
+
+// How long a file may take to draw is limited by Cloudflare (cpu_ms in wrangler.toml), not here.
 // Measure decoded stream bytes before extracting text.
-export async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
+async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
   const source = new TextDecoder('windows-1252').decode(bytes)
   let remaining = 4_000_000
   let offset = 0
   let streams = 0
-  const drawings = new Map<string, Drawing[]>()
-  function remember(id: string, item: Drawing) {
-    const versions = drawings.get(id) ?? []
-    versions.push(item)
-    drawings.set(id, versions)
-  }
-  const resources = new Map<string, Set<string>>()
-  const marker = /\/[^\s\0()[\]{}<>/%]*|stream\b/g
+  const marker = /stream\b/g
   while (true) {
     const match = marker.exec(source)
     if (!match) break
-    if (match[0] !== 'stream') continue
+    const kind = streamAt(source, match.index)
+    if (kind === 'text') continue
+    if (kind === 'unclear') throw new CheckError('not_text')
     if (++streams > 256 || signal.aborted) throw new CheckError('budget')
-    const window = source.slice(Math.max(offset, match.index - 1024), match.index)
-    let close = -1
-    for (const token of window.matchAll(/>{2,}|%[^\r\n]*|[^\s\0]/g)) {
-      if (token[0].startsWith('>>')) close = token.index + token[0].length
-      else if (!token[0].startsWith('%') || token.index + token[0].length === window.length) close = -1
-    }
-    if (close < 0) throw new CheckError('not_text')
-    const before = source.slice(offset, match.index - window.length + close)
+    const before = source.slice(offset, match.index)
     const header = before.lastIndexOf('obj')
     const dictionary = header + 3
     const hasHeader = header >= 0 &&
@@ -321,13 +320,13 @@ export async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
       if (source[end - 1] === '\n') end--
       if (source[end - 1] === '\r') end--
     }
+    const payload = source.slice(start, end)
+    for (const word of payload.matchAll(/(end)?stream\b/g)) {
+      if (word[1] || streamAt(payload, word.index) !== 'text') throw new CheckError('not_text')
+    }
     const next = source.indexOf('endstream', end) + 9
     // Use raw byte offsets for replacement, even with escaped PDF names.
-    collectReferences(metadata, resources)
-    const object = /(\d+)\s+\d+\s+obj$/.exec(before.slice(Math.max(0, header - 40), dictionary))?.[1]
-    const id = object ? String(Number(object)) : 'stream-' + streams
     if (image) {
-      remember(id, { steps: 0, uses: [] })
       const from = offset + dictionary
       if (!hasHeader || next - from <= blankImage.length ||
         !/^\s*endobj\b/.test(source.slice(next, next + 64))) throw new CheckError('not_text')
@@ -343,14 +342,11 @@ export async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
     if (!filters.length) {
       remaining -= end - start
       if (remaining < 0) throw new CheckError('too_large')
-      remember(id, drawing(source.slice(start, end)))
       continue
     }
     if (!/\/Filter\s*(?:\/Fl(?:ateDecode)?\b|\[\s*\/Fl(?:ateDecode)?\s*\])/.test(metadata)) throw new CheckError('not_text')
     const input = new Response(bytes.slice(start, end)).body
     if (!input) throw new CheckError('not_text')
-    const chunks: string[] = []
-    const decoder = new TextDecoder('windows-1252')
     const reader = input.pipeThrough(new DecompressionStream('deflate')).getReader()
     while (true) {
       const chunk = await reader.read()
@@ -360,124 +356,8 @@ export async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
         await reader.cancel()
         throw new CheckError('too_large')
       }
-      chunks.push(decoder.decode(chunk.value))
-    }
-    const content = chunks.join('')
-    if (/\/Type\s*\/ObjStm\b/.test(metadata)) collectReferences(content, resources)
-    remember(id, drawing(content))
-  }
-  if (!streams) throw new CheckError('not_text')
-  collectReferences(source.slice(offset), resources)
-  checkDrawings(drawings, resources)
-}
-
-type Drawing = { steps: number; uses: string[] }
-
-function collectReferences(text: string, resources: Map<string, Set<string>>) {
-  for (const match of text.matchAll(/\/([^\s\0()[\]{}<>/%]+)[\s\0]+(\d+)[\s\0]+\d+[\s\0]+R\b/g)) {
-    const [, name, id] = match
-    if (!name || !id) continue
-    const targets = resources.get(name) ?? new Set<string>()
-    targets.add(String(Number(id)))
-    resources.set(name, targets)
-  }
-}
-
-function drawing(text: string): Drawing {
-  const uses: string[] = []
-  let steps = 0
-  let name: string | undefined
-  let trailingName = false
-  let inline = false
-  const tokens = /[\s\0]+|%[^\r\n]*|\/[^\s\0()[\]{}<>/%]*|<<|>>|[+-]?(?:\d+\.?\d*|\.\d+)|[^\s\0()[\]{}<>/%]+|./gy
-  while (tokens.lastIndex < text.length) {
-    const value = tokens.exec(text)?.[0]
-    if (!value) throw new CheckError('not_text')
-    if (/^[\s\0%]/.test(value)) continue
-    trailingName = value.startsWith('/')
-    if (trailingName) {
-      name = value.slice(1).replace(/#([\da-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-      steps++
-    } else if (value === '(') {
-      let level = 1
-      let i = tokens.lastIndex
-      while (level && i < text.length) {
-        const c = text[i++]
-        if (c === '\\') i++
-        else if (c === '(') level++
-        else if (c === ')') level--
-      }
-      if (level) throw new CheckError('not_text')
-      tokens.lastIndex = i
-    } else if (value === '<') {
-      const end = text.indexOf('>', tokens.lastIndex)
-      if (end < 0) throw new CheckError('not_text')
-      tokens.lastIndex = end + 1
-    } else if (value === 'ID' && inline) {
-      const end = /[\s\0]EI(?=[\s\0]|$)/g
-      end.lastIndex = tokens.lastIndex
-      if (!end.test(text)) throw new CheckError('not_text')
-      tokens.lastIndex = end.lastIndex
-      inline = false
-    } else if (/^[a-zA-Z'"]/.test(value)) {
-      steps++
-      if (value === 'BI') inline = true
-      if (value === 'Do') {
-        if (name === undefined) throw new CheckError('not_text')
-        uses.push(name)
-      }
     }
   }
-  if (trailingName || inline) throw new CheckError('not_text')
-  return { steps, uses }
-}
-
-type Cost = { steps: number; depth: number }
-
-// A page pays only for its references. Each use pays for the largest possible local target.
-function checkDrawings(drawings: Map<string, Drawing[]>, resources: Map<string, Set<string>>) {
-  let remaining = 200_000
-  const objects = new Map<string, Cost>()
-  const names = new Map<string, Cost>()
-  function target(name: string, depth: number): Cost {
-    const cached = names.get(name)
-    if (cached) return cached
-    const ids = resources.get(name)
-    if (!ids) throw new CheckError('not_text')
-    const cost = { steps: 0, depth: 0 }
-    for (const id of ids) {
-      const child = visit(id, depth)
-      cost.steps = Math.max(cost.steps, child.steps)
-      cost.depth = Math.max(cost.depth, child.depth)
-    }
-    names.set(name, cost)
-    return cost
-  }
-  function visit(id: string, depth: number): Cost {
-    if (depth > 12) throw new CheckError('budget')
-    const cached = objects.get(id)
-    if (cached) return cached
-    const versions = drawings.get(id)
-    if (!versions) throw new CheckError('not_text')
-    const cost = { steps: 0, depth: 0 }
-    let repeated = 0
-    for (const item of versions) {
-      let work = 0
-      for (const name of item.uses) {
-        const child = target(name, depth + 1)
-        work += child.steps
-        cost.depth = Math.max(cost.depth, child.depth + 1)
-        if (work > remaining || cost.depth + depth > 12) throw new CheckError('budget')
-      }
-      repeated = Math.max(repeated, work)
-      cost.steps = Math.max(cost.steps, item.steps + 1 + work)
-    }
-    remaining -= repeated
-    if (remaining < 0) throw new CheckError('budget')
-    objects.set(id, cost)
-    return cost
-  }
-  for (const id of drawings.keys()) visit(id, 0)
 }
 
 export type Document = { sourceUrl: string; pdf: boolean; pages: { page: number; text: string }[] }
