@@ -3,6 +3,7 @@ import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod'
 import { LanguageTagSchema, TOPICS, TopicSchema, type WebsiteClaim } from '@callahead/contract'
 import { z } from 'zod'
 import type { Env } from '../env'
+import { mayBeShown } from './claim-judge'
 import type { Document } from './crawl'
 
 const output = z.object({
@@ -161,8 +162,7 @@ export async function extract(env: Env, documents: Document[], signal: AbortSign
   if (message.stop_reason !== 'end_turn') throw new Error()
   const raw = message.content.filter(b => b.type === 'text').map(b => b.text).join('')
   const rawClaims = z.object({ claims: z.array(z.unknown()) }).parse(JSON.parse(raw))
-  const claims: WebsiteClaim[] = []
-  let guide = false
+  const found: { claim: WebsiteClaim; text: string; snippet: string; guide: boolean }[] = []
   let rejected = 0
   for (const rawItem of rawClaims.claims) {
     const parsed = output.shape.claims.element.safeParse(rawItem)
@@ -181,13 +181,17 @@ export async function extract(env: Env, documents: Document[], signal: AbortSign
       rejected++
       continue
     }
+    const words = { text, snippet }
     if (item.topic === 'gluten_coeliac' || /gluten[\s\p{Pd}]*free/iu.test(text)) {
       text += ' A gluten-free label alone does not establish suitability for coeliac disease.'
     }
-    claims.push({ id: crypto.randomUUID(), topic: item.topic, text, sourceUrl: doc.sourceUrl,
+    const claim: WebsiteClaim = { id: crypto.randomUUID(), topic: item.topic, text, sourceUrl: doc.sourceUrl,
       pdfPage: doc.pdf ? item.page : undefined, snippet,
-      snippetLang: LanguageTagSchema.safeParse(item.snippetLang).data })
-    if (item.guideEvidence && TOPICS[item.topic].summaryGroup === 'food') guide = true
+      snippetLang: LanguageTagSchema.safeParse(item.snippetLang).data }
+    found.push({ claim, ...words, guide: item.guideEvidence && TOPICS[item.topic].summaryGroup === 'food' })
   }
-  return { guide, claims, rejected }
+  // The rules above know fixed wordings. This looks at the meaning. Without its answer, nothing is shown.
+  const fine = await mayBeShown(client.withOptions({ maxRetries: 1 }), env.OFFLINE_MODEL, found, signal)
+  const shown = found.filter((_, i) => fine[i])
+  return { guide: shown.some(item => item.guide), claims: shown.map(item => item.claim), rejected: rejected + found.length - shown.length }
 }

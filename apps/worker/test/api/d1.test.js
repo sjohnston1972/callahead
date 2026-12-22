@@ -586,7 +586,7 @@ const listing = { displayName: { text: 'Cafe' }, formattedAddress: 'Address',
   accessibilityOptions: { wheelchairAccessibleEntrance: false } }
 
 function restaurant({ place = listing, home = '<p>' + sentence + '</p>', claims = [claim],
-  stop = 'end_turn', pdf, inspect } = {}) {
+  stop = 'end_turn', pdf, inspect, judge = () => 'fine' } = {}) {
   env.ANTHROPIC_API_KEY = 'fake'
   env.OFFLINE_MODEL = 'claude-sonnet-5-5'
   sql.exec("INSERT INTO venues(id,google_place_id,country_code,created_at) VALUES('v','place','GB','now'),('other','second','GB','now')")
@@ -594,7 +594,15 @@ function restaurant({ place = listing, home = '<p>' + sentence + '</p>', claims 
     const target = new URL(url)
     if (target.hostname === 'places.googleapis.com') return Response.json(place)
     if (target.hostname === 'api.anthropic.com') {
-      inspect?.(JSON.parse(init.body))
+      const sent = JSON.parse(init.body)
+      if (JSON.stringify(sent.system).includes('You decide for each item')) {
+        const items = JSON.parse(sent.messages[0].content).flatMap(item => {
+          const verdict = judge(item)
+          return verdict ? [{ item: item.item, verdict }] : []
+        })
+        return Response.json({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ items }) }] })
+      }
+      inspect?.(sent)
       return Response.json({ stop_reason: stop, content: [{ type: 'thinking', thinking: '' },
         { type: 'text', text: JSON.stringify({ claims }) }] })
     }
@@ -629,6 +637,36 @@ it('starts automatically, shares concurrent checks and reuses a recent result', 
   await request(path)
   expect(pending).toHaveLength(2)
   await Promise.all(pending)
+})
+
+it('shows only the claims whose meaning is fine, and counts the others', async () => {
+  const promise = 'We keep peanuts out of every recipe.'
+  const asked = []
+  restaurant({ home: `<p>${sentence}</p><p>${promise}</p>`,
+    claims: [claim, { ...claim, topic: 'peanuts', text: promise, snippet: promise }],
+    judge: item => { asked.push(item); return item.quote === promise ? 'promise' : 'fine' } })
+  const website = await runCheck()
+  expect(asked.map(({ text, quote }) => [text, quote])).toEqual([[sentence, sentence], [promise, promise]])
+  expect(JSON.stringify(website)).not.toContain('peanuts out')
+  // Something was left out, so the page may not say that it read everything.
+  expect(website).toMatchObject({ status: 'partly_checked', claims: [{ text: sentence }] })
+})
+
+it.each([
+  ['leaves one out', item => item.item === 1 ? 'fine' : undefined],
+  ['answers something else', () => 'maybe'],
+  ['fails', () => { throw new Error('no answer') }],
+])('shows no claim at all when the second look %s', async (_, judge) => {
+  restaurant({ home: `<p>${sentence}</p><p>${soup}</p>`, claims: [claim, { ...claim, topic: 'peanuts', text: soup, snippet: soup }], judge })
+  expect(await runCheck()).toMatchObject({ status: 'could_not_check', claims: [] })
+})
+
+it('says that there is an allergen guide only when its evidence may be shown', async () => {
+  const guide = 'Our allergen guide shows that no sauce has ever met a peanut.'
+  restaurant({ home: `<p>${sentence}</p><p>${guide}</p>`,
+    claims: [{ ...claim, guideEvidence: false }, { ...claim, topic: 'allergen_menu', text: 'There is an allergen guide.', snippet: guide }],
+    judge: item => item.quote === guide ? 'promise' : 'fine' })
+  expect((await runCheck()).status).not.toBe('guide_found')
 })
 
 it('returns no website without sending anything to Claude', async () => {
@@ -766,7 +804,7 @@ it('times out a hung download and retains earlier dated evidence', async () => {
     .run(date, JSON.stringify([{ id: 'old', topic: 'milk', text: soup, snippet: soup, sourceUrl: 'https://cafe.test/' }]))
   vi.useFakeTimers({ toFake: ['setTimeout','clearTimeout'] })
   await post(checks,{})
-  await vi.advanceTimersByTimeAsync(20001)
+  await vi.advanceTimersByTimeAsync(28001)
   await Promise.all(pending)
   const data = await (await request(path)).json()
   expect(data.website).toMatchObject({ status: 'could_not_check', checkedAt: date, claims: [{ id: 'old' }] })
@@ -996,9 +1034,9 @@ it.each([{page:2},{page:null},{snippet:'short'},{text:'All dishes are safe.'},{t
     expect(await runCheck()).toMatchObject({status:'guide_found',claims:[{text:soup}]})
   })
 
-it('fails when only access survives a rejected guide citation', async () => {
+it('is only partly checked when access survives a rejected guide citation', async () => {
   restaurant({ claims:[claim,{ ...claim,topic:'milk',snippet:soup }] })
-  expect((await runCheck()).status).toBe('could_not_check')
+  expect((await runCheck()).status).toBe('partly_checked')
 })
 
 it('reads through omitted head ends, raw script, hidden attribute values and empty tags', async () => {
@@ -1051,7 +1089,7 @@ it.each(['could_not_check','checking'])('retries stale %s and hides first lease 
   sql.prepare("INSERT INTO website_checks VALUES('old','v',?,?,NULL,NULL)").run(status,new Date(Date.now()-660000).toISOString())
   vi.useFakeTimers({ toFake:['setTimeout','clearTimeout'] })
   expect((await (await request(path)).json()).website).toMatchObject({status:'checking',checkedAt:null})
-  await vi.advanceTimersByTimeAsync(20001)
+  await vi.advanceTimersByTimeAsync(28001)
   await Promise.all(pending)
 })
 

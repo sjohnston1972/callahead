@@ -9,6 +9,8 @@ type Row = {
   effective: WebsiteStatus; checked_at: string | null; claims_json: string | null; pdf_text_json: string | null
 }
 const latest = 'ORDER BY checked_at DESC, sequence DESC LIMIT 1'
+// Reading the pages, finding the claims and judging them. The screen waits 45 seconds.
+const CHECK_MS = 28000
 // Results of a check that read something, or that needed to read nothing.
 const HAS_RESULT = "('guide_found','no_guide_found','partly_checked','no_website') "
 export async function evidence(env: Env, id: string): Promise<WebsiteEvidence> {
@@ -33,17 +35,17 @@ async function inspect(env: Env, place: string, signal: AbortSignal, known?: { s
   if (signal.aborted) throw new Error()
   const result = await extract(env, documents, signal).catch(() => { throw new CheckError('claude') })
   const { guide, claims, rejected } = result
-  if (!guide && !incomplete && rejected) throw new CheckError('citation')
-  if (!guide && incomplete) console.warn(incomplete)
+  const missing = incomplete ?? (rejected ? 'citation' : undefined)
+  if (!guide && missing) console.warn(missing)
   const pdfTexts = documents.filter(d => d.pdf).map(({ sourceUrl, pages }) => ({ sourceUrl, pages }))
-  // Something to show, but a part could not be read: never say that there is no guide.
+  // Something to show, but a part could not be read or may not be shown: never say that there is no guide.
   const unread = claims.length || pdfTexts.length ? 'partly_checked' : 'could_not_check'
-  return { status: guide ? 'guide_found' : incomplete ? unread : 'no_guide_found', claims, pdfTexts }
+  return { status: guide ? 'guide_found' : missing ? unread : 'no_guide_found', claims, pdfTexts }
 }
 
 async function finish(env: Env, key: string, place: string, known?: { site?: string }) {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 20000)
+  const timer = setTimeout(() => controller.abort(), CHECK_MS)
   let result
   try {
     result = WebsiteEvidenceSchema.parse({ checkedAt: null, ...await Promise.race([
