@@ -57,24 +57,51 @@ export async function erase(env: Env, s: Session, user: string, call?: Row) {
   const statements = [
     ...counters,
     db.prepare(`DELETE FROM idempotency_keys WHERE owner=? AND ${id ? `EXISTS(SELECT 1 FROM calls WHERE ${where}
-      AND (route IN ('/calls/' || id || '/follow-ups','/calls/' || id || '/end')
+      AND (route IN ('message/' || id,'/calls/' || id || '/follow-ups','/calls/' || id || '/end')
         OR json_extract(response_json,'$.body') IN (SELECT json_object('reportId',reports.id) FROM reports WHERE call_id=calls.id)
         OR json_extract(json_extract(response_json,'$.body'),'$.callId')=id))` : ready}`)
       .bind(owner, ...id ? args : [user]),
-    db.prepare(`DELETE FROM reports WHERE call_id IN (${ids})`).bind(...args),
-    db.prepare(`DELETE FROM calls WHERE ${where} RETURNING id,ended_at`).bind(...args),
+    ...deleteCalls(env, ids, args),
   ]
+  const deletionIndex = statements.length - 1
   if (!id) statements.push(
     db.prepare(`DELETE FROM community_corrections WHERE user_id=? AND ${ready}`).bind(user, user),
     db.prepare(`DELETE FROM sign_in_tokens WHERE email COLLATE NOCASE=(SELECT email FROM users WHERE id=?) AND ${ready}`).bind(user, user),
     db.prepare(`DELETE FROM users WHERE id=? AND is_demo=0 AND ${ready} RETURNING id`).bind(user, user),
   )
-  const result = await db.batch(statements)
+  const result = await db.batch<{ id: string }>(statements)
   if (!result.at(-1)?.results.length) throw new Failure('conflict')
-  // What each call keeps itself, the captions and the call log, goes now too.
-  // A call that is still busy there deletes them itself 30 days after it ends.
-  // Older calls have deleted these already, and one request per call could pass the Worker's limit.
-  const deleted = (result[counters.length + 2]?.results ?? []) as { id: string; ended_at: string | null }[]
-  const kept = iso(now - 31 * 86400000)
-  await Promise.allSettled(deleted.filter((c) => !c.ended_at || c.ended_at >= kept).map(({ id: callId }) => eraseCall(env, callId)))
+  const deleted = result[deletionIndex]?.results ?? []
+  await clearCaptions(env, deleted.map(row => row.id))
+}
+
+// The caller batches these with its eligibility checks. Child rows cascade.
+export function deleteCalls(env: Env, ids: string, args: string[]) {
+  return [
+    env.DB.prepare(`INSERT OR IGNORE INTO pending_caption_cleanup(call_id) ${ids}`).bind(...args),
+    env.DB.prepare(`DELETE FROM reports WHERE call_id IN (${ids})`).bind(...args),
+    env.DB.prepare(`DELETE FROM calls WHERE id IN (${ids}) RETURNING id`).bind(...args),
+  ]
+}
+
+async function clearCaptions(env: Env, ids: string[]) {
+  for (let i = 0; i < ids.length; i += 10) {
+    await Promise.allSettled(ids.slice(i, i + 10).map(async id => {
+      if (await eraseCall(env, id) === 'erased') {
+        await env.DB.prepare('DELETE FROM pending_caption_cleanup WHERE call_id=?').bind(id).run()
+      }
+    }))
+  }
+}
+
+export async function retryCaptions(env: Env) {
+  let after = ''
+  while (true) {
+    const page = await env.DB.prepare('SELECT call_id FROM pending_caption_cleanup WHERE call_id>? ORDER BY call_id LIMIT 100')
+      .bind(after).all<{ call_id: string }>()
+    const last = page.results.at(-1)
+    if (!last) return
+    await clearCaptions(env, page.results.map(row => row.call_id))
+    after = last.call_id
+  }
 }

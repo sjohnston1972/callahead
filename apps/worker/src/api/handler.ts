@@ -113,7 +113,7 @@ function visitor(request: Request) {
   const start = left ? left.split(':') : []
   const end = right ? right.split(':') : []
   const zeros = Array<string>(8 - start.length - end.length).fill('0')
-  return [...start, ...zeros, ...end].slice(0, 4).join(':') + '::/64'
+  return [...start, ...zeros, ...end].slice(0, 3).join(':') + '::/48'
 }
 
 export async function handleApi(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

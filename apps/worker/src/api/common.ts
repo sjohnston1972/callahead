@@ -75,11 +75,11 @@ export async function limit(env: Env, scope: string, identity: string, max: numb
 }
 
 /** Demo calls on the website and by phone share these. There are more while the judges are at work. */
-export function demoLimits(env: Env, now = Date.now()): { perNumber: number; perDay: number } {
+export function demoLimits(env: Env, now = Date.now()): { perNumber: number; perDay: number; perAddress: number } {
   const judging = now >= Date.parse(env.JUDGING_STARTS) && now < Date.parse(env.JUDGING_ENDS)
   return judging
-    ? { perNumber: Number(env.JUDGING_CALLS_PER_NUMBER_PER_DAY), perDay: Number(env.JUDGING_CALLS_PER_DAY) }
-    : { perNumber: Number(env.DEMO_CALLS_PER_NUMBER_PER_DAY), perDay: Number(env.DEMO_CALLS_PER_DAY) }
+    ? { perAddress: 60, perNumber: Number(env.JUDGING_CALLS_PER_NUMBER_PER_DAY), perDay: Number(env.JUDGING_CALLS_PER_DAY) }
+    : { perAddress: 10, perNumber: Number(env.DEMO_CALLS_PER_NUMBER_PER_DAY), perDay: Number(env.DEMO_CALLS_PER_DAY) }
 }
 
 /**
@@ -107,7 +107,10 @@ export async function dailyLimit(env: Env, work: keyof typeof DAILY | 'emails' |
   if (work === 'emails') {
     const member = visitor.startsWith('member/')
     await limit(env, scope, member ? visitor.slice(7) : visitor, 10, 86400)
-    return limit(env, scope, member ? 'members' : 'guests', 30, 86400)
+    return limit(env, scope, member ? 'members' : 'guests', 30, 86400).catch(error => {
+      if (error instanceof Failure && error.code === 'rate_limited') return null
+      throw error
+    })
   }
   if (work === 'bookingEmails' || work === 'callDetails' || work === 'bookingDetails') {
     individual = work === 'bookingEmails' ? 10 : 8
@@ -121,7 +124,7 @@ export async function dailyLimit(env: Env, work: keyof typeof DAILY | 'emails' |
       const [each, total, reserve] = DAILY[work]
       const demo = visitor.startsWith('demo/')
       const guest = !demo && !visitor.startsWith('member/')
-      await limit(env, scope, visitor, guest && work === 'photos' ? 200 : demo && work === 'searches' ? 20 : each, 86400)
+      await limit(env, scope, visitor, guest ? Math.min(each, Math.floor(total / 6)) : demo && work === 'searches' ? 20 : each, 86400)
       if (guest) await limit(env, scope, 'guests', total / 2, 86400)
       if (!demo) await limit(env, scope, 'non-demo', total - reserve, 86400)
       return limit(env, scope, 'whole site', total, 86400)

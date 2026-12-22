@@ -107,16 +107,24 @@ export async function magic(env: Env, ip: string, data: MagicLinkRequest) {
   const email = data.email.toLowerCase()
   const path = input(LocalPathSchema.refine(s => ! /\p{Cc}/u.test(s)), data.returnTo ?? '/')
   await limit(env, 'magic-ip', ip, 10, 900)
-  await limit(env, 'magic-email', email, 3, 900)
+  // Match the generated users.mailbox column.
+  const [local = '', domain] = email.split('@')
+  const base = local.split('+')[0] ?? ''
+  const mailbox = domain === 'gmail.com' || domain === 'googlemail.com'
+    ? base.replaceAll('.', '') + '@gmail.com' : base + '@' + domain
+  await limit(env, 'magic-email', mailbox, 3, 900)
   const account = await env.DB.prepare('SELECT 1 FROM users WHERE email=? AND is_demo=0').bind(email).first()
   // So that nobody can use up the pool for existing accounts by asking for links to their own.
-  const release = await limit(env, 'daily-emails-to', email, 5, 86400)
-  let sent = false
+  const release = await limit(env, 'daily-emails-to', mailbox, 5, 86400)
+  let keepReservation = false
   try {
-    await dailyLimit(env, 'emails', account ? 'member/' + ip : ip)
-    return await sendLink(env, email, path, () => { sent = true })
+    if (await dailyLimit(env, 'emails', account ? 'member/' + ip : ip) === null) {
+      keepReservation = true
+      return acknowledge(randomToken())
+    }
+    return await sendLink(env, email, path, () => { keepReservation = true })
   } finally {
-    if (!sent) await release()
+    if (!keepReservation) await release()
   }
 }
 
@@ -143,6 +151,10 @@ async function sendLink(env: Env, email: string, path: string, accepted: () => v
     logUnexpected('/auth/magic-link', error)
     // Keep the same acknowledgement even on provider failure.
   }
+  return acknowledge(token)
+}
+
+async function acknowledge(token: string) {
   return new Response(null, { status: 202, headers: {
     'Cache-Control': 'no-store',
     'Set-Cookie': `__Host-signin=${await hash(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=900`,
@@ -231,8 +243,8 @@ export async function demoLogin(env: Env, old: Session, ip: string, code: string
   const key = await crypto.subtle.importKey(
     'raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']
   )
-  const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(expected))
-  if (!await crypto.subtle.verify('HMAC', key, mac, encoder.encode(code))) throw new Failure('not_allowed')
+  const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(expected.toLowerCase()))
+  if (!await crypto.subtle.verify('HMAC', key, mac, encoder.encode(code.trim().toLowerCase()))) throw new Failure('not_allowed')
   const user = await demoUser(env)
   return new Response(null, { status: 204, headers: (await replace(env, old, user)).headers })
 }

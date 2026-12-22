@@ -102,11 +102,13 @@ function allowed(rules: string, path: string) {
   let specific = false
   let group = new Set<string>()
   let ended = false
+  let count = 0
   const target = octets(path)
   for (const line of rules.split(/[\r\n]+/)) {
     const clean = line.split('#')[0]?.trim() ?? ''
     const colon = clean.indexOf(':')
     if (colon < 0) continue
+    if (++count > 512 || clean.length > 4096) throw new CheckError('robots')
     const key = clean.slice(0,colon).trim().toLowerCase()
     const value = clean.slice(colon+1).trim()
     if (key === 'user-agent') {
@@ -269,12 +271,14 @@ async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
   let remaining = 4_000_000
   let offset = 0
   let streams = 0
-  const marker = /stream\b/g
+  const drawings = new Map<string, Drawing>()
+  const resources = new Map<string, Set<string>>()
+  const marker = />>(?:[\s\0]|%[^\r\n]*[\r\n])*stream\b/g
   while (true) {
     const match = marker.exec(source)
     if (!match) break
     if (++streams > 256 || signal.aborted) throw new CheckError('budget')
-    const before = source.slice(offset, match.index)
+    const before = source.slice(offset, match.index + 2)
     const header = before.lastIndexOf('obj')
     const dictionary = header + 3
     const hasHeader = header >= 0 &&
@@ -295,10 +299,17 @@ async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
       if (source[end - 1] === '\n') end--
       if (source[end - 1] === '\r') end--
     }
-    if (/stream\b/.test(source.slice(start, end))) throw new CheckError('not_text')
+    marker.lastIndex = start
+    const nested = marker.exec(source)
+    if (nested && nested.index < end) throw new CheckError('not_text')
     const next = source.indexOf('endstream', end) + 9
     // Use raw byte offsets for replacement, even with escaped PDF names.
+    collectReferences(metadata, resources)
+    const object = /(\d+)\s+\d+\s+obj$/.exec(before.slice(Math.max(0, header - 40), dictionary))?.[1]
+    const id = object ? String(Number(object)) : 'stream-' + streams
+    if (drawings.has(id)) throw new CheckError('not_text')
     if (image) {
+      drawings.set(id, { steps: 0, uses: [] })
       const from = offset + dictionary
       if (!hasHeader || next - from <= blankImage.length ||
         !/^\s*endobj\b/.test(source.slice(next, next + 64))) throw new CheckError('not_text')
@@ -314,11 +325,14 @@ async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
     if (!filters.length) {
       remaining -= end - start
       if (remaining < 0) throw new CheckError('too_large')
+      drawings.set(id, drawing(source.slice(start, end)))
       continue
     }
     if (!/\/Filter\s*(?:\/Fl(?:ateDecode)?\b|\[\s*\/Fl(?:ateDecode)?\s*\])/.test(metadata)) throw new CheckError('not_text')
     const input = new Response(bytes.slice(start, end)).body
     if (!input) throw new CheckError('not_text')
+    const chunks: string[] = []
+    const decoder = new TextDecoder('windows-1252')
     const reader = input.pipeThrough(new DecompressionStream('deflate')).getReader()
     while (true) {
       const chunk = await reader.read()
@@ -328,8 +342,61 @@ async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
         await reader.cancel()
         throw new CheckError('too_large')
       }
+      chunks.push(decoder.decode(chunk.value))
+    }
+    const content = chunks.join('')
+    if (/\/Type\s*\/ObjStm\b/.test(metadata)) collectReferences(content, resources)
+    drawings.set(id, drawing(content))
+  }
+  collectReferences(source.slice(offset), resources)
+  checkDrawings(drawings, resources)
+}
+
+type Drawing = { steps: number; uses: string[] }
+
+// Names can be local to a page. Count every possible target when names overlap.
+function collectReferences(text: string, resources: Map<string, Set<string>>) {
+  for (const match of text.matchAll(/\/([^\s\0()[\]<>/%]+)[\s\0]+(\d+)[\s\0]+\d+[\s\0]+R\b/g)) {
+    const [, name, id] = match
+    if (!name || !id) continue
+    const targets = resources.get(name) ?? new Set<string>()
+    targets.add(String(Number(id)))
+    resources.set(name, targets)
+  }
+}
+
+function drawing(text: string): Drawing {
+  const uses: string[] = []
+  let steps = 0
+  for (const token of text.matchAll(/\/[^\s\0()[\]<>/%]+|[a-zA-Z]+/g)) {
+    if (++steps > 100_000) throw new CheckError('budget')
+    if (token[0].startsWith('/')) {
+      const tail = text.slice(token.index + token[0].length)
+      if (/^(?:[\s\0]|%[^\r\n]*[\r\n])*Do/.test(tail)) {
+        uses.push(token[0].slice(1).replace(/#([\da-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))))
+      }
     }
   }
+  return { steps, uses }
+}
+
+function checkDrawings(drawings: Map<string, Drawing>, resources: Map<string, Set<string>>) {
+  let remaining = 100_000
+  function visit(item: Drawing, depth: number) {
+    remaining -= item.steps + 1
+    if (depth > 2 || remaining < 0) throw new CheckError('budget')
+    for (const name of item.uses) {
+      const targets = resources.get(name)
+      if (!targets) throw new CheckError('not_text')
+      for (const id of targets) {
+        const child = drawings.get(id)
+        if (!child) throw new CheckError('not_text')
+        if (child.steps) visit(child, depth + 1)
+        else if (--remaining < 0) throw new CheckError('budget')
+      }
+    }
+  }
+  for (const item of drawings.values()) visit(item, 0)
 }
 
 export type Document = { sourceUrl: string; pdf: boolean; pages: { page: number; text: string }[] }
@@ -353,7 +420,7 @@ export async function crawl(site: string, signal: AbortSignal, appHost: string) 
     let url: URL | undefined = new URL('/robots.txt', origin)
     for (let hop = 0; url && hop <= 5; hop++) {
       const r = await request(url)
-      if (r.ok) return decode(await download(r, 128_000), '')
+      if (r.ok) return new TextDecoder().decode(await download(r, 64_000))
       await r.body?.cancel()
       if ([404,410].includes(r.status)) return ''
       if (![301,302,303,307,308].includes(r.status)) break

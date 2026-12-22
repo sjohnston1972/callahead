@@ -30,8 +30,8 @@ export async function recordCall(env: Env, r: CallReport): Promise<void> {
           f.observedAt, Number(f.eligibleForSharing), ...args))
     }
     for (const m of r.result.followUps) {
-      statements.push(DB.prepare(`INSERT INTO follow_ups(id,call_id,client_message_id,text,status)
-        SELECT ?,id,?,?,? ${guard}`).bind(m.messageId, m.clientMessageId, m.text, m.status, ...args))
+      statements.push(DB.prepare(`INSERT INTO follow_ups(id,call_id,client_message_id,text,status,reason)
+        SELECT ?,id,?,?,?,? ${guard}`).bind(m.messageId, m.clientMessageId, m.text, m.status, m.reason ?? null, ...args))
     }
   }
   statements.push(DB.prepare(`UPDATE calls SET last_seq=?,revision=?,state=?,attempt=?,scheduled_for=coalesce(?,scheduled_for),

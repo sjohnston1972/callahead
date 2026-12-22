@@ -188,7 +188,7 @@ it('refuses bad or unset demo codes, shares one user and isolates demo sessions'
   expect((await login('wrong')).status).toBe(403)
   expect((await login('  ')).status).toBe(400)
   env.DEMO_ACCESS_CODE = ' correct\n'
-  const first = await session(cookie(await login('correct')))
+  const first = await session(cookie(await login(' CoRReCt ')))
   expect(first.data.user.isDemo).toBe(true)
   expect(first.data.calling).toMatchObject({ allowed: false, reason: 'calls_disabled' })
   expect(first.data.csrfToken).not.toBe(guest.data.csrfToken)
@@ -350,9 +350,9 @@ it('stops at the daily limit of one visitor, and then of the whole site', async 
     for (let i = 0; i < n; i++) seen.push((await searchFrom(ip)).status)
     return seen.filter(s => s === 429).length
   }
-  expect(await statuses('192.0.2.1', 65)).toBe(5)
-  expect(await statuses('192.0.2.2', 5)).toBe(0) // the five refusals did not use up the day
-  expect(await statuses('192.0.2.3', 20)).toBe(10)
+  expect(await statuses('192.0.2.1', 30)).toBe(5)
+  expect(await statuses('192.0.2.2', 25)).toBe(0) // the five refusals did not use up the day
+  expect(await statuses('192.0.2.3', 35)).toBe(10)
   expect(remote).toHaveBeenCalledTimes(75)
 })
 
@@ -472,7 +472,7 @@ it('isolates ordinary users and counts UTC days, months and the shared daily cap
 
 const address = ip => ({ 'CF-Connecting-IP': ip })
 
-it('limits new guests per IPv6 /64 for one hour and leaves existing sessions alone', async () => {
+it('limits new guests per IPv6 /48 for one hour and leaves existing sessions alone', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-05-01T00:00:00Z'))
   guest = await session()
@@ -480,7 +480,8 @@ it('limits new guests per IPv6 /64 for one hour and leaves existing sessions alo
   for (let i = 0; i < 60; i++) expect((await request('/session', network)).status).toBe(200)
   expect((await request('/session', address('2001:0db8:0:0:1234::2'))).status).toBe(429)
   expect((await request('/session', { ...guest.headers, ...network })).headers.has('Set-Cookie')).toBe(false)
-  expect((await request('/session', address('2001:db8:0:1::1'))).status).toBe(200)
+  expect((await request('/session', address('2001:db8:0:1::1'))).status).toBe(429)
+  expect((await request('/session', address('2001:db8:1::1'))).status).toBe(200)
   vi.setSystemTime(Date.now() + 3600000)
   expect((await request('/session', network)).status).toBe(200)
 })
@@ -716,6 +717,10 @@ function makePdf(lines, compress = false, rich = false, images = [], reuse = fal
         data.toString('latin1')+'\nendstream')
     }
   }
+  return pdfObjects(objects)
+}
+
+function pdfObjects(objects) {
   let data = '%PDF-1.4\n'
   let index = '0000000000 65535 f \n'
   objects.forEach((object, i) => {
@@ -1660,7 +1665,7 @@ it('counts UTC starts and checks recent results before quota and global limits',
   const confirmed = { ...plan, confirmRecentCheck: true }
   await start(h, 429, confirmed)
   expect((await session(h.Cookie)).data.calling.reason).toBe('quota_reached')
-  await start(await actor('b'), 429, confirmed)
+  expect((await start(await actor('b'), 429, confirmed)).error.code).toBe('daily_cap_reached')
   vi.setSystemTime(new Date('2026-09-02T00:00:00Z'))
   env.USER_CALLS_PER_MONTH = '1'
   await start(h, 429, confirmed)
@@ -1707,7 +1712,9 @@ it('passes events, deduplicates follow-ups, accepts end and maps port failures',
   expect(voice.sendFollowUp).toHaveBeenCalledTimes(1)
   voice.sendFollowUp.mockResolvedValueOnce('not_connected').mockResolvedValueOnce('too_many')
   await send('b', 409)
-  await send('c', 429)
+  expect((await send('c', 429)).error).toEqual({ code:'question_limit', message:'No more questions are possible in this call' })
+  voice.sendFollowUp.mockResolvedValueOnce({messageId:'d',status:'failed',reason:'personal'})
+  expect((await send('d',202)).reason).toBe('personal')
   sql.exec("UPDATE calls SET state='connected'")
   voice.endCall.mockResolvedValue('ending')
   for (let i = 0; i < 2; i++) await checkResponse(post(path + '/end', {}, keyed(h)), 202, contract.EndCallResponseSchema)
@@ -1857,12 +1864,12 @@ it('separates demo caps from real caps and limits repeated attempts from one net
   const h = await setupCalls('demo'), other = await actor('demo')
   env.DEMO_CALLS_PER_DAY = '1'
   await start(h, 201, demoPlan)
-  await start(other, 429, { ...demoPlan, phoneNumber: '+351912345678' })
+  expect((await start(other, 429, { ...demoPlan, phoneNumber: '+351912345678' })).error.code).toBe('daily_cap_reached')
   expect((await session(other.Cookie)).data.calling.reason).toBe('daily_cap_reached')
   await start(await actor('real'))
   env.DEMO_CALLS_PER_DAY = '50'
   for (let i = 0; i < 8; i++) await start(h, 409, demoPlan)
-  expect((await start(h, 429, demoPlan)).error.code).toBe('rate_limited')
+  await start(h, 409, demoPlan)
 })
 const testPlan = { ...plan, branchId: 'casa-lima-test' }
 async function setupTester(id = 'tester') {
@@ -2074,7 +2081,7 @@ it('shows saved evidence at the daily page limit and keeps calls separate', asyn
   sql.exec("INSERT INTO calls(id,user_id,venue_id,state,ended_at) VALUES('c','u','v','complete','" + date + "')")
   sql.prepare("INSERT INTO reports(id,venue_id,call_id,user_id,published_json,observed_at,published_at) VALUES('r','v','c','u',?,?,?)")
     .run(JSON.stringify([{ topic:'milk', status:'answered', value:'no', text:soup, caveats:[] }]), date, date)
-  for (let i = 1; i < 60; i++) await dailyLimit(env, 'details', 'local')
+  for (let i = 1; i < 26; i++) await dailyLimit(env, 'details', 'local')
   vi.setSystemTime(Date.now() + 61000)
   const page = await checkResponse(request(path), 200, contract.BranchDetailSchema)
   expect(page).toMatchObject({ detailsMissing: true, website, reports: [{ id: 'r' }],
@@ -2084,7 +2091,7 @@ it('shows saved evidence at the daily page limit and keeps calls separate', asyn
   await start(h)
 })
 
-it.each([['details', 60, 80], ['callDetails', 8, 30], ['bookingDetails', 8, 10], ['bookingEmails', 10, 30], ['emails', 10, 30]])('limits %s by visitor and site', async (scope, visitor, site) => {
+it.each([['details', 26, 80], ['callDetails', 8, 30], ['bookingDetails', 8, 10], ['bookingEmails', 10, 30]])('limits %s by visitor and site', async (scope, visitor, site) => {
   for (let i = 0; i < visitor; i++) await dailyLimit(env, scope, 'one')
   await expect(dailyLimit(env, scope, 'one')).rejects.toMatchObject({ code: 'rate_limited' })
   for (let i = visitor; i < site; i++) await dailyLimit(env, scope, String(i))
@@ -2175,7 +2182,7 @@ it('accepts a late demo refusal until the call retention cutoff', async () => {
   expect((await start(await actor(), 403, { ...plan, branchId: 'other' })).error.code).toBe('do_not_call')
   sql.exec("UPDATE calls SET ended_at='2000-01-01'")
   await cleanupExpired(env)
-  expect(sql.prepare('SELECT number_hash FROM calls').get().number_hash).toBeNull()
+  expect(sql.prepare('SELECT number_hash FROM calls').get()).toBeUndefined()
   await start(h, 403, { ...demoPlan, phoneNumber: listing.internationalPhoneNumber })
 })
 
@@ -2303,7 +2310,7 @@ it('counts callers per number and in total, together with demo calls from the we
   expect(await ringsIn()).toBeTruthy()
   expect(await ringsIn()).toBeNull()
   // The other way round: after ringing us, the website counts those calls too.
-  await start(await actor('demo'), 429, { ...demoPlan, phoneNumber: CALLER })
+  expect((await start(await actor('demo'), 429, { ...demoPlan, phoneNumber: CALLER })).error.code).toBe('quota_reached')
   expect(await ringsIn('+12025550124')).toBeTruthy()
   // Hidden numbers all look the same, so they share one limit. This is also the last call of the day.
   expect(await ringsIn('+266696687')).toBeTruthy()
@@ -2355,7 +2362,7 @@ it.each([
 ])('has the right demo limits %s', (_, time, perNumber, perDay) => {
   const settings = readFileSync(new URL('../../wrangler.toml', import.meta.url), 'utf8')
   const vars = Object.fromEntries([...settings.matchAll(/^([A-Z_]+) = "(.*)"/gm)].map(([, name, value]) => [name, value]))
-  expect(demoLimits(vars, Date.parse(time))).toEqual({ perNumber, perDay })
+  expect(demoLimits(vars, Date.parse(time))).toEqual({ perNumber, perDay, perAddress: perDay === 100 ? 60 : 10 })
 })
 
 it('recognises only the browser marker for the requested link', async () => {
@@ -2386,7 +2393,10 @@ it.each(['/','/api/v1/session','/api/v1/missing'])('sets browser headers for %s'
 
 it.each([['searches',150,40],['details',160,40],['photos',800,200],
   ['checks',50,15],['names',130,35]])('keeps %s available to judges', async (work,total,reserve) => {
-  for (let i=0;i<total/2;i++) await dailyLimit(env,work,String(i))
+  const each = Math.floor(total/6)
+  for (let i=0;i<each;i++) await dailyLimit(env,work,'one')
+  await expect(dailyLimit(env,work,'one')).rejects.toMatchObject({code:'rate_limited'})
+  for (let i=each;i<total/2;i++) await dailyLimit(env,work,String(i))
   await expect(dailyLimit(env,work,'extra')).rejects.toMatchObject({code:'rate_limited'})
   for (let i=total/2;i<total-reserve;i++) await dailyLimit(env,work,'member/'+i)
   await expect(dailyLimit(env,work,'member/extra')).rejects.toMatchObject({code:'rate_limited'})
@@ -2396,18 +2406,26 @@ it.each([['searches',150,40],['details',160,40],['photos',800,200],
 
 it('reserves sign-in emails for existing accounts', async () => {
   for (let i=0;i<30;i++) await dailyLimit(env,'emails',String(i))
-  expect((await post('/auth/magic-link', { email })).status).toBe(429)
+  const suppressed = await post('/auth/magic-link', { email })
+  expect(suppressed.status).toBe(202)
+  expect(cookie(suppressed)).toMatch(/^__Host-signin=.{43}=$/)
+  expect(remote).not.toHaveBeenCalled()
   sql.prepare("INSERT INTO users(id,email,created_at) VALUES('returning',?,?)").run(email,new Date().toISOString())
   await link()
   for (let i=0;i<29;i++) await dailyLimit(env,'emails','member/'+i)
-  expect((await post('/auth/magic-link', { email })).status).toBe(429)
+  remote.mockClear()
+  const again = await post('/auth/magic-link', { email })
+  expect(again.status).toBe(202)
+  expect(cookie(again)).toMatch(/^__Host-signin=.{43}=$/)
+  expect(remote).not.toHaveBeenCalled()
 })
 
 it('chooses the email pool by the address, not by who asks', async () => {
   const member = await actor('signed-in') // anybody signed in
   for (let i=0;i<30;i++) await dailyLimit(env,'emails',String(i))
   // A signed-in person cannot use the pool of existing accounts for a new address.
-  expect((await post('/auth/magic-link', { email: 'new@example.test' }, member)).status).toBe(429)
+  expect((await post('/auth/magic-link', { email: 'new@example.test' }, member)).status).toBe(202)
+  expect(remote).not.toHaveBeenCalled()
   sql.prepare("INSERT INTO users(id,email,created_at) VALUES('returning',?,?)").run(email,new Date().toISOString())
   await link()
 })
@@ -2468,6 +2486,8 @@ it.each([false,true])('deletes owned records together, account=%s', async accoun
   await checkResponse(removeData(target, { Cookie:h.Cookie }), 403)
   await checkResponse(removeData(route, other), 404)
   await checkResponse(removeData(target, h), 409)
+  voice.sendFollowUp.mockResolvedValue({messageId:'m',status:'accepted'})
+  await checkResponse(post(route+'/follow-ups',{clientMessageId:'a',text:'More?'},keyed(h)),202,contract.FollowUpResponseSchema)
   await finish(callId)
   const preview = await (await post(route + '/preview', { revision:1, findingIds:['f'+callId] }, h)).json()
   await checkResponse(post('/reports', {previewId:preview.previewId}, keyed(h)),201,contract.PublishResponseSchema)
@@ -2587,7 +2607,7 @@ it('applies call limits across simultaneous requests', async () => {
   await finish(callId)
   await checkResponse(removeData('/calls/'+callId,results[0].ok ? a : b),204)
   await finish((await start(a)).callId)
-  await start(b,429,{...plan,confirmRecentCheck:true})
+  expect((await start(b,429,{...plan,confirmRecentCheck:true})).error.code).toBe('restaurant_limit')
 })
 
 it.each([['a.b+one@googlemail.com','ab@gmail.com'],['a.b+one@example.test','a.b@example.test']])(
@@ -2683,7 +2703,7 @@ it('counts only accepted sign-in messages toward the recipient cap',async()=>{
 })
 
 it('shares guest photos across addresses',async()=>{
-  for (let i=0;i<200;i++) await dailyLimit(env,'photos','a')
+  for (let i=0;i<133;i++) await dailyLimit(env,'photos','a')
   await expect(dailyLimit(env,'photos','a')).rejects.toMatchObject({code:'rate_limited'})
   await dailyLimit(env,'photos','b')
 })
@@ -2911,4 +2931,139 @@ it('reads menu lines but keeps wrapped qualifications with their text', async ()
 it('checks the end of a long line', async () => {
   const text = 'Suitable menu '.repeat(15000) + 'our desserts are made without eggs.'
   expect((await readClaims(text, [{ text: soup, snippet: text }])).rejected).toBe(1)
+})
+
+it('keeps retrying caption deletion until confirmed',async()=>{
+  const h = await setupCalls()
+  const { callId } = await start(h)
+  await finish(callId)
+  voice.eraseCall.mockRejectedValueOnce(new Error()).mockResolvedValueOnce('busy').mockResolvedValueOnce('erased')
+  await checkResponse(removeData('/calls/'+callId,h),204)
+  const queue = () => sql.prepare('SELECT call_id FROM pending_caption_cleanup').all()
+  expect(queue()).toEqual([{call_id:callId}])
+  await cleanupExpired(env)
+  expect(queue()).toHaveLength(1)
+  await cleanupExpired(env)
+  expect(queue()).toHaveLength(0)
+  await cleanupExpired(env)
+  expect(voice.eraseCall).toHaveBeenCalledTimes(3)
+})
+
+it('removes ended and abandoned demos together at 30 days',async()=>{
+  vi.useFakeTimers({toFake:['Date']})
+  const h = await setupCalls('demo')
+  const {callId} = await start(h,201,demoPlan)
+  await finish(callId)
+  expect(await ringsIn()).toBeTruthy()
+  sql.prepare("INSERT INTO call_events VALUES(?,1,'now','caption','{}')").run(callId)
+  sql.prepare("INSERT INTO bookings(call_id,status,date,time,party_size,created_at) VALUES(?,'requested','2027-01-01','12:00',2,'now')").run(callId)
+  sql.prepare("INSERT INTO report_previews(id,call_id,user_id,finding_ids_json,call_revision,sanitised_json,expires_at) VALUES('p',?,'demo','[]',1,'[]','2099')").run(callId)
+  vi.setSystemTime(Date.now()+30*86400000-1)
+  await cleanupExpired(env)
+  expect(sql.prepare('SELECT * FROM calls').all()).toHaveLength(2)
+  vi.setSystemTime(Date.now()+1)
+  const fresh = await actor('demo')
+  await start(fresh,201,demoPlan)
+  await cleanupExpired(env)
+  expect(sql.prepare('SELECT * FROM calls').all()).toHaveLength(1)
+  for (const table of ['findings','follow_ups','call_events','bookings','report_previews'])
+    expect(sql.prepare('SELECT * FROM '+table).all()).toEqual([])
+  expect((await session(fresh.Cookie)).data.calling.quota.usedToday).toBe(1)
+})
+
+it.each([false,true])('counts started demo calls by address, judging=%s',async judging=>{
+  const h = await setupCalls('demo')
+  if (judging) Object.assign(env,{JUDGING_STARTS:'2000',JUDGING_ENDS:'2999',JUDGING_CALLS_PER_DAY:'100',JUDGING_CALLS_PER_NUMBER_PER_DAY:'20'})
+  const max = judging ? 60 : 10
+  for(let i=1;i<max;i++) await limit(env,'demo-start','local',max,86400)
+  voice.startCall.mockResolvedValueOnce({ok:false,reason:'unfit_question'})
+  await start(h,400,{...demoPlan,customQuestion:'More?'})
+  await finish((await start(h,201,demoPlan)).callId)
+  expect((await start(h,429,{...demoPlan,phoneNumber:'+447700900124'})).error.code).toBe('rate_limited')
+})
+
+it('keeps the sixth address reservation on an unknown real start',async()=>{
+  const h = await setupCalls()
+  for(let i=0;i<5;i++) await limit(env,'real-start','local',6,86400)
+  voice.startCall.mockRejectedValueOnce(new Error())
+  await start(h,500)
+  sql.exec("UPDATE calls SET state='failed',number_hash=NULL,to_number=NULL")
+  expect((await start(await actor('b'),429)).error.code).toBe('rate_limited')
+  expect(voice.startCall).toHaveBeenCalledTimes(1)
+})
+
+it.each([undefined,'More?'])('shares the question allowance with notes (%s)',async customQuestion=>{
+  const h = await bookingSetup()
+  for(let i=0;i<19;i++) await limit(env,'questions',await mailboxKey(env,'u'),20,3600)
+  voice.startCall.mockResolvedValueOnce({ok:false,reason:'unfit_note'})
+  await start(h,400,{...bookedPlan,customQuestion})
+  await start(h,429,{...plan,customQuestion:'More?'})
+  expect(voice.startCall).toHaveBeenCalledTimes(1)
+})
+
+it('saves further corrections after the twentieth email',async()=>{
+  restaurant()
+  env.REPORTS_EMAIL='operator@example.test'
+  for(let i=0;i<21;i++) {
+    const data = {targetType:'branch',topic:'milk',text:'There is a step.'}
+    expect((await post(corrections,data,{...guest.headers,...address('192.0.2.'+i)})).status).toBe(201)
+    await Promise.all(pending)
+  }
+  expect(remote.mock.calls.filter(([url])=>url==='https://api.resend.com/emails')).toHaveLength(20)
+  expect(sql.prepare('SELECT * FROM community_corrections').all()).toHaveLength(21)
+})
+
+it('counts links across mailbox aliases',async()=>{
+  vi.useFakeTimers({toFake:['Date']})
+  for(let i=0;i<6;i++) {
+    vi.setSystemTime(Date.parse('2027-01-10T08:00:00Z')+i*960000)
+    const email = i===5 ? 'ab@gmail.com' : 'a.b+'+i+'@googlemail.com'
+    expect((await post('/auth/magic-link',{email})).status).toBe(i===5 ? 429 : 202)
+  }
+})
+
+it('reads stream in a menu and a font name',async()=>{
+  const text = 'Trout from a local stream'
+  const menu = makePdf([text]).replace('Helvetica','Bitstream')
+  expect((await readMenu(Buffer.from(menu))).documents[0].pages[0].text).toBe(text)
+})
+
+it('refuses a stream without a line ending',async()=>{
+  await expect(readMenu(Buffer.from(makePdf([soup]).replace('stream\n','stream ')))).rejects.toMatchObject({reason:'not_text'})
+})
+
+function formMenu(depth, repeat) {
+  const stream = (dict,body) => '<< '+dict+' /Length '+body.length+' >>\nstream\n'+body+'\nendstream'
+  const refs = i => '/Resources << /XObject << /F'+i+' '+(5+i)+' 0 R >> >>'
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] '+refs(0)+' /Contents 4 0 R >>',
+    stream('','/F0 Do '.repeat(repeat))]
+  for(let i=1;i<=depth;i++) objects.push(stream('/Type /XObject /Subtype /Form /BBox [0 0 600 800] '+(i<depth ? refs(i) : ''),
+    i<depth ? ('/F'+i+' Do ').repeat(repeat) : 'q Q '.repeat(20)))
+  return Buffer.from(pdfObjects(objects))
+}
+
+it.each([[3,1],[2,80]])('bounds form drawing at depth %i and repeat %i',async(depth,repeat)=>{
+  const menu = formMenu(depth,repeat)
+  const begin = performance.now()
+  await expect(readMenu(menu)).rejects.toMatchObject({reason:'budget'})
+  expect(performance.now()-begin).toBeLessThan(1000)
+})
+
+it.each(['Allow: /\n'.repeat(5000),' '.repeat(127999)])('bounds robots reading %#',async rules=>{
+  restaurant()
+  remote.mockResolvedValueOnce(new Response('User-agent: *\n'+rules))
+  const {crawl} = await import('../../src/api/crawl')
+  const begin = performance.now()
+  await expect(crawl('https://cafe.test/',new AbortController().signal,env.APP_HOST)).rejects.toBeTruthy()
+  expect(performance.now()-begin).toBeLessThan(1000)
+})
+
+it('keeps a failed follow-up reason in the saved snapshot',async()=>{
+  const h = await setupCalls()
+  const {callId} = await start(h)
+  const message = {messageId:'m',clientMessageId:'c',text:'More?',status:'failed',reason:'not_checked'}
+  await recordCall(env,{callId,lastSeq:5,attempt:1,state:'complete',revision:1,endedAt:new Date().toISOString(),
+    result:{findings:[],followUps:[message]}})
+  expect((await snapshot(h,callId)).followUps).toEqual([message])
 })
