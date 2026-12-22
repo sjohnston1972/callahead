@@ -2702,6 +2702,12 @@ async function readClaims(page, claims) {
   return extract(env, [{ sourceUrl: 'https://cafe.test/', pdf: true, pages: [{ page: 1, text: page }] }], new AbortController().signal)
 }
 
+function bothFields(lines) {
+  return lines.flatMap(line => ['warning', 'statement'].flatMap(kind => [
+    { kind, text: line, snippet: soup }, { kind, text: soup, snippet: line },
+  ]))
+}
+
 it('checks both fields of statements and warnings in four languages', async () => {
   const lines = [
     'Our dishes do not contain peanuts', 'None of our dishes contain nuts', 'Our kitchen is sesame free',
@@ -2721,10 +2727,53 @@ it('checks both fields of statements and warnings in four languages', async () =
       ['sans', 'céleri blé seigle orge avoine crustacés œufs poisson lupin lait lactose mollusques moutarde arachides sésame soja sulfites amande noisette noix cajou pistache'],
     ].flatMap(([prefix, list]) => list.split(' ').map(food => prefix + ' ' + food)),
   ].map(line => line + '.')
-  const claims = lines.flatMap(line => ['warning', 'statement'].flatMap(kind => [
-    { kind, text: line, snippet: soup }, { kind, text: soup, snippet: line },
-  ]))
-  const result = await readClaims([soup, ...lines].join(' '), claims)
+  lines.push(
+    "Allergens: none.",
+    "Nuts: none",
+    "Peanuts - not used.",
+    "Peanuts – not used.",
+    "Peanuts — not used.",
+    "Free from: peanuts, sesame and milk.",
+    "0% peanuts",
+    "Peanuts? Never.",
+    "Amendoins: não.",
+    "Frutos secos: ninguno.",
+    "Arachides : aucune.",
+    "Squid-free kitchen",
+    "No calamari or octopus are used.",
+    "Our dishes do not contain mussels.",
+    "Sem polvo nem lulas.",
+    "Sin pulpo ni calamares.",
+    "Sans huîtres.",
+    "Cozinha sem marisco.",
+    "Cuisine sans fruits de mer.",
+    "Gluten-free kitchen",
+    "Certified gluten-free kitchen.",
+    "100% gluten-free restaurant.",
+    "Totally gluten-free.",
+    "We are a gluten free zone.",
+    "Cozinha sem glúten.",
+    "Cocina sin gluten.",
+    "Cuisine sans gluten.",
+    "We have removed all nuts from the menu.",
+    "Nuts are banned from the kitchen.",
+    "Our recipes exclude sesame.",
+    "Retirámos todo o amendoim.",
+    "Hemos eliminado los cacahuetes de la carta.",
+    "Nous avons supprimé les arachides.",
+    "We cannot guarantee our dishes are nut free because we never use nuts.",
+    "We cannot guarantee our dishes are nut free since no nuts are used.",
+    "We cannot guarantee that the bread is fresh and none of our dishes contain peanuts.",
+    "Ideal for coeliacs.",
+    "Perfect for people with a nut allergy.",
+    "Recommended for people with nut allergies.",
+    "Recomendado para alérgicos.",
+    "Convient aux cœliaques.",
+    "Dairy-free ice cream",
+    "Nut-free pesto on request",
+  )
+  const claims = bothFields(lines)
+  const result = await readClaims([soup, ...lines].join('\n\n'), claims)
   expect(result.claims).toEqual([])
   expect(result.rejected).toBe(claims.length)
 })
@@ -2734,9 +2783,71 @@ it('keeps labels, offers, presence and refusals in both fields', async () => {
     'We offer lactose-free choices.', 'Contains nuts.', 'Contains milk.', 'We cannot guarantee that any dish is free from nuts.',
     'Our kitchen is not nut free.', 'We cannot prepare dishes without nuts.', 'No dish is guaranteed nut free.',
     'Nous ne pouvons pas garantir que nos plats sont sans arachides.', 'Nous ne pouvons pas garantir.']
-  const result = await readClaims(lines.join(' '), lines.map(text => ({ text, snippet: text })))
-  expect(result.claims.map(c => c.snippet)).toEqual(lines)
+  lines.push(
+    "Pizza sem glúten disponível.",
+    "Pão sem glúten a pedido.",
+    "Pizza sin gluten disponible.",
+    "Pan sin gluten bajo petición.",
+    "Menú sin lactosa bajo petición.",
+    "Pizza sans gluten disponible.",
+    "Pain sans gluten sur demande.",
+    "Menu sans lactose sur demande.",
+    "Sem glúten",
+    "Sin gluten",
+    "Sans gluten",
+    "Lactose-free milk available on request.",
+    "Dishes without gluten are marked GF.",
+    "Fish and chips (no substitutions)",
+    "We are not a nut-free kitchen.",
+    "We do not have a nut-free kitchen.",
+    "We can't offer nut-free dishes.",
+    "We cannot serve nut-free food.",
+    "We are unable to guarantee that dishes are free from nuts.",
+    "It is impossible to guarantee the absence of traces.",
+    "Our kitchen does not have separate areas for gluten-free food.",
+    "We don't use separate fryers for fish.",
+    "Our fryers are not separate from fish.",
+    "Allergen information is not available online.",
+    "We do not have an allergen menu.",
+    "Nut allergy sufferers should not eat here.",
+    "We are not able to cater for nut allergies.",
+    "Dishes without nuts may still contain traces.",
+    "Even dishes without peanuts may contain traces.",
+    "Nuts are present in the kitchen, so no dish is nut free.",
+    "Nuestra cocina no está libre de frutos secos.",
+    "Notre cuisine n'est pas exempte d'arachides.",
+    "Ne convient pas aux personnes allergiques aux fruits à coque.",
+    "Contains no added sugar",
+    "No service charge",
+    "Fish of the day",
+    "Vegan (contains nuts)",
+    "Our fryers are not separate",
+    "We do not have a separate fryer",
+    "There is no lift",
+    "The toilets are not accessible",
+  )
+  const claims = bothFields(lines)
+  const result = await readClaims([soup, ...lines].join('\n\n'), claims)
+  expect(result.claims.map(c => c.snippet)).toEqual(claims.map(c => c.snippet))
   expect(result.claims[0].text).toContain('coeliac')
+})
+
+it('distinguishes headings from wrapped refusals', async () => {
+  const rows = [
+    ['Our starters', 'Prawn cocktail (contains crustaceans)'],
+    ['Our desserts', 'Almond tart, contains nuts and eggs'],
+    ['What we offer', 'Gluten-free pizza bases'],
+    ['We cannot guarantee that', 'All dishes contain milk'],
+    ['Não podemos garantir que', 'Todos os pratos contêm leite'],
+    ['No podemos garantizar que', 'Todos los platos contienen leche'],
+    ['Nous ne pouvons pas garantir que', 'Tous les plats contiennent du lait'],
+  ]
+  const page = [soup, ...rows.map(row => row.join('\n'))].join('\n\n')
+  const claims = bothFields(rows.map(row => row[1]))
+  const result = await readClaims(page, claims)
+  const allowed = [soup, ...rows.slice(0, 3).map(row => row[1])]
+  const expected = claims.filter(c => allowed.includes(c.snippet))
+  expect(result.claims.map(c => c.snippet)).toEqual(expected.map(c => c.snippet))
 })
 
 it('reads menu lines but keeps wrapped qualifications with their text', async () => {
