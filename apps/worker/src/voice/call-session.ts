@@ -274,7 +274,13 @@ type Thought = {
  * Work that we began before staff had finished. It counts only if Claude would now be asked exactly the same thing.
  * Nothing in it is spoken, saved or shown before that.
  */
-type HeadStart = { words: string; startedAt: number; talk: string; thought: Thought; asked: string; notes: ReturnType<typeof takeNotes> }
+type HeadStart = { words: string; startedAt: number; talk: string; thought: Thought; asked: string; notes: ReturnType<typeof takeNotes>; dropNotes: () => void }
+
+/** Stops both requests. Left alone, old ones would hold up the one that counts: only a few may be open at a time. */
+const dropAll = (head: HeadStart | undefined): void => {
+  head?.thought.drop()
+  head?.dropNotes()
+}
 
 /**
  * Twilio's last version of a sentence may add a capital, or a full stop at the very end. Any other difference counts:
@@ -694,7 +700,7 @@ export class CallSession implements DurableObject {
   private async finish(call: StoredCall): Promise<void> {
     if (isTerminalState(call.state) || call.state === 'summarising' || call.ringAt) return
     this.stopTurn()
-    this.takeHeadStart()?.thought.drop()
+    dropAll(this.takeHeadStart())
     for (const timer of [this.introTimer, this.endTimer, this.silenceTimer, this.answerTimer, this.keyTimer, this.limitTimer]) clearTimeout(timer)
     if (call.outcome === 'voicemail') {
       // A recording is not staff. Nothing it said may count as an answer.
@@ -813,7 +819,9 @@ export class CallSession implements DurableObject {
       const questions = this.questions(call)
       const take = () => takeNotes(this.claude(15_000), this.env.CALL_MODEL, questions, transcript, call.plan.readingLang)
       const startedAt = Date.now()
-      let notes = await (head?.asked === this.noteKey(questions, transcript) ? head.notes : take()).catch((error: unknown) => {
+      const ahead = head?.asked === this.noteKey(questions, transcript) ? head.notes : undefined
+      if (!ahead) head?.dropNotes()
+      let notes = await (ahead ?? take()).catch((error: unknown) => {
         // One bad reply is no reason to miss a warning. After a long wait, or after the goodbye, a second try would come too late to help.
         if (Date.now() - startedAt > NOTES_RETRY_MS || call.state !== 'connected' || call.outcome) throw error
         this.note(`notes failed once: ${errorName(error)}`)
@@ -1195,7 +1203,7 @@ export class CallSession implements DurableObject {
     const secrets = this.desk.secrets()
     const text = secrets ? hide(message.voicePrompt.trim(), secrets) : message.voicePrompt.trim()
     if (!text) {
-      if (message.last) this.takeHeadStart()?.thought.drop()
+      if (message.last) dropAll(this.takeHeadStart())
       return
     }
     // Before and after the pretend call, nothing that the caller says is part of it.
@@ -1218,13 +1226,13 @@ export class CallSession implements DurableObject {
     this.staffUtteranceId = undefined
     const { headStarts } = this
     const head = this.takeHeadStart()
-    if (headStarts && !head) this.note(`head start: none left at the end, after ${headStarts}`)
+    if (headStarts && !head) this.note(`head start: none running at the end, after ${headStarts}`)
     call.transcript.push({ id: utteranceId, speaker: 'staff', text, lang })
     // Our own speech that they cut off may be added below, after this line.
     const theirLine = call.transcript.length
     this.save()
     const talking = call.state === 'connected' && !call.outcome
-    if (!talking) head?.thought.drop()
+    if (!talking) head?.thought.drop() // last words are still noted
     if (talking && call.history.length === 0) return this.firstWords(call, text)
     if (talking && call.holdUntil) {
       delete call.holdUntil
@@ -1254,7 +1262,7 @@ export class CallSession implements DurableObject {
   private planHeadStart(call: StoredCall, line: TranscriptLine): void {
     const words = sameWords(line.text)
     if (words === this.headStartWords) return
-    this.headStart?.thought.drop()
+    dropAll(this.headStart)
     this.headStart = undefined
     clearTimeout(this.headStartTimer)
     this.headStartWords = words
@@ -1288,10 +1296,11 @@ export class CallSession implements DurableObject {
     try {
       const questions = this.questions(call)
       const transcript = structuredClone(call.transcript)
-      const notes = takeNotes(this.claude(15_000), this.env.CALL_MODEL, questions, transcript, call.plan.readingLang)
+      const stop = new AbortController()
+      const notes = takeNotes(this.claude(15_000), this.env.CALL_MODEL, questions, transcript, call.plan.readingLang, stop.signal)
       notes.catch(() => undefined)
       const thought = this.think(call, this.statusNote(call, this.desk.needsNotes), this.withWords(call, line.text))
-      this.headStart = { words, startedAt: Date.now(), talk: this.talkKey(call), thought, asked: this.noteKey(questions, transcript), notes }
+      this.headStart = { words, startedAt: Date.now(), talk: this.talkKey(call), thought, asked: this.noteKey(questions, transcript), notes, dropNotes: () => stop.abort() }
     } catch (error) {
       // We only lose time: the answer begins when they have finished.
       this.note(`head start failed: ${errorName(error)}`)

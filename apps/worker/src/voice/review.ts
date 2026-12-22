@@ -114,6 +114,8 @@ export async function takeNotes(
   questions: QuestionToCheck[],
   transcript: TranscriptLine[],
   reading: Language,
+  /** Stops the request when nobody needs the notes any more. */
+  signal?: AbortSignal,
 ): Promise<Note[]> {
   const reply = await client.messages.parse({
     model,
@@ -122,7 +124,7 @@ export async function takeNotes(
     system: NOTE_INSTRUCTIONS(reading),
     messages: [{ role: 'user', content: JSON.stringify(forModel(questions, transcript, reading)) }],
     output_config: { format: zodOutputFormat(NotesSchema), effort: 'low' },
-  })
+  }, signal ? { signal } : {})
   if (reply.stop_reason !== 'end_turn' || !reply.parsed_output) throw new Error(`Notes stopped: ${reply.stop_reason}`)
   const { answers } = reply.parsed_output
   // Two notes for one question contradict each other. Then we do not know, and an older note must not stand either.

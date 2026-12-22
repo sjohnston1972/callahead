@@ -775,6 +775,33 @@ describe('a head start, before Twilio is sure that staff have finished', () => {
     expect(await starts(call)).toEqual(['head start: not used, other punctuation'])
   })
 
+  it('stops the notes too when it is thrown away, but not those that count', async () => {
+    const signals: AbortSignal[] = []
+    const pass = globalThis.fetch
+    vi.stubGlobal('fetch', (input: string, init: RequestInit = {}) => {
+      if (String(init.body).includes('You take notes') && init.signal) signals.push(init.signal)
+      return pass(input, init)
+    })
+    const call = await connected()
+    turns.push({ text: 'And the entrance?' })
+    await call.staffSay('No peanuts.')
+    signals.length = 0
+    notes = () => new Promise((resolve) => setTimeout(() => resolve(ALL_YES), 1_000))
+    turns.push({ text: 'EARLY.' }, { text: 'Thank you.' })
+    await call.staffSay('Yes, but', false)
+    await vi.advanceTimersByTimeAsync(200)
+    await vi.waitFor(() => expect(signals).toHaveLength(1))
+    await call.staffSay('Yes, but only the terrace', false)
+    await vi.waitFor(() => expect(signals[0]?.aborted).toBe(true))
+    await vi.advanceTimersByTimeAsync(200)
+    await vi.waitFor(() => expect(signals).toHaveLength(2))
+    const done = call.staffSay('Yes, but only the terrace.')
+    await vi.advanceTimersByTimeAsync(1_500)
+    await done
+    expect(signals).toHaveLength(2)
+    expect(signals[1]?.aborted).toBe(false)
+  })
+
   it('stops when the last words turn out to be nothing', async () => {
     const { call, before, heard } = await saying('Yes, no problem')
     await vi.waitFor(() => expect(requests).toHaveLength(before.requests + 1))
@@ -802,7 +829,7 @@ describe('a head start, before Twilio is sure that staff have finished', () => {
     }
     expect(requests).toHaveLength(before + 12)
     await call.staffSay(`${words}.`)
-    expect(await starts(call)).toEqual(['head start: none left at the end, after 12'])
+    expect(await starts(call)).toEqual(['head start: none running at the end, after 12'])
   })
 
   it('is not used when the diner typed a question in the meantime', async () => {
