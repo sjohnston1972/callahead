@@ -52,7 +52,7 @@ const exclusion = new RegExp('\\b(?:(?:none|never|don t|doesn t|no|not|nao|nunca
   '|removed?|ban(?:ned)?|excludes?|retiramos|eliminado|supprime) (?:(?:any|all|todo|o|los|les|de|des|d|the) ){0,3}' + allergens + '\\b')
 const status = new RegExp('\\b' + allergens + ' (?:are |is )?(?:none|never|not used|banned|absent|nao|ningun[oa]|aucune?)\\b')
 const freeLabel = new RegExp('\\b' + allergens + ' *free\\b(?! (?:options?|choices?|alternatives?)\\b)')
-const refusal = /\b(?:cannot|can not|can t|unable|impossible|never|nunca|jamais|jamas|not|nao|no|ne|n) (?:\w+ ){0,4}(?:guarantee\w*|garant\w*|rule out|excluir|descartar|assegurar|asegurar|assurer)\b/
+const refusal = /\b(?:cannot|can not|can t|unable|impossible|never|none|nunca|jamais|jamas|not|nao|no|ne|n) (?:\w+ ){0,5}(?:guarantee\w*|garant\w*|rule out|excluir|descartar|assegurar|asegurar|assurer)\b/
 const risk = '(?:risks?|risques?|riscos?|riesgos?|chance|likelihood|probabilite|probabilidade?|possibilidade|posibilidad)'
 const low = '(?:negligible|negligeable|faible|minime|nul|insignificant|negligenciavel|insignificantes|infim[oa]|reduzid[oa]|reducid[oa]|pequen[oa]|diminut[oa]|rare|rar[oa]s?|small|minor|nonexistent|absent|nil|none|desprezivel|insignificante|despreciable|minim[oa]|minimal|low|baix[oa]|baj[oa]|tiny|remote|zero|cero|nulo)'
 const riskObject = new RegExp(refusal.source + ' (?:that |que )?(?:a |an |the |um |uma |un |una |o |el |la |le )?' +
@@ -75,7 +75,7 @@ function promises(words: string) {
     && /\b(?:co?elia[cq]|allerg|alerg|intoleran)/.test(words)) return true
   // Keep dietary labels unless they describe the whole venue or make a blanket promise.
   if (/\b(?:(?:100|totally|entirely|completely|guaranteed|all|is|are) (?:gluten|lactose) free|(?:gluten|lactose) free (?:kitchen|restaurant|zone|venue|facility)|(?:cozinha|cocina|cuisine|restaurante?) (?:sem|sin|sans) (?:gluten|lactos[ae]))\b/.test(words)) return true
-  const rest = words.replace(/\b(?:(?:gluten|lactose) free|(?:without|sem|sin|sans) gluten|(?:sem|sin|sans) lactos[ae](?= ))\b/g, '')
+  const rest = words.replace(/\b(?:(?:gluten|lactose) free|(?:without|sem|sin|sans) gluten|(?:sem|sin|sans) lactos[ae])\b/g, '')
     .replace(/\b(?:opcoes|opciones|options|alternatives) (?:sem|sin|sans) /g, '')
   return freeLabel.test(rest) || absence.test(rest) || exclusion.test(rest) || status.test(rest)
 }
@@ -89,6 +89,9 @@ function unsafeClause(part: string) {
     .replace(/\bno (?:\w+ ){0,2}risk free\b/g, '')
     .replace(/\b(?:nao ha|no hay|nao existe|no existe) (?:\w+ ){0,4}(?:sem risco|sin riesgo|livre de risco|libre de riesgo)\b/g, '')
     .replace(/\bne convient pas\b/g, '')
+    .replace(/\ballergens? (?=(?:information|info|guide|menu|list|chart|matrix)\b)/g, '')
+    .replace(/\b(?:cannot|can t|unable|not|no|nao|ne|don t|never) (?:\w+ ){0,4}(?:remove[ds]?|retir\w*|enlever|retirer) (?:any |the |o |os |los |las |les |de |d )?/g, '')
+    .replace(/\b(?:no|none of our) \w+ can be (?:made|prepared|cooked|served) without\b/g, '')
     .replace(/\bwithout \w+ (?=(?:may|might|can|could) (?:still )?contain\b)/g, '')
     .replace(negatedLabel, '')
   if (reassuresAboutRisk(words)) return true
