@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
+import { build } from 'vite'
 
 const moving = (page: Page) =>
   page.evaluate(() => document.getAnimations().filter((animation) => (animation as CSSAnimation).animationName?.startsWith('reading-')).length)
@@ -25,4 +26,20 @@ test('it stands still for people who prefer less movement', async ({ page }) => 
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await startCheck(page)
   expect(await moving(page)).toBe(0)
+})
+
+// The build shortens our CSS. On 22 December 2026 it turned an animation rule without a name into "none", so the live
+// site stood still while every test on the development version passed.
+test('the animation is still there in the real build', async () => {
+  // A real build refuses to run with pretend data (vite.config.ts), which the other tests here use.
+  const { env } = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process
+  delete env.VITE_USE_MOCKS
+  const built = await build({ logLevel: 'silent', build: { write: false } }).finally(() => (env.VITE_USE_MOCKS = 'true'))
+  const files = (Array.isArray(built) ? built : [built]).flatMap((result) => ('output' in result ? result.output : []))
+  const css = files.flatMap((file) => (file.type === 'asset' && file.fileName.endsWith('.css') ? [String(file.source)] : [])).join('')
+  const rules = [...css.matchAll(/([^{}]*\.reading-glass[^{}]*)\{([^{}]*)\}/g)].map(([, , body]) => body).join(';')
+  expect(rules).toContain('animation-name:reading-glass')
+  expect(rules).toContain('animation-duration:7s')
+  expect(rules).toContain('animation-iteration-count:infinite')
+  expect(rules).not.toContain('animation:none')
 })

@@ -282,40 +282,43 @@ export function CallsListScreen() {
         data-call-id={call.id}
         className="call-row relative border-b border-border-subtle py-3"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <h3 className="m-0 text-lg font-bold text-ink">{call.branch.name}</h3>
-            {call.branch.address ? <p className="sr-only">{call.branch.address}</p> : null}
-            <div className="space-y-1 text-sm">
-              <p className="m-0 font-semibold text-ink">
-                <span>{t(`callState.${call.state}`)}</span>
-                {call.statusDetail ? (
-                  <span className="font-normal text-ink-secondary"> ({call.statusDetail})</span>
-                ) : null}
-              </p>
-              {isScheduled && call.scheduledFor ? (
-                <p className="m-0 font-semibold text-selected-text">
-                  {t('callState.scheduledFor', {
-                    time: formatLocalDateTime(call.scheduledFor, call.branch.timeZone),
-                  })}
+        <div className="flex items-center gap-2">
+          {/* The labels move below the text when both do not fit. Otherwise a long label squeezes the name on a phone. */}
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <div className="min-w-0 shrink grow basis-48">
+              <h3 className="m-0 text-lg font-bold text-ink">{call.branch.name}</h3>
+              {call.branch.address ? <p className="sr-only">{call.branch.address}</p> : null}
+              <div className="space-y-1 text-sm">
+                <p className="m-0 font-semibold text-ink">
+                  <span>{t(`callState.${call.state}`)}</span>
+                  {call.statusDetail ? (
+                    <span className="font-normal text-ink-secondary"> ({call.statusDetail})</span>
+                  ) : null}
                 </p>
-              ) : null}
-              <p className="m-0 text-ink-secondary">{formattedDateTime}</p>
+                {isScheduled && call.scheduledFor ? (
+                  <p className="m-0 font-semibold text-selected-text">
+                    {t('callState.scheduledFor', {
+                      time: formatLocalDateTime(call.scheduledFor, call.branch.timeZone),
+                    })}
+                  </p>
+                ) : null}
+                <p className="m-0 text-ink-secondary">{formattedDateTime}</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {kindLabel ? <StatusBadge label={kindLabel} tone="selected" icon="info" /> : null}
+              <StatusBadge
+                label={visibilityLabel}
+                tone={call.sharing.status === 'published' ? 'positive' : 'neutral'}
+                icon={call.sharing.status === 'published' ? 'check' : 'none'}
+              />
             </div>
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
-            {kindLabel ? <StatusBadge label={kindLabel} tone="selected" icon="info" /> : null}
-            <StatusBadge
-              label={visibilityLabel}
-              tone={call.sharing.status === 'published' ? 'positive' : 'neutral'}
-              icon={call.sharing.status === 'published' ? 'check' : 'none'}
-            />
-            {!isActive && (
-              <span aria-hidden="true" className="text-2xl">
-                ›
-              </span>
-            )}
-          </div>
+          {!isActive && (
+            <span aria-hidden="true" className="shrink-0 text-2xl">
+              ›
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap gap-2.5">

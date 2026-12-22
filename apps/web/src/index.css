@@ -299,7 +299,10 @@ html[data-contrast='high'] .ca-band {
   .reading-glass-inside,
   .reading-page,
   .reading-page .reading-read path {
-    animation: 7s ease-in-out infinite;
+    /* In full: the build turns a short rule without a name into "none". */
+    animation-duration: 7s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
   }
   .reading-glass {
     animation-name: reading-glass;
