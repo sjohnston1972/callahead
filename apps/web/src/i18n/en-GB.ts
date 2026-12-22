@@ -179,6 +179,8 @@ export const enGB = {
     unknownDescription: 'Answers are missing, old, unclear, conflicting or come with a warning.',
     allResultsHeading: 'Restaurants in {{location}}',
     allResultsNearHeading: 'Restaurants near you',
+    demoCallout:
+      'Judging or just curious? Try a demo call: CallAhead rings your phone and you play the restaurant.',
   },
   restaurant: {
     heading: 'Website check',
@@ -239,9 +241,9 @@ export const enGB = {
     staffUnsure: 'Staff unsure',
     caveatsLabel: 'Caveats',
     evidenceCommunityHeading: 'Community corrections',
-    evidenceCommunityEmpty: 'No community corrections have been submitted for this restaurant.',
     correctionDate: 'Submitted {{date}}',
     reportError: 'Report an error',
+    reportErrorTeamNote: 'Reports go to the CallAhead team. They are not shown on this page.',
     reportErrorAboutLabel: 'What is this about?',
     reportErrorTargetBranch: 'The restaurant in general',
     reportErrorTargetGoogle: 'The Google listing',
@@ -344,7 +346,7 @@ export const enGB = {
     reasonQuotaGeneric: 'You have reached your call limit.',
     reasonDailyCap:
       'CallAhead has reached its daily call limit for all users today. Please try again tomorrow.',
-    reasonCallsDisabled: 'Phone calls are currently disabled.',
+    reasonCallsDisabled: 'Calls to real restaurants are switched off for now.',
     reasonNoPhone: 'This restaurant does not have a phone number listed.',
     reasonDoNotCall: 'This restaurant has asked not to receive calls from CallAhead.',
     reasonDetailsUnavailable: "We can't call this restaurant right now. Try again later.",
@@ -766,6 +768,8 @@ export const enGB = {
     mockCodeHint: 'Preview mode demo access code: CALLAHEAD-DEMO',
     codeLabel: 'Demo access code',
     codePlaceholder: 'Enter access code',
+    noCodeHint: 'No code? You can ring us instead and play the restaurant. No code needed.',
+    noCodeJumpLink: 'See our phone numbers',
     codeRequiredError: 'Enter the demo access code to continue.',
     continueButton: 'Continue',
     checkingCodeButton: 'Checking code...',

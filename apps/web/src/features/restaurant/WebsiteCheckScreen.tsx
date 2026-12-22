@@ -488,6 +488,12 @@ export function WebsiteCheckScreen() {
     branch.website.pdfTexts.length > 0
   const showWebsiteSection = !suppressNoWebsiteStatus || branch.website.claims.length > 0
   const showEmergencyMedication = hasSevereAllergyTopic([...needs, ...chosen])
+  const isCallsDisabled =
+    !isDemoSessionOrBranch &&
+    ((!branch.calling.available && branch.calling.reason === 'calls_disabled') ||
+      (sessionQuery.isSuccess &&
+        !sessionQuery.data.calling.allowed &&
+        sessionQuery.data.calling.reason === 'calls_disabled'))
 
   function renderGoogleValue(value: boolean | null): string {
     if (value === true) return t('restaurant.googleYes')
@@ -569,6 +575,21 @@ export function WebsiteCheckScreen() {
           <InfoIcon size={18} className="mt-0.5 shrink-0 text-ink" />
           <span>{t('restaurant.detailsMissingNotice')}</span>
         </p>
+      ) : null}
+
+      {isCallsDisabled ? (
+        <div
+          data-testid="restaurant-calls-disabled-notice"
+          className="ca-card mt-4 flex flex-col gap-2.5 rounded-2xl border-2 border-unknown-text/50 bg-unknown p-4 text-unknown-text sm:flex-row sm:items-center sm:justify-between"
+        >
+          <p className="m-0 flex items-start gap-2 text-sm font-semibold">
+            <InfoIcon size={18} className="mt-0.5 shrink-0" />
+            <span>{t('ask.reasonCallsDisabled')}</span>
+          </p>
+          <LinkButton to="/demo" variant="primary" className="shrink-0 self-start sm:self-center">
+            {t('calls.tryDemoCall')}
+          </LinkButton>
+        </div>
       ) : null}
 
       {/* Branch address, official website, and check status */}
@@ -966,11 +987,13 @@ export function WebsiteCheckScreen() {
         </div>
       </section>
 
-      {/* Evidence group 3: Community corrections */}
+      {/* Evidence group 3: Community corrections / Report an error */}
       <section aria-labelledby="evidence-community-heading" className="mt-6">
         <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
           <h2 id="evidence-community-heading" className="m-0">
-            {t('restaurant.evidenceCommunityHeading')}
+            {branch.corrections.length > 0
+              ? t('restaurant.evidenceCommunityHeading')
+              : t('restaurant.reportError')}
           </h2>
         </div>
 
@@ -993,13 +1016,18 @@ export function WebsiteCheckScreen() {
                 />
               ))}
             </div>
-          ) : (
-            <p className="m-0 text-base text-ink-secondary">
-              {t('restaurant.evidenceCommunityEmpty')}
-            </p>
-          )}
+          ) : null}
 
-          <div className="border-t border-border-subtle pt-3">
+          <div
+            className={
+              branch.corrections.length > 0
+                ? 'space-y-3 border-t border-border-subtle pt-3'
+                : 'space-y-3'
+            }
+          >
+            <p className="m-0 text-sm text-ink-secondary">
+              {t('restaurant.reportErrorTeamNote')}
+            </p>
             <Button
               ref={reportErrorButtonRef}
               variant="secondary"

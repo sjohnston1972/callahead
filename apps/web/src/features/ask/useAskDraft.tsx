@@ -110,6 +110,7 @@ export function useAskDraft({
   const [submitError, setSubmitError] = useState<{
     message: string
     requiresSignIn: boolean
+    callsDisabled?: boolean
   } | null>(null)
   const [serverRequiredRecentConfirm, setServerRequiredRecentConfirm] = useState(false)
   const [checkingActiveCall, setCheckingActiveCall] = useState(false)
@@ -424,7 +425,11 @@ export function useAskDraft({
             return
           }
           if (error.code === 'calls_disabled') {
-            setSubmitError({ message: t('ask.startCallsDisabled'), requiresSignIn: false })
+            setSubmitError({
+              message: t('ask.startCallsDisabled'),
+              requiresSignIn: false,
+              callsDisabled: true,
+            })
             return
           }
         }

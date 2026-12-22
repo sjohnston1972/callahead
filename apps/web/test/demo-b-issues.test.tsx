@@ -417,7 +417,7 @@ describe('#B detailsMissing and calling.reason details_unavailable', () => {
     expect(
       await screen.findByText(/We can't call this restaurant right now\. Try again later\./i),
     ).toBeInTheDocument()
-    expect(screen.queryByText(/Phone calls are currently disabled/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Calls to real restaurants are switched off for now/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/does not have a phone number/i)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Review and call' })).toBeDisabled()
     // Saved recent report stays visible

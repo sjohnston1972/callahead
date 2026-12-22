@@ -40,6 +40,7 @@ interface BlockingReason {
   message: string
   requiresSignIn?: boolean
   isDemoAccount?: boolean
+  callsDisabled?: boolean
   activeCallId?: string
 }
 
@@ -50,13 +51,36 @@ function getBlockingReasons(
 ): BlockingReason[] {
   const reasons: BlockingReason[] = []
 
+  const branchCallsDisabled = Boolean(
+    branch &&
+      !branch.calling.available &&
+      (branch.calling.reason === 'calls_disabled' || !branch.calling.reason),
+  )
+  const sessionCallsDisabled = Boolean(
+    session &&
+      !session.calling.allowed &&
+      (session.calling.reason === 'calls_disabled' ||
+        (Boolean(session.user) && !session.user?.isDemo && !session.calling.reason)),
+  )
+
+  if (branchCallsDisabled || sessionCallsDisabled) {
+    reasons.push({
+      id: sessionCallsDisabled ? 'session-disabled' : 'branch-disabled',
+      message: t('ask.reasonCallsDisabled'),
+      callsDisabled: true,
+    })
+  }
+
   if (session) {
     if (!session.user || session.calling.reason === 'sign_in_required') {
-      reasons.push({
-        id: 'sign-in',
-        message: t('ask.reasonSignIn'),
-        requiresSignIn: true,
-      })
+      // Do not send guests to sign in when calls are switched off, because signing in does not help.
+      if (!branchCallsDisabled && !sessionCallsDisabled) {
+        reasons.push({
+          id: 'sign-in',
+          message: t('ask.reasonSignIn'),
+          requiresSignIn: true,
+        })
+      }
     } else if (session.user.isDemo) {
       reasons.push({
         id: 'demo-account',
@@ -72,7 +96,7 @@ function getBlockingReasons(
         })
       }
 
-      if (!session.calling.allowed) {
+      if (!session.calling.allowed && !sessionCallsDisabled) {
         switch (session.calling.reason) {
           case 'quota_reached': {
             const quota = session.calling.quota
@@ -94,18 +118,14 @@ function getBlockingReasons(
           case 'daily_cap_reached':
             reasons.push({ id: 'session-daily-cap', message: t('ask.reasonDailyCap') })
             break
-          case 'calls_disabled':
-            reasons.push({ id: 'session-disabled', message: t('ask.reasonCallsDisabled') })
-            break
           default:
-            reasons.push({ id: 'session-blocked', message: t('ask.reasonCallsDisabled') })
             break
         }
       }
     }
   }
 
-  if (branch && !branch.calling.available) {
+  if (branch && !branch.calling.available && !branchCallsDisabled) {
     switch (branch.calling.reason) {
       case 'details_unavailable':
         reasons.push({
@@ -132,11 +152,7 @@ function getBlockingReasons(
           reasons.push({ id: 'branch-daily-cap', message: t('ask.reasonDailyCap') })
         }
         break
-      case 'calls_disabled':
       default:
-        if (!reasons.some((r) => r.id === 'session-disabled')) {
-          reasons.push({ id: 'branch-disabled', message: t('ask.reasonCallsDisabled') })
-        }
         break
     }
   }
@@ -416,6 +432,9 @@ function AskRestaurantScreenContent({
   }
 
   const activeCallBlocker = blockingReasons.find((r) => r.activeCallId)
+  const hasCallsDisabled = blockingReasons.some((r) => r.callsDisabled)
+  const hasDemoAccount = blockingReasons.some((r) => r.isDemoAccount)
+  const showSignInAction = blockingReasons.some((r) => r.requiresSignIn) && !hasCallsDisabled
 
   return (
     <div className="mx-auto ask-screen max-w-[680px] px-5">
@@ -477,11 +496,18 @@ function AskRestaurantScreenContent({
                     {t('ask.openActiveCall')}
                   </LinkButton>
                 ) : null}
-                {blockingReasons.some((r) => r.isDemoAccount) ? (
+                {hasCallsDisabled ? (
+                  <LinkButton to="/demo" variant={activeCallBlocker ? 'secondary' : 'primary'}>
+                    {t('calls.tryDemoCall')}
+                  </LinkButton>
+                ) : null}
+                {hasDemoAccount ? (
                   <>
-                    <LinkButton to="/demo" variant="primary">
-                      {t('ask.goToDemoLink')}
-                    </LinkButton>
+                    {!hasCallsDisabled ? (
+                      <LinkButton to="/demo" variant="primary">
+                        {t('ask.goToDemoLink')}
+                      </LinkButton>
+                    ) : null}
                     <Button
                       variant="secondary"
                       disabled={signOutMutation.isPending}
@@ -491,7 +517,7 @@ function AskRestaurantScreenContent({
                     </Button>
                   </>
                 ) : null}
-                {blockingReasons.some((r) => r.requiresSignIn) ? (
+                {showSignInAction ? (
                   <div className="w-full space-y-2">
                     <p className="m-0 text-sm font-medium">{t('ask.signInLeaveNotice')}</p>
                     <LinkButton
@@ -725,6 +751,10 @@ function AskRestaurantScreenContent({
                     {t('common.signIn')}
                   </LinkButton>
                 </div>
+              ) : submitError.callsDisabled ? (
+                <LinkButton to="/demo" variant="primary">
+                  {t('calls.tryDemoCall')}
+                </LinkButton>
               ) : undefined
             }
           />

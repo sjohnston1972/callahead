@@ -378,6 +378,8 @@ export function ExploreScreen() {
   const nextPageErrorDetails = searchQuery.isFetchNextPageError
     ? getErrorDetails(searchQuery.error, false)
     : null
+  const showDemoCallout =
+    sessionQuery.isSuccess && (!sessionQuery.data.user || sessionQuery.data.user.isDemo)
 
   const locationButton = (
     <button
@@ -419,6 +421,19 @@ export function ExploreScreen() {
       >
         {accountDeletedNotice ?? ''}
       </div>
+
+      {/* Calm demo callout for guests and demo visitors, kept compact so search stays above the fold */}
+      {showDemoCallout ? (
+        <div
+          data-testid="explore-demo-callout"
+          className="ca-card mb-3 flex flex-col gap-2.5 rounded-2xl border border-border-subtle bg-surface-subtle px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <p className="m-0 text-sm text-ink">{t('explore.demoCallout')}</p>
+          <LinkButton to="/demo" variant="secondary" className="shrink-0 self-start sm:self-center">
+            {t('calls.tryDemoCall')}
+          </LinkButton>
+        </div>
+      ) : null}
 
       {/* Opens the short questions that set the filters */}
       <div className="mt-2">

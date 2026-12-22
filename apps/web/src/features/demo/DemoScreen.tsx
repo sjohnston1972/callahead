@@ -160,6 +160,7 @@ function DemoScreenContent({
   const [callError, setCallError] = useState<string | null>(null)
 
   const formHeadingRef = useRef<HTMLHeadingElement>(null)
+  const phoneInHeadingRef = useRef<HTMLHeadingElement>(null)
   const validationRef = useRef<HTMLDivElement>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
   const phoneInputRef = useRef<HTMLInputElement>(null)
@@ -562,7 +563,12 @@ function DemoScreenContent({
         aria-labelledby="demo-phone-in-heading"
         className="ca-card mt-3 flex flex-col gap-2 rounded-2xl border border-border-subtle bg-surface p-5"
       >
-        <h2 id="demo-phone-in-heading" className="m-0 text-lg font-bold text-ink">
+        <h2
+          id="demo-phone-in-heading"
+          ref={phoneInHeadingRef}
+          tabIndex={-1}
+          className="m-0 text-lg font-bold text-ink"
+        >
           {t('demo.phoneInHeading')}
         </h2>
         <ul className="m-0 flex list-none flex-wrap gap-x-5 gap-y-1 p-0">
@@ -630,6 +636,17 @@ function DemoScreenContent({
               {codeMutation.isPending ? t('demo.checkingCodeButton') : t('demo.continueButton')}
             </Button>
           </form>
+
+          <div className="border-t border-border-subtle pt-3">
+            <p className="m-0 text-sm text-ink-secondary">{t('demo.noCodeHint')}</p>
+            <a
+              href="#demo-phone-in-heading"
+              onClick={() => phoneInHeadingRef.current?.focus()}
+              className="inline-flex min-h-12 items-center text-sm font-bold text-action underline underline-offset-4"
+            >
+              {t('demo.noCodeJumpLink')}
+            </a>
+          </div>
         </section>
       ) : (
         /* Step 2: Demo call form */

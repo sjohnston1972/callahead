@@ -101,7 +101,7 @@ test('wordmark and tab labels stay on one line at double text size', async ({ pa
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 })
     const labels = page.locator('[data-testid=header-row] a span:visible, .actions nav a span:visible')
-    await expect(labels).toHaveCount(4)
+    await expect(labels).toHaveCount(5)
     for (const label of await labels.all()) {
       expect(
         await label.evaluate((el) => {
