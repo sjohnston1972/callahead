@@ -60,3 +60,7 @@ Removed all claims that nobody has reported a problem on restaurant pages:
 
 - None for Track W. Note that `apps/worker/test/api/d1.test.js` currently has 14 pre-existing failures on this branch (all returning 503 on demo calls), which is outside `apps/web` ownership and was left untouched.
 - No changes to `packages/contract` were needed.
+
+## Second round
+
+Search first, one row of tabs at every text size, a plain line instead of the box about switched-off calls, no sign-in button where it cannot help, two sentences about reports, the tab bar on /demo, and small wording changes. Web unit tests: 296 passed. Playwright: 86 passed (run by the lead, because this run was stopped when the computer was short of memory).

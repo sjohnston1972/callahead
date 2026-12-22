@@ -29,7 +29,7 @@ import {
   isValidDemoPhoneNumber,
 } from '../../lib/demoPhone'
 import { formatWait, formatLanguageName, generateClientId } from '../../lib/format'
-import { Button, CheckboxRow, ErrorNotice, InfoIcon, LinkButton, PhoneIcon, StickyActions } from '../../ui'
+import { Button, CheckboxRow, ErrorNotice, InfoIcon, LinkButton, PhoneIcon } from '../../ui'
 import { QuestionSelector } from '../ask/QuestionSelector'
 import { BookingFields, type BookingFieldRefs } from '../booking/BookingFields'
 import {
@@ -537,7 +537,7 @@ function DemoScreenContent({
       {/* Plain-English explanation for a judge arriving cold */}
       <section
         aria-labelledby="demo-how-it-works-heading"
-        className="ca-card mt-3 flex flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-5"
+        className="ca-card mt-3 flex flex-col gap-2 rounded-2xl border border-border-subtle bg-surface p-5"
       >
         <h2 id="demo-how-it-works-heading" className="m-0 text-lg font-bold text-ink">
           {t('demo.howItWorksHeading')}
@@ -546,14 +546,14 @@ function DemoScreenContent({
 
         <details>
           <summary>{t('demo.ideasHeading')}</summary>
-          <ul className="m-0 list-disc space-y-2 pl-5 text-sm text-ink-secondary">
+          <ul className="m-0 list-disc space-y-1 pb-1 pl-5 text-sm text-ink-secondary">
             <li>{t('demo.idea1')}</li>
             <li>{t('demo.idea2')}</li>
             <li>{t('demo.idea3')}</li>
           </ul>
         </details>
 
-        <p className="m-0 border-t border-border-subtle pt-3 text-xs leading-relaxed text-ink-secondary">
+        <p className="m-0 border-t border-border-subtle pt-2 text-xs leading-relaxed text-ink-secondary">
           {t('demo.privacyAndLimitsNote')}
         </p>
       </section>
@@ -913,7 +913,7 @@ function DemoScreenContent({
             </div>
           ) : null}
 
-          <StickyActions>
+          <div className="pt-2">
             <Button
               type="submit"
               variant="primary"
@@ -927,7 +927,7 @@ function DemoScreenContent({
                   : t('demo.startCallButton')}
               </span>
             </Button>
-          </StickyActions>
+          </div>
         </form>
       )}
     </div>

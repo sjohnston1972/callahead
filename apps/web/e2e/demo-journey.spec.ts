@@ -15,8 +15,8 @@ async function expectNoAxeViolations(page: Page) {
   expect(results.violations).toEqual([])
 }
 
-async function expectFourTabNavGeometryAtLargeText(page: Page, baseFontSizes: number[]) {
-  const result = await page.evaluate((baseSizes) => {
+async function expectFourTabNavGeometryAtLargeText(page: Page) {
+  const result = await page.evaluate(() => {
     const nav = document.querySelector<HTMLElement>('nav[aria-label="Bottom navigation"]')
     if (!nav) return { ok: false, reason: 'Bottom navigation not found' }
     const links = Array.from(nav.querySelectorAll<HTMLAnchorElement>('a'))
@@ -53,11 +53,10 @@ async function expectFourTabNavGeometryAtLargeText(page: Page, baseFontSizes: nu
       const fontSize = Number.parseFloat(window.getComputedStyle(link).fontSize)
       const label = span.textContent?.trim() ?? ''
 
-      const base = baseSizes[i] ?? 12.8
-      if (fontSize < base * 1.9) {
+      if (fontSize < 12) {
         return {
           ok: false,
-          reason: `Tab "${label}" font-size did not scale to 200%: ${fontSize.toFixed(1)}px vs base ${base.toFixed(1)}px`,
+          reason: `Tab "${label}" font-size shrank below 12px: ${fontSize.toFixed(1)}px`,
         }
       }
       if (lr.left < -1 || lr.right > vw + 1) {
@@ -83,6 +82,12 @@ async function expectFourTabNavGeometryAtLargeText(page: Page, baseFontSizes: nu
           reason: `Label "${label}" overflows its tab box`,
         }
       }
+      if (span.scrollWidth > span.clientWidth + 1) {
+        return {
+          ok: false,
+          reason: `Label "${label}" is cut off (${span.scrollWidth} > ${span.clientWidth})`,
+        }
+      }
 
       linkRects.push({
         label,
@@ -103,10 +108,10 @@ async function expectFourTabNavGeometryAtLargeText(page: Page, baseFontSizes: nu
       })
     }
 
-    // Confirm two rows are used when four large labels need room at 320px.
+    // Confirm all four tabs stay on one row even at 320px / 200% text size.
     const distinctRows = new Set(linkRects.map((r) => Math.round(r.top / 10)))
-    if (distinctRows.size < 2) {
-      return { ok: false, reason: `Expected 2 rows at 320px/200%, got ${distinctRows.size} row` }
+    if (distinctRows.size !== 1) {
+      return { ok: false, reason: `Expected 1 row at 320px/200%, got ${distinctRows.size} rows` }
     }
 
     // Check no two tab boxes or label boxes overlap.
@@ -168,7 +173,7 @@ async function expectFourTabNavGeometryAtLargeText(page: Page, baseFontSizes: nu
     }
 
     return { ok: true, reason: '' }
-  }, baseFontSizes)
+  })
 
   expect(result.ok, result.reason).toBe(true)
 }
@@ -302,39 +307,35 @@ test.describe('Demo journey (#14, #A), missing branch details (#B), and normal t
     await expect(page.getByRole('textbox', { name: 'Demo access code' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Start demo call' })).toBeEnabled()
 
-    // Back from /demo goes to Explore, where 4-tab bottom nav is shown.
-    // Measure base font sizes at 320px/100%, then verify 200% scaling, 2-row boxes, zero overlap, and zero bar obscuring.
+    // /demo itself shows the 4-tab bottom nav; verify one-row layout at 320px/200% on Demo, Explore, Calls, and Saved.
     await page.setViewportSize({ width: 320, height: 640 })
-    await page.getByRole('link', { name: 'Back to Explore' }).click()
     const mobileNav = page.getByRole('navigation', { name: 'Bottom navigation' })
     await expect(mobileNav.getByRole('link', { name: 'Demo' })).toBeVisible()
-
-    const baseTabFontSizes = await page.evaluate(() => {
-      const nav = document.querySelector('nav[aria-label="Bottom navigation"]')
-      if (!nav) return []
-      return Array.from(nav.querySelectorAll('a')).map((a) =>
-        Number.parseFloat(window.getComputedStyle(a).fontSize),
-      )
-    })
-    expect(baseTabFontSizes).toHaveLength(4)
+    await expect(mobileNav.getByRole('link', { name: 'Demo' })).toHaveAttribute('aria-current', 'page')
 
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '200%'
     })
     await expectNoHorizontalScroll(page)
-    await expectFourTabNavGeometryAtLargeText(page, baseTabFontSizes)
+    await expectFourTabNavGeometryAtLargeText(page)
+    await expectNoAxeViolations(page)
+
+    await mobileNav.getByRole('link', { name: 'Explore' }).click()
+    await expect(page.locator('#find-restaurant')).toBeVisible()
+    await expectNoHorizontalScroll(page)
+    await expectFourTabNavGeometryAtLargeText(page)
     await expectNoAxeViolations(page)
 
     // Calls and Saved at 320px / 200% text also keep 4-tab boxes clean and unobstructed
     await mobileNav.getByRole('link', { name: 'Calls' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Calls' })).toBeVisible()
     await expectNoHorizontalScroll(page)
-    await expectFourTabNavGeometryAtLargeText(page, baseTabFontSizes)
+    await expectFourTabNavGeometryAtLargeText(page)
 
     await mobileNav.getByRole('link', { name: 'Saved' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Saved restaurants' })).toBeVisible()
     await expectNoHorizontalScroll(page)
-    await expectFourTabNavGeometryAtLargeText(page, baseTabFontSizes)
+    await expectFourTabNavGeometryAtLargeText(page)
 
     // Preferences -> mobile account Demo link returns directly to /demo form
     await page.getByRole('link', { name: 'Preferences' }).click()

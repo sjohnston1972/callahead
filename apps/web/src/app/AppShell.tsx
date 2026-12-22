@@ -8,6 +8,7 @@ import {
   HandsetMark,
   InfoIcon,
   PhoneIcon,
+  PlayIcon,
   SearchIcon,
   SlidersIcon,
   StickyActions,
@@ -18,7 +19,7 @@ import { ErrorBoundary } from './ErrorBoundary'
 import { RouteFocusManager } from './RouteFocusManager'
 import { useSignOut } from './useSignOut'
 
-const TOP_LEVEL_PATHS = new Set(['/', '/saved', '/calls'])
+const TOP_LEVEL_PATHS = new Set(['/', '/saved', '/calls', '/demo'])
 
 export function AppShell() {
   const { t } = useTranslation()
@@ -115,7 +116,7 @@ export function AppShell() {
               <span>{t('nav.calls')}</span>
             </NavLink>
             <NavLink to="/demo" className={navLinkClass}>
-              <PhoneIcon size={18} />
+              <PlayIcon size={18} />
               <span>{t('nav.demo')}</span>
             </NavLink>
             <NavLink to="/preferences" className={navLinkClass}>
@@ -187,7 +188,7 @@ export function AppShell() {
                 <span>{t('nav.calls')}</span>
               </NavLink>
               <NavLink to="/demo" className={mobileTabClass}>
-                <PhoneIcon size={20} />
+                <PlayIcon size={20} />
                 <span>{t('nav.demo')}</span>
               </NavLink>
             </div>

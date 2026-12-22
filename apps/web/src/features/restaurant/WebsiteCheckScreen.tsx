@@ -577,21 +577,6 @@ export function WebsiteCheckScreen() {
         </p>
       ) : null}
 
-      {isCallsDisabled ? (
-        <div
-          data-testid="restaurant-calls-disabled-notice"
-          className="ca-card mt-4 flex flex-col gap-2.5 rounded-2xl border-2 border-unknown-text/50 bg-unknown p-4 text-unknown-text sm:flex-row sm:items-center sm:justify-between"
-        >
-          <p className="m-0 flex items-start gap-2 text-sm font-semibold">
-            <InfoIcon size={18} className="mt-0.5 shrink-0" />
-            <span>{t('ask.reasonCallsDisabled')}</span>
-          </p>
-          <LinkButton to="/demo" variant="primary" className="shrink-0 self-start sm:self-center">
-            {t('calls.tryDemoCall')}
-          </LinkButton>
-        </div>
-      ) : null}
-
       {/* Branch address, official website, and check status */}
       {showGuidePanel ? (
       <section
@@ -1026,7 +1011,9 @@ export function WebsiteCheckScreen() {
             }
           >
             <p className="m-0 text-sm text-ink-secondary">
-              {t('restaurant.reportErrorTeamNote')}
+              {branch.corrections.length > 0
+                ? t('restaurant.reportErrorTeamNoteWithCorrections')
+                : t('restaurant.reportErrorTeamNote')}
             </p>
             <Button
               ref={reportErrorButtonRef}
@@ -1124,7 +1111,15 @@ export function WebsiteCheckScreen() {
 
       <StickyActions>
         <div className="mx-auto max-w-[680px]">
-          {isDemoSessionOrBranch ? (
+          {isCallsDisabled ? (
+            <p
+              data-testid="restaurant-calls-disabled-note"
+              className="mt-0 mb-2 text-center text-sm text-ink-secondary"
+            >
+              {t('ask.reasonCallsDisabled')}
+            </p>
+          ) : null}
+          {isDemoSessionOrBranch || isCallsDisabled ? (
             <LinkButton to="/demo" variant="primary" fullWidth>
               <PhoneIcon size={20} />
               <span>{t('calls.tryDemoCall')}</span>

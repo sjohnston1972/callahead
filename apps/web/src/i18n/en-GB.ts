@@ -179,8 +179,7 @@ export const enGB = {
     unknownDescription: 'Answers are missing, old, unclear, conflicting or come with a warning.',
     allResultsHeading: 'Restaurants in {{location}}',
     allResultsNearHeading: 'Restaurants near you',
-    demoCallout:
-      'Judging or just curious? Try a demo call: CallAhead rings your phone and you play the restaurant.',
+    demoCallout: 'and play the restaurant on your own phone.',
   },
   restaurant: {
     heading: 'Website check',
@@ -233,7 +232,7 @@ export const enGB = {
     viewSource: 'View source',
     viewSourcePage: 'View source (Page {{page}})',
     evidenceStaffHeading: 'Staff reports',
-    evidenceStaffEmpty: 'No staff reports have been published for this restaurant yet.',
+    evidenceStaffEmpty: 'No phone answers have been shared for this restaurant yet.',
     reportDateLabel: 'Staff report, {{date}}',
     reportsDifferHeading: 'Reports differ',
     reportsDifferDescription:
@@ -244,6 +243,8 @@ export const enGB = {
     correctionDate: 'Submitted {{date}}',
     reportError: 'Report an error',
     reportErrorTeamNote: 'Reports go to the CallAhead team. They are not shown on this page.',
+    reportErrorTeamNoteWithCorrections:
+      'New reports go to the CallAhead team. We only show a report here after we have checked it.',
     reportErrorAboutLabel: 'What is this about?',
     reportErrorTargetBranch: 'The restaurant in general',
     reportErrorTargetGoogle: 'The Google listing',
@@ -352,7 +353,7 @@ export const enGB = {
     reasonDetailsUnavailable: "We can't call this restaurant right now. Try again later.",
     reasonUnsupportedCountry: 'Calls to restaurants in this country are not supported yet.',
     reasonDemoAccount:
-      'You are signed in with a demo session, which can only place demo calls to your own phone. Sign out or open the Demo page to try a demo call.',
+      'You are signed in with a demo session, which can only place demo calls to your own phone. Sign out, or choose "Try a demo call" below.',
     goToDemoLink: 'Open Demo page',
     reasonActiveCall:
       'A call is already in progress. Open it or wait for it to finish before starting another.',
@@ -440,7 +441,7 @@ export const enGB = {
     retrySameCallButton: 'Try same request again',
     startRateLimited: 'Too many call requests. Please try again in {{wait}}.',
     startQuotaReached: 'You have reached your call limit and cannot start another call right now.',
-    startCallsDisabled: 'Calling is currently disabled.',
+    startCallsDisabled: 'Calls to real restaurants are switched off for now.',
     startDoNotCall: 'This restaurant asked us never to ring again.',
     startConflictRecent:
       'This restaurant was checked by phone recently. Confirm below if you still want to call.',

@@ -4,7 +4,7 @@ import { TOPICS, type BranchCard, type SearchRequest, type Topic } from '@callah
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useLocation, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import {
   ApiError,
   buildSignInPath,
@@ -422,19 +422,6 @@ export function ExploreScreen() {
         {accountDeletedNotice ?? ''}
       </div>
 
-      {/* Calm demo callout for guests and demo visitors, kept compact so search stays above the fold */}
-      {showDemoCallout ? (
-        <div
-          data-testid="explore-demo-callout"
-          className="ca-card mb-3 flex flex-col gap-2.5 rounded-2xl border border-border-subtle bg-surface-subtle px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
-        >
-          <p className="m-0 text-sm text-ink">{t('explore.demoCallout')}</p>
-          <LinkButton to="/demo" variant="secondary" className="shrink-0 self-start sm:self-center">
-            {t('calls.tryDemoCall')}
-          </LinkButton>
-        </div>
-      ) : null}
-
       {/* Opens the short questions that set the filters */}
       <div className="mt-2">
         <button
@@ -449,6 +436,22 @@ export function ExploreScreen() {
           <span>{t('explore.find.title')}</span>
         </button>
       </div>
+
+      {/* Compact demo link below search so large text never pushes search off screen */}
+      {showDemoCallout ? (
+        <p
+          data-testid="explore-demo-callout"
+          className="mt-2.5 mb-0 text-sm leading-6 text-ink-secondary"
+        >
+          <Link
+            to="/demo"
+            className="font-bold text-action underline underline-offset-4 hover:text-action-hover"
+          >
+            {t('calls.tryDemoCall')}
+          </Link>{' '}
+          {t('explore.demoCallout')}
+        </p>
+      ) : null}
 
       {/* Topic filter controls and removable chips */}
       <section aria-label={t('explore.topicsHeading')} className="mt-2">
