@@ -63,6 +63,9 @@ function isDefiniteFollowUpRejection(error: unknown): boolean {
 
 function getFollowUpRejectionMessage(error: unknown, t: TFunction): string {
   if (error instanceof ApiError) {
+    if (error.code === 'question_limit') {
+      return t('live.followUpQuestionLimit')
+    }
     if (error.code === 'rate_limited') {
       return error.retryAfterSeconds
         ? t('live.followUpRateLimited', { wait: formatWait(error.retryAfterSeconds) })
@@ -112,6 +115,7 @@ export function LiveCallScreen({ streamAdapter = defaultCallStreamAdapter }: Liv
       key={`${sessionScope}:${callId}`}
       callId={callId}
       streamAdapter={streamAdapter}
+      sessionQuery={sessionQuery}
     />
   )
 }
@@ -119,10 +123,15 @@ export function LiveCallScreen({ streamAdapter = defaultCallStreamAdapter }: Liv
 interface LiveCallScreenContentProps {
   callId: string
   streamAdapter: CallStreamAdapter
+  sessionQuery: ReturnType<typeof useSessionQuery>
 }
 
-function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentProps) {
-  const model = useLiveConnection({ callId, streamAdapter })
+function LiveCallScreenContent({
+  callId,
+  streamAdapter,
+  sessionQuery,
+}: LiveCallScreenContentProps) {
+  const model = useLiveConnection({ callId, streamAdapter, sessionQuery })
   const {
     t,
     session,
@@ -130,15 +139,22 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
     dispatch,
     streamStatus,
     announcementsPaused,
+    waveSpeaking,
     captionAnnouncements,
     stateAnnouncement,
     followUpAnnouncement,
     elapsedSeconds,
     followUpText,
     setFollowUpText,
+    followUpTextRef,
     setFollowUpError,
+    questionLimitReached,
+    setQuestionLimitReached,
+    unsentOnCallEnd,
+    viewSummaryLinkRef,
     draftClientMessageIdRef,
     isSendingFollowUpRef,
+    followUpTextareaRef,
     composerOpen,
     endDialogOpen,
     setEndDialogOpen,
@@ -184,6 +200,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
               return {
                 messageId: existingOnServer.messageId,
                 status: existingOnServer.status,
+                ...(existingOnServer.reason !== undefined ? { reason: existingOnServer.reason } : {}),
               }
             }
           }
@@ -219,12 +236,14 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
         clientMessageId: vars.clientMessageId,
         messageId: response.messageId,
         status: response.status,
+        reason: response.reason,
       })
 
-      // Clear draft ONLY when accepted or spoken; preserve draft text if server confirmed 'failed' (Finding 6).
+      // Clear draft ONLY when accepted or spoken AND the diner has not typed new words while sending;
+      // preserve draft text if server confirmed 'failed' (Finding 6 / #45 / #48).
       if (draftClientMessageIdRef.current === vars.clientMessageId) {
         draftClientMessageIdRef.current = null
-        if (resolvedStatus !== 'failed') {
+        if (resolvedStatus !== 'failed' && followUpTextRef.current.trim() === vars.text) {
           setFollowUpText('')
         }
       }
@@ -237,6 +256,9 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
       }
 
       if (isDefiniteFollowUpRejection(error)) {
+        if (error instanceof ApiError && error.code === 'question_limit') {
+          setQuestionLimitReached(true)
+        }
         const reason = getFollowUpRejectionMessage(error, t)
         dispatch({
           type: 'follow_up_not_sent',
@@ -363,6 +385,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
     if (
       !call ||
       call.state !== 'connected' ||
+      questionLimitReached ||
       isSendingFollowUpRef.current ||
       followUpMutation.isPending
     ) {
@@ -381,6 +404,8 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
       return
     }
 
+    // Keep keyboard focus inside the text box while sending so typing is never lost (#45).
+    followUpTextareaRef.current?.focus()
     isSendingFollowUpRef.current = true
     followUpMutation.mutate({
       clientMessageId,
@@ -393,6 +418,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
     if (
       !call ||
       call.state !== 'connected' ||
+      questionLimitReached ||
       isSendingFollowUpRef.current ||
       followUpMutation.isPending ||
       !item.text
@@ -412,6 +438,7 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
     if (
       !call ||
       call.state !== 'connected' ||
+      questionLimitReached ||
       isSendingFollowUpRef.current ||
       followUpMutation.isPending ||
       !item.text
@@ -642,14 +669,16 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
           </div>
           <div
             aria-hidden="true"
-            className={'wave ' + (call.state === 'connected' ? 'speaking' : '')}
+            data-testid="live-sound-wave"
+            data-speaking={String(waveSpeaking)}
+            className={'wave ' + (waveSpeaking ? 'speaking' : '')}
           >
             {[6, 8, 14, 22, 36, 22, 14, 34, 42, 54, 38, 16, 24, 14, 30, 20, 12, 8, 6].map(
               (height, i) => (
                 <i
                   key={i}
                   style={{
-                    height: call.state === 'connected' ? (height / 54) * 100 + '%' : 5,
+                    height: waveSpeaking ? (height / 54) * 100 + '%' : 5,
                     animationDelay: -i * 0.17 + 's',
                   }}
                 />
@@ -712,10 +741,27 @@ function LiveCallScreenContent({ callId, streamAdapter }: LiveCallScreenContentP
             </div>
           ) : null}
 
+          {/* Preserved draft/in-flight question if the call ended while typing or sending (#45) */}
+          {isTerminal && unsentOnCallEnd ? (
+            <div
+              role="alert"
+              data-testid="live-unsent-on-end"
+              className="mt-2.5 space-y-1.5 rounded-xl border border-unknown-text/40 bg-unknown px-3.5 py-2.5 text-sm text-unknown-text"
+            >
+              <p className="m-0 font-bold">{t('live.followUpCallEndedUnsent')}</p>
+              <p className="m-0 rounded-lg bg-canvas px-3 py-2 text-ink">{unsentOnCallEnd}</p>
+            </div>
+          ) : null}
+
           {/* Terminal CTA to view Call summary */}
           {isTerminal ? (
             <div className="mt-2.5">
-              <LinkButton to={`/calls/${call.callId}`} variant="primary" fullWidth>
+              <LinkButton
+                ref={viewSummaryLinkRef}
+                to={`/calls/${call.callId}`}
+                variant="primary"
+                fullWidth
+              >
                 {t('live.viewSummaryButton')}
               </LinkButton>
             </div>

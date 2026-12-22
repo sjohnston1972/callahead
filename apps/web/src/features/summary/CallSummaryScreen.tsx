@@ -50,6 +50,7 @@ import {
   getLoadErrorMessage,
   InfoIcon,
   LinkButton,
+  PhoneIcon,
   StatusBadge,
 } from '../../ui'
 
@@ -572,7 +573,9 @@ export function CallSummaryScreen() {
                         ? t('live.followUpStatusSpoken')
                         : fu.status === 'accepted'
                           ? t('live.followUpStatusAccepted')
-                          : t('live.followUpStatusFailed')}
+                          : fu.reason
+                            ? t(`live.followUpReason.${fu.reason}`)
+                            : t('live.followUpStatusFailed')}
                     </p>
                   </li>
                 ))}
@@ -826,7 +829,28 @@ export function CallSummaryScreen() {
               </div>
             }
           >
-            <p className="m-0 text-base text-ink">{t('summary.deleteDialogBody')}</p>
+            <div className="space-y-3 text-base text-ink">
+              <p className="m-0">{t('summary.deleteDialogBody')}</p>
+              {snapshot.booking?.status === 'confirmed' ||
+              snapshot.booking?.status === 'unconfirmed' ? (
+                <div className="space-y-1.5 rounded-xl border border-unknown-text/35 bg-unknown px-3.5 py-2.5 text-sm font-semibold text-unknown-text">
+                  <p className="m-0">{t('summary.deleteDialogBookingWarning')}</p>
+                  {snapshot.booking.restaurantPhone ? (
+                    <a
+                      href={`tel:${snapshot.booking.restaurantPhone}`}
+                      className="inline-flex min-h-12 items-center gap-2 font-bold text-action underline underline-offset-4"
+                    >
+                      <PhoneIcon size={18} />
+                      <span>
+                        {t('booking.result.ringRestaurantLabel', {
+                          phone: snapshot.booking.restaurantPhone,
+                        })}
+                      </span>
+                    </a>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
           </Dialog>
         </>
       ) : !isDemoCall ? (

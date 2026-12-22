@@ -1,4 +1,4 @@
-import type { useLiveConnection } from './useLiveConnection'
+import { getFollowUpFailedMessage, type useLiveConnection } from './useLiveConnection'
 import { Button, StickyActions, TopicIcon } from '../../ui'
 import { FOLLOW_UP_MAX_LENGTH } from '@callahead/contract'
 interface Props {
@@ -24,6 +24,7 @@ export function LiveActions({
     setFollowUpText,
     followUpError,
     setFollowUpError,
+    questionLimitReached,
     draftClientMessageIdRef,
     followUpTextareaRef,
     composerOpen,
@@ -33,10 +34,13 @@ export function LiveActions({
   } = model
   if (!call) return null
 
+  const alertMessage = questionLimitReached ? t('live.followUpQuestionLimit') : followUpError
+  const boxEnabled = canSendFollowUp && !questionLimitReached
+
   const latestFollowUp = call.followUps.at(-1) ?? null
   const showInlineStatus =
     latestFollowUp !== null &&
-    !followUpError &&
+    !alertMessage &&
     (latestFollowUp.status === 'sending' ||
       latestFollowUp.status === 'accepted' ||
       latestFollowUp.status === 'failed' ||
@@ -48,7 +52,7 @@ export function LiveActions({
         ? t('live.followUpInlineAccepted')
         : latestFollowUp.status === 'spoken'
           ? t('live.followUpInlineSpoken')
-          : t('live.followUpInlineFailed')
+          : getFollowUpFailedMessage(latestFollowUp.failureReason, t, true)
     : null
 
   return (
@@ -58,12 +62,12 @@ export function LiveActions({
         composerOpen ? (
           <section className="ca-live-shell px-5" aria-label={t('live.followUpHeading')}>
           <form onSubmit={handleSubmitFollowUp}>
-            {followUpError ? (
+            {alertMessage ? (
               <p
                 role="alert"
                 className="m-0 rounded-xl border border-destructive/40 bg-canvas px-3 py-1.5 text-sm font-semibold text-destructive"
               >
-                {followUpError}
+                {alertMessage}
               </p>
             ) : null}
 
@@ -76,7 +80,7 @@ export function LiveActions({
                 id="follow-up-input"
                 rows={1}
                 maxLength={FOLLOW_UP_MAX_LENGTH}
-                disabled={!canSendFollowUp || sending}
+                disabled={!boxEnabled}
                 value={followUpText}
                 placeholder={t('live.followUpPlaceholder')}
                 aria-describedby="follow-up-hint follow-up-count"
@@ -105,7 +109,7 @@ export function LiveActions({
               <Button
                 type="submit"
                 variant="primary"
-                disabled={!canSendFollowUp || sending || followUpText.trim().length === 0}
+                disabled={!boxEnabled || sending || followUpText.trim().length === 0}
                 className="col-start-2 row-start-1 shrink-0 !min-h-12 !px-4 !py-2"
               >
                 {sending ? t('live.followUpSending') : t('live.followUpSend')}
@@ -119,10 +123,12 @@ export function LiveActions({
                     max: FOLLOW_UP_MAX_LENGTH,
                   })}
                 </span>
-                <span id="follow-up-hint" className={canSendFollowUp ? 'sr-only' : 'ml-2 text-ink'}>
-                  {canSendFollowUp
-                    ? t('live.followUpHint', { max: FOLLOW_UP_MAX_LENGTH })
-                    : t('live.followUpUnavailable')}
+                <span id="follow-up-hint" className={boxEnabled ? 'sr-only' : 'ml-2 text-ink'}>
+                  {questionLimitReached
+                    ? t('live.followUpQuestionLimit')
+                    : canSendFollowUp
+                      ? t('live.followUpHint', { max: FOLLOW_UP_MAX_LENGTH })
+                      : t('live.followUpUnavailable')}
                 </span>
               </div>
               {inlineStatusText ? (

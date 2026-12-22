@@ -84,7 +84,7 @@ describe('Ask the restaurant screen (/restaurants/:id/ask)', () => {
     expect(screen.getByText(/Nothing from this call is published unless/i)).toBeInTheDocument()
     expect(
       screen.getByText(
-        'We keep the text of your call for 30 days. The person who runs CallAhead can read it to fix faults.',
+        'We keep the word-for-word text of your call for 30 days, and the person who runs CallAhead can read it to fix faults. The answers and the summary stay until you delete the call.',
       ),
     ).toBeInTheDocument()
     expect(

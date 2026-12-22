@@ -133,6 +133,7 @@ interface MockPreviewRecord {
 
 interface MockPublishedReportMeta {
   reportId: string
+  previewId: string
   callId: string
   branchId: string
   ownerUserId: string
@@ -145,6 +146,8 @@ let testRestaurantBranch: MockBranchRecord = createTestRestaurantBranch()
 let detailsMissingBranch: MockBranchRecord = createDetailsMissingBranch()
 const pollCounts = new Map<string, number>()
 let failedOnceTriggered = false
+const sse500Remaining = new Map<string, number>()
+const sseOpenedOnce = new Set<string>()
 let activeCsrfToken: string | null = null
 let sessionSequence = 0
 let browserSessionId = 'mock-browser-session-1'
@@ -255,6 +258,8 @@ export function resetMockState(): void {
   detailsMissingBranch = createDetailsMissingBranch()
   pollCounts.clear()
   failedOnceTriggered = false
+  sse500Remaining.clear()
+  sseOpenedOnce.clear()
   activeCsrfToken = null
   sessionSequence = 0
   browserSessionId = 'mock-browser-session-1'
@@ -1342,7 +1347,7 @@ export const handlers = [
       return HttpResponse.json(
         {
           error: {
-            code: 'quota_reached',
+            code: 'daily_cap_reached',
             message: 'CallAhead has reached its daily call limit.',
           },
         },
@@ -1568,10 +1573,18 @@ export const handlers = [
     }
 
     const numberCount = demoCallsPerNumber.get(parsed.data.phoneNumber) ?? 0
-    if (
-      numberCount >= DEMO_PER_NUMBER_DAILY_LIMIT ||
-      demoTotalCallsToday >= DEMO_TOTAL_DAILY_LIMIT
-    ) {
+    if (demoTotalCallsToday >= DEMO_TOTAL_DAILY_LIMIT) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'daily_cap_reached',
+            message: 'The daily demo call limit has been reached.',
+          },
+        },
+        { status: 429 },
+      )
+    }
+    if (numberCount >= DEMO_PER_NUMBER_DAILY_LIMIT) {
       return HttpResponse.json(
         {
           error: {
@@ -1766,12 +1779,28 @@ export const handlers = [
       0,
     )
 
-    if (!getMockCallSnapshot(callId, owner ?? undefined)) {
+    const snapshot = getMockCallSnapshot(callId, owner ?? undefined)
+    if (!snapshot) {
       return HttpResponse.json(
         { error: { code: 'not_found', message: 'Call not found.' } },
         { status: 404 },
       )
     }
+
+    // Deterministic test hook: after the initial stream has opened and dropped, fail the next
+    // 2 reconnects with 500 so real browser EventSource enters readyState CLOSED (2) and
+    // exercises backoff reconnect (#41).
+    if (sseOpenedOnce.has(callId) && snapshot.customQuestion?.includes('[sse-500-twice]')) {
+      const remaining = sse500Remaining.get(callId) ?? 2
+      if (remaining > 0) {
+        sse500Remaining.set(callId, remaining - 1)
+        return HttpResponse.json(
+          { error: { code: 'internal', message: 'Temporary stream outage.' } },
+          { status: 500 },
+        )
+      }
+    }
+    sseOpenedOnce.add(callId)
 
     const encoder = new TextEncoder()
     let unsubscribe: (() => void) | null = null
@@ -1785,7 +1814,7 @@ export const handlers = [
           send: (event) => {
             if (closed) return
             try {
-              const frame = `id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`
+              const frame = `id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
               controller.enqueue(encoder.encode(frame))
             } catch {
               closed = true
@@ -2135,10 +2164,23 @@ export const handlers = [
       )
     }
 
-    // Check idempotency FIRST so retrying the exact same publish returns the created reportId.
+    // Check idempotency FIRST, then match worker handler.ts: replaying a publish whose
+    // report was already withdrawn must return 409 stale_preview, not a cached 201 (#54).
     const idemKey = `${owner.userId}:${keyOrError}`
     const existingPublish = publishIdempotency.get(idemKey)
     if (existingPublish) {
+      const existingMeta = publishedReports.get(existingPublish.reportId)
+      if (existingMeta?.withdrawn) {
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'stale_preview',
+              message: 'This report was withdrawn. Create a new preview to review again.',
+            },
+          },
+          { status: 409 },
+        )
+      }
       return HttpResponse.json(existingPublish, { status: 201 })
     }
 
@@ -2148,6 +2190,27 @@ export const handlers = [
         { error: { code: 'not_found', message: 'Preview not found.' } },
         { status: 404 },
       )
+    }
+
+    // Match worker reports.ts: reusing the same previewId after withdrawal returns 409 stale_preview.
+    const existingForPreview = Array.from(publishedReports.values()).find(
+      (meta) => meta.previewId === preview.previewId && meta.ownerUserId === owner.userId,
+    )
+    if (existingForPreview) {
+      if (existingForPreview.withdrawn) {
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'stale_preview',
+              message: 'This report was withdrawn. Create a new preview to review again.',
+            },
+          },
+          { status: 409 },
+        )
+      }
+      const res = PublishResponseSchema.parse({ reportId: existingForPreview.reportId })
+      publishIdempotency.set(idemKey, res)
+      return HttpResponse.json(res, { status: 201 })
     }
 
     const snapshot = getMockCallSnapshot(preview.callId, owner)
@@ -2225,6 +2288,7 @@ export const handlers = [
     updateMockCallSharing(snapshot.id, { status: 'published', reportId })
     publishedReports.set(reportId, {
       reportId,
+      previewId: preview.previewId,
       callId: snapshot.id,
       branchId: branchRecord.detail.id,
       ownerUserId: owner.userId,

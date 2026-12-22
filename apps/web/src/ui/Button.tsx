@@ -1,5 +1,5 @@
 import type { ComponentPropsWithRef, ReactNode } from 'react'
-import { Link, type LinkProps } from 'react-router'
+import { Link } from 'react-router'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'destructive' | 'ghost'
 
@@ -42,7 +42,7 @@ export function Button({
   )
 }
 
-export interface LinkButtonProps extends LinkProps {
+export interface LinkButtonProps extends ComponentPropsWithRef<typeof Link> {
   variant?: ButtonVariant
   fullWidth?: boolean
   children: ReactNode

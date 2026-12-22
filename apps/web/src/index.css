@@ -265,6 +265,10 @@ html[data-contrast='high'] .ca-band {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .speaking i {
+    animation: none !important;
+  }
+
   *,
   *::before,
   *::after {

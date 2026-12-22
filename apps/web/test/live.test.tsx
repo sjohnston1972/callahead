@@ -951,7 +951,10 @@ describe('Live call screen (/calls/:id/live)', () => {
           })
         }
         if (mode === 'http_failed') {
-          return HttpResponse.json({ messageId: 'msg-failed-1', status: 'failed' }, { status: 201 })
+          return HttpResponse.json(
+            { messageId: 'msg-failed-1', status: 'failed', reason: 'not_checked' },
+            { status: 201 },
+          )
         }
         if (mode === 'ambiguous_500') {
           return HttpResponse.json(
@@ -1012,8 +1015,8 @@ describe('Live call screen (/calls/:id/live)', () => {
     await user.click(screen.getByRole('button', { name: 'Send' }))
 
     expect(
-      await screen.findByText(/Not asked\. This question was not asked on the call\./i),
-    ).toBeInTheDocument()
+      await screen.findAllByText('Not asked: we could not check it. You can send it again.'),
+    ).not.toHaveLength(0)
     expect(input).toHaveValue('Server rejected question?')
 
     // Explicitly resending a confirmed server failure uses a NEW clientMessageId

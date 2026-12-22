@@ -48,6 +48,7 @@ export { getSession, useSessionQuery } from './session'
 export {
   defaultCallStreamAdapter,
   EventSourceCallStreamAdapter,
+  STREAM_RECONNECT_DELAYS_MS,
   type CallStreamAdapter,
   type CallStreamHandlers,
   type CallStreamSubscription,

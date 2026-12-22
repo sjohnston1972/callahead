@@ -1,4 +1,4 @@
-import type { useLiveConnection } from './useLiveConnection'
+import { getFollowUpFailedMessage, type useLiveConnection } from './useLiveConnection'
 import { TopicIcon, TopicRow } from '../../ui'
 import { TOPICS } from '@callahead/contract'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -31,6 +31,7 @@ export function LiveTranscript({
     captionsScrollRef,
     composerOpen,
     followUpError,
+    questionLimitReached,
     isTerminal,
     terminalSnapshotLoaded,
     fetchTerminalSnapshot,
@@ -76,8 +77,8 @@ export function LiveTranscript({
   }, [answersOpen, findingsCount, followUpsCount, isTerminal, terminalSnapshotLoaded, terminalRefreshStatus])
 
   if (!call) return null
-  function getFollowUpStatusLabel(status: LiveFollowUpItem['status']): string {
-    switch (status) {
+  function getFollowUpStatusLabel(item: LiveFollowUpItem): string {
+    switch (item.status) {
       case 'sending':
         return t('live.followUpStatusSending')
       case 'accepted':
@@ -85,7 +86,7 @@ export function LiveTranscript({
       case 'spoken':
         return t('live.followUpStatusSpoken')
       case 'failed':
-        return t('live.followUpStatusFailed')
+        return getFollowUpFailedMessage(item.failureReason, t)
       case 'uncertain':
         return t('live.followUpStatusUncertain')
       case 'not_sent':
@@ -388,11 +389,14 @@ export function LiveTranscript({
                         item.reason &&
                         (!composerOpen || followUpError !== item.reason)
                           ? item.reason
-                          : getFollowUpStatusLabel(item.status)}
+                          : getFollowUpStatusLabel(item)}
                       </span>
                     </span>
 
-                    {item.status === 'uncertain' && canSendFollowUp && item.text ? (
+                    {item.status === 'uncertain' &&
+                    canSendFollowUp &&
+                    !questionLimitReached &&
+                    item.text ? (
                       <Button
                         variant="secondary"
                         disabled={sending}
@@ -402,7 +406,10 @@ export function LiveTranscript({
                       </Button>
                     ) : null}
 
-                    {item.status === 'not_sent' && canSendFollowUp && item.text ? (
+                    {item.status === 'not_sent' &&
+                    canSendFollowUp &&
+                    !questionLimitReached &&
+                    item.text ? (
                       <Button
                         variant="secondary"
                         disabled={sending}
@@ -412,7 +419,11 @@ export function LiveTranscript({
                       </Button>
                     ) : null}
 
-                    {item.status === 'failed' && canSendFollowUp && item.text ? (
+                    {item.status === 'failed' &&
+                    item.failureReason === 'not_checked' &&
+                    canSendFollowUp &&
+                    !questionLimitReached &&
+                    item.text ? (
                       <Button
                         variant="secondary"
                         disabled={sending}

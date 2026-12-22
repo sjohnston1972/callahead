@@ -1,4 +1,4 @@
-import { isTerminalState, type Caption } from '@callahead/contract'
+import { isTerminalState, type Caption, type FollowUpReason } from '@callahead/contract'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
@@ -7,8 +7,9 @@ import {
   getCallSnapshotWithMeta,
   getSessionScope,
   queryKeys,
-  useSessionQuery,
+  type useSessionQuery,
   type CallStreamAdapter,
+  type CallStreamSubscription,
 } from '../../api'
 import { formatLocalDateTime } from '../../lib/format'
 import { liveCallReducer, type LiveFollowUpStatus } from './liveCallReducer'
@@ -21,6 +22,17 @@ interface CaptionAnnouncement {
 interface FollowUpAnnouncement {
   id: number
   text: string
+}
+
+export function getFollowUpFailedMessage(
+  reason: FollowUpReason | undefined,
+  t: TFunction,
+  inline = false,
+): string {
+  if (reason) {
+    return t(`live.followUpReason.${reason}`)
+  }
+  return inline ? t('live.followUpInlineFailed') : t('live.followUpStatusFailed')
 }
 
 function formatCaptionAnnouncement(caption: Caption, t: TFunction): string {
@@ -43,12 +55,16 @@ function formatCaptionAnnouncement(caption: Caption, t: TFunction): string {
   return `${speaker}: ${primaryText}`
 }
 
-export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenContentProps) {
+export function useLiveConnection({
+  callId,
+  streamAdapter,
+  sessionQuery,
+}: LiveCallScreenContentProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
 
-  // Keep session query warm so CSRF token and activeCallId are available for recovery End call.
-  const sessionQuery = useSessionQuery()
+  // Reuse the parent's session query so mounting LiveCallScreenContent never triggers a
+  // second observer refetch loop when /session fails offline (#42).
   const session = sessionQuery.data
   const sessionScope = getSessionScope(session)
 
@@ -72,11 +88,46 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
   // Follow-up composer state
   const [followUpText, setFollowUpText] = useState('')
   const [followUpError, setFollowUpError] = useState<string | null>(null)
+  const [questionLimitReached, setQuestionLimitReached] = useState(false)
+  const [unsentOnCallEnd, setUnsentOnCallEnd] = useState<string | null>(null)
   const draftClientMessageIdRef = useRef<string | null>(null)
   const isSendingFollowUpRef = useRef(false)
+  const followUpTextRef = useRef('')
+  followUpTextRef.current = followUpText
   const followUpTextareaRef = useRef<HTMLTextAreaElement>(null)
+  const viewSummaryLinkRef = useRef<HTMLAnchorElement>(null)
+  const shouldFocusSummaryRef = useRef(false)
+  const wasActiveCallRef = useRef(false)
   const [composerOpen, setComposerOpen] = useState(false)
   const openButton = useRef<HTMLButtonElement>(null)
+  const [isSpeaking, setIsSpeaking] = useState(false)
+  const speakingTimerRef = useRef<number | null>(null)
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const update = () => setPrefersReducedMotion(media.matches)
+    update()
+    media.addEventListener?.('change', update)
+    return () => {
+      media.removeEventListener?.('change', update)
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (speakingTimerRef.current !== null) {
+        window.clearTimeout(speakingTimerRef.current)
+        speakingTimerRef.current = null
+      }
+    }
+  }, [])
+
   useLayoutEffect(() => {
     if (!composerOpen) return
     const field = followUpTextareaRef.current
@@ -158,6 +209,53 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
   const callState = call?.state
   const isTerminal = callState ? isTerminalState(callState) : false
   const terminalSnapshotLoaded = call?.terminalSnapshotLoaded ?? false
+  const isOnHold = /\bon hold\b/i.test(call?.statusDetail ?? '')
+
+  // Stop the sound wave whenever the call is not connected, on hold, or has ended.
+  useEffect(() => {
+    if (callState !== 'connected' || isOnHold || isTerminal) {
+      if (speakingTimerRef.current !== null) {
+        window.clearTimeout(speakingTimerRef.current)
+        speakingTimerRef.current = null
+      }
+      setIsSpeaking(false)
+    }
+  }, [callState, isOnHold, isTerminal])
+
+  // If the call ends while the user is typing or sending a follow-up, keep their words visible
+  // and move keyboard focus to "View call summary" (#45).
+  useEffect(() => {
+    if (!callLoaded || !call) return
+    if (!isTerminal) {
+      wasActiveCallRef.current = true
+      return
+    }
+    if (!wasActiveCallRef.current) return
+    wasActiveCallRef.current = false
+
+    const draftText = followUpTextRef.current.trim()
+    const inFlightItem = call.followUps.find((f) => f.status === 'sending')
+    const keptWords = draftText || (inFlightItem?.text?.trim() ?? '')
+    const composerHadFocus =
+      composerOpen &&
+      typeof document !== 'undefined' &&
+      (document.activeElement === followUpTextareaRef.current ||
+        Boolean(followUpTextareaRef.current?.form?.contains(document.activeElement)))
+
+    if (keptWords.length > 0) {
+      setUnsentOnCallEnd(keptWords)
+      shouldFocusSummaryRef.current = true
+    } else if (composerHadFocus || isSendingFollowUpRef.current) {
+      shouldFocusSummaryRef.current = true
+    }
+  }, [call, callLoaded, composerOpen, isTerminal])
+
+  useLayoutEffect(() => {
+    if (isTerminal && shouldFocusSummaryRef.current && viewSummaryLinkRef.current) {
+      shouldFocusSummaryRef.current = false
+      viewSummaryLinkRef.current.focus()
+    }
+  }, [isTerminal, unsentOnCallEnd])
 
   // Fetch an authoritative terminal snapshot once a call reaches a terminal state (Finding 2).
   const fetchTerminalSnapshot = useCallback(async () => {
@@ -200,11 +298,14 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
   useEffect(() => {
     if (!callLoaded || !callId || isTerminal) {
       setStreamStatus('idle')
+      reconnectingNotifiedRef.current = false
       return
     }
 
     let active = true
-    const subscription = streamAdapter.subscribe(callId, lastSeqRef.current, {
+    let subscription: CallStreamSubscription | null = null
+    subscription = streamAdapter.subscribe(callId, lastSeqRef.current, {
+      getAfterSeq: () => lastSeqRef.current,
       onOpen: () => {
         if (!active) return
         setStreamStatus('connected')
@@ -218,8 +319,28 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
         setStreamStatus('connected')
         if (reconnectingNotifiedRef.current) {
           reconnectingNotifiedRef.current = false
+          setStateAnnouncement(t('live.reconnectedAnnouncement'))
+        }
+        if (
+          event.type === 'caption' &&
+          (event.speaker === 'staff' || event.speaker === 'assistant')
+        ) {
+          setIsSpeaking(true)
+          if (speakingTimerRef.current !== null) {
+            window.clearTimeout(speakingTimerRef.current)
+          }
+          speakingTimerRef.current = window.setTimeout(() => {
+            speakingTimerRef.current = null
+            setIsSpeaking(false)
+          }, WAVE_SPEAKING_WINDOW_MS)
         }
         dispatch({ type: 'apply_event', event, receivedAtMs: Date.now() })
+        // Stop listening immediately on terminal state so server-side stream EOF
+        // does not fire a spurious "Connection lost" error before React cleans up.
+        if (event.type === 'state' && isTerminalState(event.state)) {
+          active = false
+          subscription?.close()
+        }
       },
       onError: () => {
         if (!active) return
@@ -230,10 +351,13 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
         }
       },
     })
+    if (!active) {
+      subscription.close()
+    }
 
     return () => {
       active = false
-      subscription.close()
+      subscription?.close()
     }
   }, [callLoaded, callId, isTerminal, streamAdapter, t])
 
@@ -399,6 +523,7 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
     }
 
     let nextAnnouncement: string | null = null
+    let textToRestoreForEdit: string | null = null
     for (const item of call.followUps) {
       const previous = announcedFollowUpsRef.current.get(item.clientMessageId)
       if (previous === item.status) continue
@@ -408,8 +533,23 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
       } else if (item.status === 'spoken') {
         nextAnnouncement = t('live.followUpAnnouncementSpoken')
       } else if (item.status === 'failed') {
-        nextAnnouncement = t('live.followUpAnnouncementFailed')
+        nextAnnouncement = item.failureReason
+          ? getFollowUpFailedMessage(item.failureReason, t)
+          : t('live.followUpAnnouncementFailed')
+        if (
+          item.text &&
+          item.failureReason !== 'not_checked' &&
+          item.failureReason !== 'call_over' &&
+          call.state === 'connected' &&
+          followUpTextRef.current.trim().length === 0
+        ) {
+          textToRestoreForEdit = item.text
+        }
       }
+    }
+
+    if (textToRestoreForEdit) {
+      setFollowUpText(textToRestoreForEdit)
     }
 
     if (nextAnnouncement) {
@@ -521,6 +661,14 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
     el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden'
   }, [followUpText, composerOpen, callLoaded])
 
+  const waveSpeaking = Boolean(
+    call?.state === 'connected' &&
+      !isOnHold &&
+      !announcementsPaused &&
+      !prefersReducedMotion &&
+      isSpeaking,
+  )
+
   return {
     t,
     session,
@@ -530,6 +678,7 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
     terminalRefreshStatus,
     announcementsPaused,
     setAnnouncementsPaused,
+    waveSpeaking,
     captionAnnouncements,
     stateAnnouncement,
     followUpAnnouncement,
@@ -538,8 +687,13 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
     hasUnreadCaptions,
     followUpText,
     setFollowUpText,
+    followUpTextRef,
     followUpError,
     setFollowUpError,
+    questionLimitReached,
+    setQuestionLimitReached,
+    unsentOnCallEnd,
+    viewSummaryLinkRef,
     draftClientMessageIdRef,
     isSendingFollowUpRef,
     followUpTextareaRef,
@@ -569,7 +723,9 @@ export function useLiveConnection({ callId, streamAdapter }: LiveCallScreenConte
 }
 
 const SNAPSHOT_FALLBACK_POLL_MS = 5000
+const WAVE_SPEAKING_WINDOW_MS = 2000
 interface LiveCallScreenContentProps {
   callId: string
   streamAdapter: CallStreamAdapter
+  sessionQuery: ReturnType<typeof useSessionQuery>
 }

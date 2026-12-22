@@ -198,6 +198,7 @@ test.describe('#32 Demo discoverability, Explore layout at Extra large and 200%,
     await expectFourBottomNavTabsOnOneRow(page)
 
     // Step 1 Continue button and phone-in jump link are never covered by the bottom bar when scrolled down
+    await expect(page.getByRole('button', { name: 'Continue' })).toBeVisible()
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
     const step1Clear = await page.evaluate(() => {
       const bar = document.querySelector('nav[aria-label="Bottom navigation"]')?.closest('.actions')?.getBoundingClientRect()

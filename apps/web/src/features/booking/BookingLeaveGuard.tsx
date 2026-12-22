@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useLocation, useNavigate } from 'react-router'
+import { UNSAFE_DataRouterContext, useBlocker, useLocation, useNavigate } from 'react-router'
 import { Button, Dialog } from '../../ui'
 
 export interface BookingLeaveGuardProps {
@@ -8,26 +8,100 @@ export interface BookingLeaveGuardProps {
   active: boolean
 }
 
+function useBeforeUnloadGuard(active: boolean) {
+  useEffect(() => {
+    if (!active) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+    }
+  }, [active])
+}
+
 /**
- * Warns the diner before leaving the live call page while a table booking is still
- * pending, because CallAhead can only ask them to confirm while the page stays open.
- * Handles both browser tab close/reload (beforeunload) and in-app navigation links.
+ * Data-router implementation using React Router's useBlocker so browser Back,
+ * the header back arrow, and in-app links all show the same confirmation dialog,
+ * and confirming leaves with a single press (#43).
  */
-export function BookingLeaveGuard({ active }: BookingLeaveGuardProps) {
+function DataRouterBookingLeaveGuard({ active }: BookingLeaveGuardProps) {
+  const { t } = useTranslation()
+  useBeforeUnloadGuard(active)
+
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (!active) return false
+    return (
+      currentLocation.pathname !== nextLocation.pathname ||
+      currentLocation.search !== nextLocation.search ||
+      currentLocation.hash !== nextLocation.hash
+    )
+  })
+
+  // If the call ends or the booking settles while the dialog is open, dismiss the block.
+  useEffect(() => {
+    if (!active && blocker.state === 'blocked') {
+      blocker.reset()
+    }
+  }, [active, blocker])
+
+  return (
+    <Dialog
+      open={blocker.state === 'blocked'}
+      title={t('booking.liveStatus.leaveDialogTitle')}
+      onClose={() => {
+        if (blocker.state === 'blocked') {
+          blocker.reset()
+        }
+      }}
+      footer={
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-end">
+          <Button
+            variant="primary"
+            onClick={() => {
+              if (blocker.state === 'blocked') {
+                blocker.reset()
+              }
+            }}
+          >
+            {t('booking.liveStatus.leaveStayButton')}
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              if (blocker.state === 'blocked') {
+                blocker.proceed()
+              }
+            }}
+          >
+            {t('booking.liveStatus.leaveAnywayButton')}
+          </Button>
+        </div>
+      }
+    >
+      <p className="m-0 text-base text-ink">{t('booking.liveStatus.leaveDialogBody')}</p>
+    </Dialog>
+  )
+}
+
+/**
+ * Fallback guard for isolated unit tests that render LiveCallScreen inside a
+ * non-data MemoryRouter without a DataRouterContext.
+ */
+function FallbackBookingLeaveGuard({ active }: BookingLeaveGuardProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
   const [pendingPath, setPendingPath] = useState<string | null>(null)
 
+  useBeforeUnloadGuard(active)
+
   useEffect(() => {
     if (!active) {
       setPendingPath(null)
       return
-    }
-
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = ''
     }
 
     const handleDocumentClick = (event: MouseEvent) => {
@@ -58,10 +132,8 @@ export function BookingLeaveGuard({ active }: BookingLeaveGuardProps) {
       setPendingPath(nextFullPath)
     }
 
-    window.addEventListener('beforeunload', handleBeforeUnload)
     document.addEventListener('click', handleDocumentClick, true)
     return () => {
-      window.removeEventListener('beforeunload', handleBeforeUnload)
       document.removeEventListener('click', handleDocumentClick, true)
     }
   }, [active, location.hash, location.pathname, location.search])
@@ -94,4 +166,17 @@ export function BookingLeaveGuard({ active }: BookingLeaveGuardProps) {
       <p className="m-0 text-base text-ink">{t('booking.liveStatus.leaveDialogBody')}</p>
     </Dialog>
   )
+}
+
+/**
+ * Warns the diner before leaving the live call page while a table booking is still
+ * pending, because CallAhead can only ask them to confirm while the page stays open.
+ * Handles browser Back, in-app navigation links, and browser tab close/reload.
+ */
+export function BookingLeaveGuard({ active }: BookingLeaveGuardProps) {
+  const dataRouterContext = useContext(UNSAFE_DataRouterContext)
+  if (dataRouterContext) {
+    return <DataRouterBookingLeaveGuard active={active} />
+  }
+  return <FallbackBookingLeaveGuard active={active} />
 }

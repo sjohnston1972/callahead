@@ -15,11 +15,9 @@ import {
   DEFAULT_PREFERENCES,
   deleteAccount,
   getAuthEpoch,
-  getCsrfToken,
   getSession,
   getSessionScope,
   queryKeys,
-  refreshSession,
   savePreferences,
   setCsrfToken,
   useSessionQuery,
@@ -37,12 +35,20 @@ import {
   CheckboxRow,
   Dialog,
   ErrorNotice,
+  getLoadErrorMessage,
   InfoIcon,
   LinkButton,
 } from '../../ui'
 
 import { AccountLine } from '../../app/AppShell'
 import { TopicIcon, SectionBand } from '../../ui'
+
+class AccountChangedError extends Error {
+  constructor() {
+    super('Signed-in account changed before deletion')
+    this.name = 'AccountChangedError'
+  }
+}
 export function PreferencesScreen() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -72,7 +78,13 @@ export function PreferencesScreen() {
   const [readingLang, setReadingLang] = useState<Language>('en-GB')
   const [hydratedScope, setHydratedScope] = useState<string | null>(null)
   const [clearDialogOpen, setClearDialogOpen] = useState(false)
-  const [deleteAccountDialogOpen, setDeleteAccountDialogOpen] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<{
+    userId: string
+    email: string | null
+  } | null>(null)
+  const deleteAccountDialogOpen = Boolean(
+    deleteTarget && canDeleteAccount && user?.id === deleteTarget.userId,
+  )
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<{
     message: string
@@ -82,6 +94,13 @@ export function PreferencesScreen() {
     message: string
     requiresSignIn: boolean
   } | null>(null)
+
+  // Close the delete-account dialog immediately if the signed-in account changes (including from another tab, #40).
+  useEffect(() => {
+    if (deleteTarget && (!canDeleteAccount || user?.id !== deleteTarget.userId)) {
+      setDeleteTarget(null)
+    }
+  }, [canDeleteAccount, deleteTarget, user?.id])
 
   // Hydrate account form state when server preferences load for the active session scope.
   useEffect(() => {
@@ -194,15 +213,21 @@ export function PreferencesScreen() {
     mutationKey: DELETE_ACCOUNT_MUTATION_KEY,
     networkMode: 'always',
     retry: false,
-    mutationFn: async (startedEpoch: number) => {
+    mutationFn: async (vars: { expectedUserId: string; startedEpoch: number }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new Error('offline')
       }
-      if (!getCsrfToken()) {
-        await refreshSession()
+      // Ask the server for the current session right before deleting and stop if it is another account (#40).
+      const freshSession = await getSession()
+      if (
+        !freshSession.user ||
+        freshSession.user.isDemo ||
+        freshSession.user.id !== vars.expectedUserId
+      ) {
+        throw new AccountChangedError()
       }
       await deleteAccount()
-      return startedEpoch
+      return vars.startedEpoch
     },
     onMutate: () => {
       setDeleteAccountError(null)
@@ -210,7 +235,7 @@ export function PreferencesScreen() {
     },
     onSuccess: async (startedEpoch) => {
       if (getAuthEpoch() !== startedEpoch) return
-      setDeleteAccountDialogOpen(false)
+      setDeleteTarget(null)
       setCsrfToken(null)
       clearPrivateClientState(queryClient, {
         clearCallMemory: clearAll,
@@ -243,9 +268,16 @@ export function PreferencesScreen() {
 
       void navigate('/', { replace: true, state: { flashNotice: 'account_deleted' } })
     },
-    onError: (error, startedEpoch) => {
-      if (getAuthEpoch() !== startedEpoch) return
-      setDeleteAccountDialogOpen(false)
+    onError: (error, vars) => {
+      setDeleteTarget(null)
+      if (error instanceof AccountChangedError) {
+        setDeleteAccountError({
+          message: t('preferences.deleteAccountChangedError'),
+          requiresSignIn: false,
+        })
+        return
+      }
+      if (getAuthEpoch() !== vars.startedEpoch) return
       if (
         (error instanceof Error && error.message === 'offline') ||
         (typeof navigator !== 'undefined' && navigator.onLine === false)
@@ -521,7 +553,7 @@ export function PreferencesScreen() {
         ) : preferencesError ? (
           <ErrorNotice
             title={t('preferences.loadErrorTitle')}
-            message={t('preferences.loadErrorBody')}
+            message={getLoadErrorMessage(preferencesError, t, t('preferences.loadErrorBody'))}
             onRetry={() => {
               void refetchPreferences()
             }}
@@ -693,9 +725,9 @@ export function PreferencesScreen() {
                 variant="secondary"
                 aria-disabled={deleteAccountMutation.isPending || undefined}
                 onClick={() => {
-                  if (deleteAccountMutation.isPending) return
+                  if (deleteAccountMutation.isPending || !user || user.isDemo) return
                   setDeleteAccountError(null)
-                  setDeleteAccountDialogOpen(true)
+                  setDeleteTarget({ userId: user.id, email: user.email })
                 }}
               >
                 {t('preferences.deleteAccountButton')}
@@ -738,7 +770,7 @@ export function PreferencesScreen() {
         initialFocusRef={deleteAccountCancelRef}
         onClose={() => {
           if (!deleteAccountMutation.isPending) {
-            setDeleteAccountDialogOpen(false)
+            setDeleteTarget(null)
           }
         }}
         footer={
@@ -747,14 +779,20 @@ export function PreferencesScreen() {
               ref={deleteAccountCancelRef}
               variant="secondary"
               disabled={deleteAccountMutation.isPending}
-              onClick={() => setDeleteAccountDialogOpen(false)}
+              onClick={() => setDeleteTarget(null)}
             >
               {t('common.cancel')}
             </Button>
             <Button
               variant="destructive"
               disabled={deleteAccountMutation.isPending}
-              onClick={() => deleteAccountMutation.mutate(getAuthEpoch())}
+              onClick={() => {
+                if (!deleteTarget) return
+                deleteAccountMutation.mutate({
+                  expectedUserId: deleteTarget.userId,
+                  startedEpoch: getAuthEpoch(),
+                })
+              }}
             >
               {deleteAccountMutation.isPending
                 ? t('preferences.deletingAccountButton')
@@ -763,7 +801,17 @@ export function PreferencesScreen() {
           </div>
         }
       >
-        <p className="m-0 text-base text-ink">{t('preferences.deleteAccountDialogBody')}</p>
+        <div className="space-y-3 text-base text-ink">
+          {deleteTarget?.email ? (
+            <p className="m-0 font-bold text-ink">
+              {t('preferences.deleteAccountDialogAccount', { email: deleteTarget.email })}
+            </p>
+          ) : null}
+          <p className="m-0">{t('preferences.deleteAccountDialogBody')}</p>
+          <p className="m-0 rounded-xl border border-unknown-text/35 bg-unknown px-3.5 py-2.5 text-sm font-semibold text-unknown-text">
+            {t('preferences.deleteAccountBookingWarning')}
+          </p>
+        </div>
       </Dialog>
     </div>
   )

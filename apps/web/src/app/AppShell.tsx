@@ -155,7 +155,7 @@ export function AppShell() {
             : 'flex-1 pb-8 focus:outline-none md:pb-12'
         }
       >
-        <ErrorBoundary>
+        <ErrorBoundary key={pathname}>
           <Suspense
             fallback={
               <div className="mx-auto max-w-[680px] px-5 py-10" role="status" aria-live="polite">

@@ -14,6 +14,7 @@ import {
   bumpAuthEpoch,
   getAuthEpoch,
   getCsrfToken,
+  getSession,
   getSessionScope,
   queryKeys,
   refreshSession,
@@ -305,13 +306,30 @@ function DemoScreenContent({
           setCallError(t('demo.callsDisabledError'))
           return
         }
-        if (error.code === 'quota_reached') {
+        if (error.code === 'quota_reached' || error.code === 'daily_cap_reached') {
           setCallError(t('demo.limitsReachedError'))
           return
         }
+        if (error.code === 'restaurant_limit') {
+          setCallError(t('ask.startRestaurantLimit'))
+          return
+        }
         if (error.code === 'conflict') {
-          setCallError(t('ask.reasonActiveCall'))
-          void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
+          void getSession()
+            .then((freshSession) => {
+              if (getAuthEpoch() !== vars.startedEpoch) return
+              queryClient.setQueryData(queryKeys.session(), freshSession)
+              if (freshSession.activeCallId) {
+                setCallError(null)
+              } else {
+                setCallError(t('ask.startRestaurantBusy'))
+              }
+            })
+            .catch(() => {
+              if (getAuthEpoch() !== vars.startedEpoch) return
+              setCallError(t('ask.reasonActiveCall'))
+              void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
+            })
           return
         }
         if (error.code === 'invalid_request') {
@@ -585,6 +603,8 @@ function DemoScreenContent({
           ))}
         </ul>
         <p className="m-0 text-sm text-ink-secondary">{t('demo.phoneInBody')}</p>
+        <p className="m-0 text-sm text-ink-secondary">{t('demo.phoneInNoScreen')}</p>
+        <p className="m-0 text-xs text-ink-secondary">{t('warnings.demoCallRetention')}</p>
       </section>
 
       {!isDemoSignedIn ? (
@@ -650,7 +670,7 @@ function DemoScreenContent({
         </section>
       ) : (
         /* Step 2: Demo call form */
-        <form onSubmit={handleStartDemoCall} noValidate className="mt-6 flex flex-col gap-6">
+        <form onSubmit={handleStartDemoCall} noValidate className="mt-4 flex flex-col gap-4">
           <div className="ca-band rounded-xl bg-section-band px-4 py-3">
             <h2 ref={formHeadingRef} tabIndex={-1} className="m-0">
               {t('demo.step2Heading')}
@@ -761,11 +781,14 @@ function DemoScreenContent({
           {/* Languages */}
           <section
             aria-labelledby="demo-languages-heading"
-            className="ca-card flex flex-col gap-4 rounded-2xl border border-border-subtle bg-surface p-4"
+            className="ca-card flex flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-4"
           >
-            <h2 id="demo-languages-heading" className="m-0 text-lg font-bold text-ink">
-              {t('ask.languagesHeading')}
-            </h2>
+            <div>
+              <h2 id="demo-languages-heading" className="m-0 text-lg font-bold text-ink">
+                {t('ask.languagesHeading')}
+              </h2>
+              <p className="mt-1 mb-0 text-sm text-ink-secondary">{t('demo.translationHint')}</p>
+            </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="min-w-0">
@@ -878,7 +901,7 @@ function DemoScreenContent({
           <div className="ca-card flex flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-4">
             <div className="flex items-start gap-2.5 rounded-xl border border-unknown-text/35 bg-unknown px-3.5 py-3 text-sm font-semibold text-unknown-text">
               <InfoIcon size={18} className="mt-0.5 shrink-0" />
-              <div><p>{t('ask.reviewAutomatedDisclosure')}</p><p>{t('warnings.callRetention')}</p></div>
+              <div><p>{t('ask.reviewAutomatedDisclosure')}</p><p>{t('warnings.demoCallRetention')}</p></div>
             </div>
 
             {normalizedPhone ? (

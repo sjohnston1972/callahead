@@ -1,20 +1,27 @@
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { BrowserRouter, MemoryRouter, type InitialEntry } from 'react-router'
+import {
+  createBrowserRouter,
+  createMemoryRouter,
+  RouterProvider,
+  type InitialEntry,
+} from 'react-router'
 import { getSessionScope, queryKeys, subscribeSessionUpdates, useSessionQuery } from '../api'
 import '../i18n'
 import { CallSessionMemoryProvider, useCallSessionMemory } from './CallSessionMemoryContext'
 import { ExploreStateProvider, useExploreState } from './ExploreStateContext'
 import { PreferencesProvider } from './PreferencesContext'
 import { clearPrivateClientState } from './privateStateCleanup'
-import { AppRoutes } from './router'
+import { appRoutes } from './router'
 import { SavedBranchesProvider } from './SavedBranchesContext'
+
+const AUTH_BROADCAST_CHANNEL = 'callahead-auth'
 
 /**
  * Watches authenticated identity changes (including sign-out, demo sign-in,
  * account switches, or cross-tab session changes) and immediately clears all
  * private queries, mutation records, Explore filters/location, and call drafts.
- * Also revalidates /session whenever the tab regains focus.
+ * Also revalidates /session whenever the tab regains focus or another tab signs in/out.
  */
 function AccountTransitionMonitor() {
   const queryClient = useQueryClient()
@@ -24,6 +31,7 @@ function AccountTransitionMonitor() {
 
   const scope = sessionQuery.isSuccess ? getSessionScope(sessionQuery.data) : null
   const previousScopeRef = useRef<string | null>(null)
+  const channelRef = useRef<BroadcastChannel | null>(null)
 
   useEffect(() => {
     if (scope === null) return
@@ -32,15 +40,24 @@ function AccountTransitionMonitor() {
 
     // Whenever an established authenticated identity changes (to another account,
     // a new demo session, or guest), wipe every private cache and in-memory draft.
-    if (prev !== null && prev !== scope && prev !== 'guest') {
-      clearPrivateClientState(queryClient, {
-        clearCallMemory: clearAll,
-        resetExplore: resetPrivateExploreState,
-      })
+    if (prev !== null && prev !== scope) {
+      if (prev !== 'guest') {
+        clearPrivateClientState(queryClient, {
+          clearCallMemory: clearAll,
+          resetExplore: resetPrivateExploreState,
+        })
+      }
+      // Notify other open tabs (no personal data) so dialogs like Delete account close at once.
+      try {
+        channelRef.current?.postMessage({ type: 'session_changed' })
+      } catch {
+        // Ignore if BroadcastChannel is unavailable or closed.
+      }
     }
   }, [clearAll, queryClient, resetPrivateExploreState, scope])
 
-  // Revalidate /session when the browser tab regains focus or becomes visible.
+  // Revalidate /session when the browser tab regains focus, becomes visible,
+  // or another tab announces a sign-in / sign-out.
   useEffect(() => {
     const revalidateSession = () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
@@ -52,9 +69,29 @@ function AccountTransitionMonitor() {
     }
     window.addEventListener('focus', revalidateSession)
     document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    let channel: BroadcastChannel | null = null
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel(AUTH_BROADCAST_CHANNEL)
+        channelRef.current = channel
+        channel.onmessage = () => {
+          revalidateSession()
+        }
+      } catch {
+        channel = null
+      }
+    }
+
     return () => {
       window.removeEventListener('focus', revalidateSession)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
+      if (channel) {
+        if (channelRef.current === channel) {
+          channelRef.current = null
+        }
+        channel.close()
+      }
     }
   }, [queryClient])
 
@@ -65,6 +102,8 @@ export function createAppQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
       queries: {
+        // Fail immediately when offline so screens show the offline notice instead of hanging on "Loading...".
+        networkMode: 'always',
         retry: false,
         refetchOnWindowFocus: false,
       },
@@ -85,6 +124,11 @@ export interface AppProps {
 export function App({ queryClient: externalQueryClient, initialEntries }: AppProps = {}) {
   const [internalQueryClient] = useState(() => createAppQueryClient())
   const client = externalQueryClient ?? internalQueryClient
+  const [router] = useState(() =>
+    initialEntries
+      ? createMemoryRouter(appRoutes, { initialEntries })
+      : createBrowserRouter(appRoutes),
+  )
 
   // Keep React Query's cached session in sync when apiRequest refreshes /session after a 403.
   useEffect(() => {
@@ -93,24 +137,18 @@ export function App({ queryClient: externalQueryClient, initialEntries }: AppPro
     })
   }, [client])
 
-  const content = (
+  return (
     <QueryClientProvider client={client}>
       <PreferencesProvider>
         <SavedBranchesProvider>
           <ExploreStateProvider>
             <CallSessionMemoryProvider>
               <AccountTransitionMonitor />
-              <AppRoutes />
+              <RouterProvider router={router} />
             </CallSessionMemoryProvider>
           </ExploreStateProvider>
         </SavedBranchesProvider>
       </PreferencesProvider>
     </QueryClientProvider>
   )
-
-  if (initialEntries) {
-    return <MemoryRouter initialEntries={initialEntries}>{content}</MemoryRouter>
-  }
-
-  return <BrowserRouter>{content}</BrowserRouter>
 }

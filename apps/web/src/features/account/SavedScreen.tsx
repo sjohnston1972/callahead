@@ -20,6 +20,7 @@ import {
   Button,
   EmptyState,
   ErrorNotice,
+  getLoadErrorMessage,
   InfoIcon,
   LinkButton,
   WebsiteStatusBadge,
@@ -130,7 +131,9 @@ export function SavedScreen() {
                     className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-4"
                   >
                     <p className="m-0 text-sm font-semibold text-ink">
-                      {isNotFound ? t('saved.branchNotFound') : t('saved.branchLoadError')}
+                      {isNotFound
+                        ? t('saved.branchNotFound')
+                        : getLoadErrorMessage(query.error, t, t('saved.branchLoadError'))}
                     </p>
                     <div className="flex flex-wrap gap-2">
                       {!isNotFound ? (
@@ -234,7 +237,7 @@ export function SavedScreen() {
         ) : recentCallsQuery.isError ? (
           <ErrorNotice
             title={t('calls.errorTitle')}
-            message={t('calls.errorBody')}
+            message={getLoadErrorMessage(recentCallsQuery.error, t, t('calls.errorBody'))}
             onRetry={() => {
               void recentCallsQuery.refetch()
             }}

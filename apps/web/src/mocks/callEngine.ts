@@ -18,6 +18,7 @@ import {
   type Caption,
   type Finding,
   type FollowUp,
+  type FollowUpReason,
   type FollowUpResponse,
   type FollowUpStatus,
   type StartCallRequest,
@@ -76,11 +77,17 @@ export interface MockFollowUpBehavior {
   acceptDelayMs?: number
   /** If set, HTTP POST returns this status directly (e.g. 'failed'). */
   httpStatus?: FollowUpStatus
+  /** Optional structured refusal reason returned alongside httpStatus: 'failed'. */
+  httpReason?: FollowUpReason
   /** If set, emits an SSE message event BEFORE the HTTP response returns. */
   emitEventBeforeReply?: FollowUpStatus
+  /** Optional structured refusal reason emitted with a failed SSE message event. */
+  eventReason?: FollowUpReason
   /** Whether a spoken follow-up briefly returns to 'accepted' on interruption before speaking again. */
   simulateSpokenToAccepted?: boolean
 }
+
+const MOCK_MAX_FOLLOW_UPS = 10
 
 interface SseSubscriber {
   send: (event: CallEvent) => void
@@ -510,6 +517,7 @@ function emitEvent(call: MockCallRecord, payload: CallEventPayload): CallEvent {
       const existing = call.followUps.find((f) => f.messageId === event.messageId)
       if (existing) {
         existing.status = event.status
+        existing.reason = event.status === 'failed' ? event.reason : undefined
       }
     } else if (event.type === 'booking') {
       const prev = call.booking
@@ -532,6 +540,13 @@ function emitEvent(call: MockCallRecord, payload: CallEventPayload): CallEvent {
 
   if (event.type === 'state' && isTerminalState(event.state)) {
     clearCallTimers(call)
+    // Any accepted follow-ups that were never spoken fail with call_over (#48).
+    for (const fu of call.followUps) {
+      if (fu.status === 'accepted') {
+        fu.status = 'failed'
+        fu.reason = 'call_over'
+      }
+    }
     // Server closes the stream after the final state.
     const subs = [...call.subscribers]
     call.subscribers.clear()
@@ -1389,7 +1404,14 @@ export async function addMockFollowUp(
   if (existingMessageId) {
     const live = call.followUps.find((f) => f.messageId === existingMessageId)
     if (live) {
-      return { status: 202, body: { messageId: live.messageId, status: live.status } }
+      return {
+        status: 202,
+        body: {
+          messageId: live.messageId,
+          status: live.status,
+          ...(live.reason !== undefined ? { reason: live.reason } : {}),
+        },
+      }
     }
   }
 
@@ -1398,7 +1420,11 @@ export async function addMockFollowUp(
     call.followUpIdempotency.set(idempotencyKey, existingByClientId.messageId)
     return {
       status: 202,
-      body: { messageId: existingByClientId.messageId, status: existingByClientId.status },
+      body: {
+        messageId: existingByClientId.messageId,
+        status: existingByClientId.status,
+        ...(existingByClientId.reason !== undefined ? { reason: existingByClientId.reason } : {}),
+      },
     }
   }
 
@@ -1414,13 +1440,42 @@ export async function addMockFollowUp(
     }
   }
 
+  if (call.followUps.length >= MOCK_MAX_FOLLOW_UPS) {
+    return {
+      status: 429,
+      body: {
+        error: {
+          code: 'question_limit',
+          message: 'You cannot ask more questions in this call.',
+        },
+      },
+    }
+  }
+
   const isFast = getEffectiveMockCallSpeed() === 'fast'
   const lowerText = text.toLowerCase()
   const messageId = generateClientId('msg-sim')
 
-  const httpStatus: FollowUpStatus =
-    followUpBehaviorOverride.httpStatus ??
-    (lowerText.includes('force-http-fail') ? 'failed' : 'accepted')
+  let httpStatus: FollowUpStatus = followUpBehaviorOverride.httpStatus ?? 'accepted'
+  let httpReason: FollowUpReason | undefined = followUpBehaviorOverride.httpReason
+  if (!followUpBehaviorOverride.httpStatus) {
+    if (
+      lowerText.includes('force-personal') ||
+      /@|https?:|www\.|:\/\/|(?:\d[\s().+\-/]*){7}/i.test(text)
+    ) {
+      httpStatus = 'failed'
+      httpReason = 'personal'
+    } else if (lowerText.includes('force-unsuitable')) {
+      httpStatus = 'failed'
+      httpReason = 'unsuitable'
+    } else if (lowerText.includes('force-not-checked') || lowerText.includes('force-http-fail')) {
+      httpStatus = 'failed'
+      httpReason = 'not_checked'
+    } else if (lowerText.includes('force-call-over')) {
+      httpStatus = 'failed'
+      httpReason = 'call_over'
+    }
+  }
 
   const emitBeforeReply: FollowUpStatus | undefined =
     followUpBehaviorOverride.emitEventBeforeReply ??
@@ -1429,6 +1484,8 @@ export async function addMockFollowUp(
       : lowerText.includes('early-failed')
         ? 'failed'
         : undefined)
+  const eventReason: FollowUpReason | undefined =
+    followUpBehaviorOverride.eventReason ?? (emitBeforeReply === 'failed' ? 'not_checked' : undefined)
 
   const shouldFailLater = lowerText.includes('force-fail')
   const simulateSpokenToAccepted =
@@ -1444,6 +1501,7 @@ export async function addMockFollowUp(
     clientMessageId,
     text,
     status: httpStatus,
+    ...(httpStatus === 'failed' && httpReason !== undefined ? { reason: httpReason } : {}),
   }
   call.followUps.push(followUp)
   call.followUpIdempotency.set(idempotencyKey, messageId)
@@ -1454,7 +1512,14 @@ export async function addMockFollowUp(
     const earlyTimer = setTimeout(() => {
       call.pendingFollowUpTimers.delete(earlyTimer)
       if (!isTerminalState(call.state)) {
-        emitEvent(call, { type: 'message', messageId, status: emitBeforeReply })
+        emitEvent(call, {
+          type: 'message',
+          messageId,
+          status: emitBeforeReply,
+          ...(emitBeforeReply === 'failed' && eventReason !== undefined
+            ? { reason: eventReason }
+            : {}),
+        })
       }
     }, Math.max(15, Math.floor(acceptDelayMs / 2)))
     call.pendingFollowUpTimers.add(earlyTimer)
@@ -1472,7 +1537,14 @@ export async function addMockFollowUp(
 
   if (httpStatus === 'failed' || emitBeforeReply === 'failed') {
     call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
-    return { status: 202, body: { messageId, status: httpStatus } }
+    return {
+      status: 202,
+      body: {
+        messageId,
+        status: httpStatus,
+        ...(httpStatus === 'failed' && httpReason !== undefined ? { reason: httpReason } : {}),
+      },
+    }
   }
 
   const finishSpeakingAndAnswer = () => {
@@ -1548,7 +1620,12 @@ export async function addMockFollowUp(
     }
 
     if (shouldFailLater) {
-      emitEvent(call, { type: 'message', messageId, status: 'failed' })
+      emitEvent(call, {
+        type: 'message',
+        messageId,
+        status: 'failed',
+        reason: followUpBehaviorOverride.eventReason ?? 'not_checked',
+      })
       call.followUpInFlightCount = Math.max(0, call.followUpInFlightCount - 1)
       return
     }

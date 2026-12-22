@@ -16,7 +16,15 @@ import {
   withdrawReport,
 } from '../../api'
 import { formatLocalDateTime, generateClientId } from '../../lib/format'
-import { Button, Dialog, EmptyState, ErrorNotice, LinkButton, StatusBadge } from '../../ui'
+import {
+  Button,
+  Dialog,
+  EmptyState,
+  ErrorNotice,
+  getLoadErrorMessage,
+  LinkButton,
+  StatusBadge,
+} from '../../ui'
 
 export function CallsListScreen() {
   const { t } = useTranslation()
@@ -216,7 +224,7 @@ export function CallsListScreen() {
         <div className="mt-5">
           <ErrorNotice
             title={t('calls.errorTitle')}
-            message={t('errors.sessionInitFailed')}
+            message={getLoadErrorMessage(sessionQuery.error, t, t('errors.sessionInitFailed'))}
             onRetry={() => {
               void sessionQuery.refetch()
             }}
@@ -374,7 +382,11 @@ export function CallsListScreen() {
             <div className="mt-5">
               <ErrorNotice
                 title={t('calls.errorTitle')}
-                message={isUnauthorized ? t('errors.signInRequired') : t('calls.errorBody')}
+                message={
+                  isUnauthorized
+                    ? t('errors.signInRequired')
+                    : getLoadErrorMessage(callsQuery.error, t, t('calls.errorBody'))
+                }
                 action={
                   isUnauthorized ? (
                     <LinkButton to={buildSignInPath('/calls')} variant="primary">

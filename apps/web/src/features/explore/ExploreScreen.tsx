@@ -23,6 +23,7 @@ import {
   CloseIcon,
   EmptyState,
   ErrorNotice,
+  getLoadErrorMessage,
   InfoIcon,
   LinkButton,
   PinIcon,
@@ -289,7 +290,11 @@ export function ExploreScreen() {
       }
     }
     return {
-      message: isSessionError ? t('errors.sessionInitFailed') : t('explore.errorGeneric'),
+      message: getLoadErrorMessage(
+        error,
+        t,
+        isSessionError ? t('errors.sessionInitFailed') : t('explore.errorGeneric'),
+      ),
       requiresSignIn: false,
     }
   }

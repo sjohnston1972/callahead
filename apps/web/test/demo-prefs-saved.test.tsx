@@ -84,12 +84,12 @@ describe('Judge demo screen (/demo)', () => {
     expect(screen.getByTestId('demo-normalised-phone')).toHaveTextContent('+447700900123')
     await user.selectOptions(screen.getByLabelText('Language you will answer in'), 'pt-PT')
 
-    // Mandatory call retention warning shown before consent
+    // Mandatory demo call retention warning shown before consent (#46)
     expect(
-      screen.getByText(
-        'We keep the text of your call for 30 days. The person who runs CallAhead can read it to fix faults.',
-      ),
-    ).toBeInTheDocument()
+      screen.getAllByText(
+        'We delete everything about a demo call after 30 days. Until then, the person who runs CallAhead can read the text to fix faults.',
+      ).length,
+    ).toBeGreaterThanOrEqual(1)
 
     // Submitting without consent fails validation
     await user.click(screen.getByRole('button', { name: 'Start demo call' }))

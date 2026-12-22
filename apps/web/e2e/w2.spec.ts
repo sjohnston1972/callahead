@@ -195,7 +195,7 @@ test.describe('W2 core user journeys', () => {
     await expect(page.getByText('Uses 1 of your 3 calls today')).toBeVisible()
     await expect(
       page.getByText(
-        'We keep the text of your call for 30 days. The person who runs CallAhead can read it to fix faults.',
+        'We keep the word-for-word text of your call for 30 days, and the person who runs CallAhead can read it to fix faults. The answers and the summary stay until you delete the call.',
       ),
     ).toBeVisible()
     await expect(

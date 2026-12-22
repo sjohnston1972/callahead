@@ -308,10 +308,10 @@ describe('Codex W3 review regression tests (Findings 1-18)', () => {
       'Number that will be called: +447700900123',
     )
     expect(
-      screen.getByText(
-        'We keep the text of your call for 30 days. The person who runs CallAhead can read it to fix faults.',
-      ),
-    ).toBeInTheDocument()
+      screen.getAllByText(
+        'We delete everything about a demo call after 30 days. Until then, the person who runs CallAhead can read the text to fix faults.',
+      ).length,
+    ).toBeGreaterThanOrEqual(1)
 
     const consentBox = screen.getByLabelText('I agree to receive one automated call to this number')
     await user.click(consentBox)

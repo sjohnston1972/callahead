@@ -412,6 +412,36 @@ export function useAskDraft({
               return
             }
           }
+          if (error.code === 'conflict') {
+            void getSession()
+              .then((freshSession) => {
+                if (getAuthEpoch() !== vars.startedEpoch) return
+                queryClient.setQueryData(queryKeys.session(), freshSession)
+                if (freshSession.activeCallId) {
+                  setSubmitError(null)
+                } else {
+                  setSubmitError({
+                    message: t('ask.startRestaurantBusy'),
+                    requiresSignIn: false,
+                  })
+                }
+              })
+              .catch(() => {
+                if (getAuthEpoch() !== vars.startedEpoch) return
+                setSubmitError({ message: t('ask.startFailedGeneric'), requiresSignIn: false })
+                void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
+              })
+            return
+          }
+          if (error.code === 'restaurant_limit') {
+            setSubmitError({ message: t('ask.startRestaurantLimit'), requiresSignIn: false })
+            return
+          }
+          if (error.code === 'daily_cap_reached') {
+            setSubmitError({ message: t('ask.reasonDailyCap'), requiresSignIn: false })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
+            return
+          }
           if (error.code === 'quota_reached') {
             setSubmitError({ message: t('ask.startQuotaReached'), requiresSignIn: false })
             void queryClient.invalidateQueries({ queryKey: queryKeys.session() })

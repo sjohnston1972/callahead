@@ -9,6 +9,7 @@ import {
   type CallState,
   type Caption,
   type Finding,
+  type FollowUpReason,
   type FollowUpStatus,
   type Language,
 } from '@callahead/contract'
@@ -30,12 +31,15 @@ export interface LiveFollowUpItem {
   status: LiveFollowUpStatus
   /** Sequence number of the last SSE message event applied to this item, if any. */
   lastEventSeq?: number
-  /** Server refusal reason when a follow-up was definitely rejected before acceptance. */
+  /** Server refusal reason when a follow-up was definitely rejected before acceptance (not_sent). */
   reason?: string
+  /** Structured server reason when a follow-up reached status 'failed'. */
+  failureReason?: FollowUpReason
 }
 
 export interface PendingMessageEvent {
   status: FollowUpStatus
+  reason?: FollowUpReason
   seq: number
 }
 
@@ -81,6 +85,7 @@ export type LiveCallAction =
       clientMessageId: string
       messageId: string
       status: FollowUpStatus
+      reason?: FollowUpReason
     }
   | { type: 'follow_up_send_uncertain'; clientMessageId: string }
   | { type: 'follow_up_not_sent'; clientMessageId: string; reason?: string }
@@ -157,6 +162,8 @@ function mergeFollowUpsFromSnapshot(
     )
 
     let resolvedStatus: FollowUpStatus = serverItem.status
+    let resolvedFailureReason: FollowUpReason | undefined =
+      serverItem.status === 'failed' ? serverItem.reason : undefined
     let lastEventSeq = local?.lastEventSeq
 
     // If a newer SSE message event was already buffered for this messageId, apply it.
@@ -164,6 +171,8 @@ function mergeFollowUpsFromSnapshot(
     if (buffered) {
       if (buffered.seq > snapshotLastSeq) {
         resolvedStatus = buffered.status
+        resolvedFailureReason =
+          buffered.status === 'failed' ? (buffered.reason ?? serverItem.reason) : undefined
         lastEventSeq = buffered.seq
       }
       nextPending = omitPendingKey(nextPending, serverItem.messageId)
@@ -173,6 +182,8 @@ function mergeFollowUpsFromSnapshot(
       (local.status === 'accepted' || local.status === 'spoken' || local.status === 'failed')
     ) {
       resolvedStatus = local.status
+      resolvedFailureReason =
+        local.status === 'failed' ? (local.failureReason ?? serverItem.reason) : undefined
     }
 
     result.push({
@@ -180,6 +191,7 @@ function mergeFollowUpsFromSnapshot(
       messageId: serverItem.messageId,
       text: serverItem.text,
       status: resolvedStatus,
+      ...(resolvedFailureReason !== undefined ? { failureReason: resolvedFailureReason } : {}),
       ...(lastEventSeq !== undefined ? { lastEventSeq } : {}),
     })
   }
@@ -295,6 +307,7 @@ export function createLiveCallStateFromSnapshot(
       messageId: f.messageId,
       text: f.text,
       status: f.status,
+      ...(f.status === 'failed' && f.reason !== undefined ? { failureReason: f.reason } : {}),
     })),
     pendingMessageEvents: {},
     ...(snapshot.booking !== undefined ? { booking: snapshot.booking } : {}),
@@ -483,7 +496,11 @@ export function liveCallReducer(
               ...nextBase,
               pendingMessageEvents: {
                 ...state.pendingMessageEvents,
-                [event.messageId]: { status: event.status, seq: event.seq },
+                [event.messageId]: {
+                  status: event.status,
+                  ...(event.reason !== undefined ? { reason: event.reason } : {}),
+                  seq: event.seq,
+                },
               },
             }
           }
@@ -492,7 +509,13 @@ export function liveCallReducer(
             ...nextBase,
             followUps: state.followUps.map((f) =>
               f.messageId === event.messageId
-                ? { ...f, status: event.status, lastEventSeq: event.seq }
+                ? {
+                    ...f,
+                    status: event.status,
+                    lastEventSeq: event.seq,
+                    failureReason:
+                      event.status === 'failed' ? (event.reason ?? f.failureReason) : undefined,
+                  }
                 : f,
             ),
           }
@@ -522,7 +545,13 @@ export function liveCallReducer(
       const existing = idx >= 0 ? state.followUps[idx] : undefined
       if (existing) {
         const copy = [...state.followUps]
-        copy[idx] = { ...existing, text: action.text, status: 'sending', reason: undefined }
+        copy[idx] = {
+          ...existing,
+          text: action.text,
+          status: 'sending',
+          reason: undefined,
+          failureReason: undefined,
+        }
         return { ...state, followUps: copy }
       }
       return {
@@ -550,12 +579,17 @@ export function liveCallReducer(
 
       const resolvedStatus = resolveFollowUpResponseStatus(existing, buffered, action.status)
       const lastEventSeq = buffered ? buffered.seq : existing.lastEventSeq
+      const failureReason =
+        resolvedStatus === 'failed'
+          ? (buffered?.reason ?? action.reason ?? existing.failureReason)
+          : undefined
 
       const copy = [...state.followUps]
       copy[idx] = {
         ...existing,
         messageId: action.messageId,
         status: resolvedStatus,
+        failureReason,
         ...(lastEventSeq !== undefined ? { lastEventSeq } : {}),
       }
       return {

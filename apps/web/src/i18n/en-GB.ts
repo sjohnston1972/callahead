@@ -61,7 +61,9 @@ export const enGB = {
     googleListing: 'From the Google listing. Not checked by CallAhead.',
     emergencyMedication: 'If you carry emergency medication, keep it with you.',
     callRetention:
-      'We keep the text of your call for 30 days. The person who runs CallAhead can read it to fix faults.',
+      'We keep the word-for-word text of your call for 30 days, and the person who runs CallAhead can read it to fix faults. The answers and the summary stay until you delete the call.',
+    demoCallRetention:
+      'We delete everything about a demo call after 30 days. Until then, the person who runs CallAhead can read the text to fix faults.',
     importantNotice: 'Important safety information',
   },
   evidence: {
@@ -441,6 +443,10 @@ export const enGB = {
     retrySameCallButton: 'Try same request again',
     startRateLimited: 'Too many call requests. Please try again in {{wait}}.',
     startQuotaReached: 'You have reached your call limit and cannot start another call right now.',
+    startRestaurantBusy:
+      'This restaurant is already on the phone with us. Try again in a few minutes.',
+    startRestaurantLimit:
+      'This restaurant has already had its calls for today. Try again tomorrow.',
     startCallsDisabled: 'Calls to real restaurants are switched off for now.',
     startDoNotCall: 'This restaurant asked us never to ring again.',
     startConflictRecent:
@@ -503,6 +509,14 @@ export const enGB = {
     followUpAnnouncementFailed: 'Question could not be asked on the call.',
     followUpRateLimited: 'Too many questions. Wait {{wait}} and try again.',
     followUpRateLimitedGeneric: 'Too many questions. Wait a moment and try again.',
+    followUpQuestionLimit: 'You cannot ask more questions in this call.',
+    followUpCallEndedUnsent: 'Your question was not sent, because the call has ended.',
+    followUpReason: {
+      personal: 'Not asked: a question cannot contain names or contact details.',
+      unsuitable: 'Not asked: this does not look like a question for the restaurant.',
+      not_checked: 'Not asked: we could not check it. You can send it again.',
+      call_over: 'Not asked: the call ended first.',
+    },
     followUpNotConnectedError:
       'The call is no longer connected, so this question was not sent.',
     followUpInvalidError: 'Change your question and try again.',
@@ -585,6 +599,8 @@ export const enGB = {
     deleteDialogTitle: 'Delete this call?',
     deleteDialogBody:
       'This deletes this call, its answers, summary, captions, follow-up questions, call log and any report published from it. This cannot be undone.',
+    deleteDialogBookingWarning:
+      'This does not cancel your table. To cancel it, ring the restaurant.',
     deleteConfirmButton: 'Delete this call',
     deleteErrorTitle: 'Could not delete this call',
     deleteConflictError: 'This call has not ended yet and cannot be deleted.',
@@ -755,6 +771,7 @@ export const enGB = {
     phoneInHeading: 'Or ring us and play the restaurant.',
     phoneInBody:
       'The assistant asks its questions. Stay on the line after its goodbye to hear what the diner would see.',
+    phoneInNoScreen: 'You hear the result on the phone. Nothing appears on this page.',
     ideasHeading: 'Ideas for what to answer',
     idea1:
       'Say peanuts are used in one dessert, grilled dishes can be made without them, and you are not sure about the fryer.',
@@ -789,6 +806,8 @@ export const enGB = {
       "This number asked us never to ring it again, so we can't call it. Use another number.",
     answerLangLabel: 'Language you will answer in',
     answerLangHint: 'Choose whether you will play staff in English or Portuguese.',
+    translationHint:
+      'To see live translation, choose Portuguese and answer in Portuguese, or choose captions in another language.',
     suggestedHint: 'Changed your questions? Restore the five Lisbon demo questions in one tap.',
     selectSuggestedButton: 'Select Lisbon demo questions',
     destinationPreview: 'Number that will be called: {{phone}}',
@@ -861,8 +880,13 @@ export const enGB = {
     deleteAccountButton: 'Delete my account',
     deletingAccountButton: 'Deleting...',
     deleteAccountDialogTitle: 'Delete your account?',
+    deleteAccountDialogAccount: 'Account: {{email}}',
     deleteAccountDialogBody:
       'This deletes your account, saved preferences, all of your calls, answers, summaries, captions, follow-up questions, call logs and any reports you published. You will be signed out. This cannot be undone.',
+    deleteAccountBookingWarning:
+      'This does not cancel any table that is booked. Ring the restaurant to cancel.',
+    deleteAccountChangedError:
+      'Another account is now signed in. Your account was not deleted.',
     deleteAccountConfirmButton: 'Delete my account',
     deleteAccountErrorTitle: 'Could not delete your account',
     deleteAccountConflictError:

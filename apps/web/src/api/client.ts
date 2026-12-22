@@ -156,6 +156,10 @@ export async function apiRequest<TResponse>(
     headers.set(IDEMPOTENCY_HEADER, options.idempotencyKey)
   }
 
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new TypeError('Failed to fetch')
+  }
+
   const response = await fetch(`${API_BASE}${path}`, {
     method,
     headers,
@@ -253,6 +257,10 @@ export async function apiRequestVoid(
 
   if (options.idempotencyKey) {
     headers.set(IDEMPOTENCY_HEADER, options.idempotencyKey)
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new TypeError('Failed to fetch')
   }
 
   const response = await fetch(`${API_BASE}${path}`, {
