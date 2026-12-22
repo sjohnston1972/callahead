@@ -99,6 +99,14 @@ export function PhoneIcon({ size = 20, ...props }: IconProps) {
   )
 }
 
+export function PlayIcon({ size = 20, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M6 4 20 12 6 20Z" />
+    </svg>
+  )
+}
+
 export function SlidersIcon({ size = 20, ...props }: IconProps) {
   return (
     <svg {...baseProps(size, props)}>

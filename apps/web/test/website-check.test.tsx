@@ -31,17 +31,22 @@ describe('Website check screen and app routes', () => {
       ),
     ).toBeInTheDocument()
 
-    // Evidence headings in required order: Website, Staff reports, Community corrections, Google listing.
+    // Evidence headings in required order: Website, Staff reports, Report an error (when no corrections), Google listing.
     const headings = screen.getAllByRole('heading', { level: 2 }).map((el) => el.textContent)
     const websiteIdx = headings.indexOf('What we could read')
     const staffIdx = headings.indexOf('Staff reports')
-    const communityIdx = headings.indexOf('Community corrections')
+    const reportErrorIdx = headings.indexOf('Report an error')
     const googleIdx = headings.indexOf('Google listing')
 
     expect(websiteIdx).toBeGreaterThanOrEqual(0)
     expect(staffIdx).toBeGreaterThan(websiteIdx)
-    expect(communityIdx).toBeGreaterThan(staffIdx)
-    expect(googleIdx).toBeGreaterThan(communityIdx)
+    expect(reportErrorIdx).toBeGreaterThan(staffIdx)
+    expect(googleIdx).toBeGreaterThan(reportErrorIdx)
+    expect(headings).not.toContain('Community corrections')
+    expect(screen.queryByText(/No community corrections/i)).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Reports go to the CallAhead team. They are not shown on this page.'),
+    ).toBeInTheDocument()
 
     // Claim includes PDF page source link and Portuguese lang markup (Finding 19).
     expect(screen.getByRole('link', { name: /Page 2.*Peanuts.*opens the source/i })).toHaveAttribute(

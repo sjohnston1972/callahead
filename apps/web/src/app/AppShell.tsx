@@ -8,6 +8,7 @@ import {
   HandsetMark,
   InfoIcon,
   PhoneIcon,
+  PlayIcon,
   SearchIcon,
   SlidersIcon,
   StickyActions,
@@ -18,13 +19,11 @@ import { ErrorBoundary } from './ErrorBoundary'
 import { RouteFocusManager } from './RouteFocusManager'
 import { useSignOut } from './useSignOut'
 
-const TOP_LEVEL_PATHS = new Set(['/', '/saved', '/calls'])
+const TOP_LEVEL_PATHS = new Set(['/', '/saved', '/calls', '/demo'])
 
 export function AppShell() {
   const { t } = useTranslation()
   const { pathname } = useLocation()
-  const sessionQuery = useSessionQuery()
-  const isDemoUser = Boolean(sessionQuery.data?.user?.isDemo)
   const isTopLevel = TOP_LEVEL_PATHS.has(pathname)
   const isLiveCallRoute = /^\/calls\/[^/]+\/live$/.test(pathname)
   const showMobileBottomNav = isTopLevel
@@ -116,12 +115,10 @@ export function AppShell() {
               <PhoneIcon size={18} />
               <span>{t('nav.calls')}</span>
             </NavLink>
-            {isDemoUser ? (
-              <NavLink to="/demo" className={navLinkClass}>
-                <PhoneIcon size={18} />
-                <span>{t('nav.demo')}</span>
-              </NavLink>
-            ) : null}
+            <NavLink to="/demo" className={navLinkClass}>
+              <PlayIcon size={18} />
+              <span>{t('nav.demo')}</span>
+            </NavLink>
             <NavLink to="/preferences" className={navLinkClass}>
               <SlidersIcon size={18} />
               <span>{t('nav.preferences')}</span>
@@ -190,12 +187,10 @@ export function AppShell() {
                 <PhoneIcon size={20} />
                 <span>{t('nav.calls')}</span>
               </NavLink>
-              {isDemoUser ? (
-                <NavLink to="/demo" className={mobileTabClass}>
-                  <PhoneIcon size={20} />
-                  <span>{t('nav.demo')}</span>
-                </NavLink>
-              ) : null}
+              <NavLink to="/demo" className={mobileTabClass}>
+                <PlayIcon size={20} />
+                <span>{t('nav.demo')}</span>
+              </NavLink>
             </div>
           </nav>
         </StickyActions>

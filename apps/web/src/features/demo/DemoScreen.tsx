@@ -29,7 +29,7 @@ import {
   isValidDemoPhoneNumber,
 } from '../../lib/demoPhone'
 import { formatWait, formatLanguageName, generateClientId } from '../../lib/format'
-import { Button, CheckboxRow, ErrorNotice, InfoIcon, LinkButton, PhoneIcon, StickyActions } from '../../ui'
+import { Button, CheckboxRow, ErrorNotice, InfoIcon, LinkButton, PhoneIcon } from '../../ui'
 import { QuestionSelector } from '../ask/QuestionSelector'
 import { BookingFields, type BookingFieldRefs } from '../booking/BookingFields'
 import {
@@ -160,6 +160,7 @@ function DemoScreenContent({
   const [callError, setCallError] = useState<string | null>(null)
 
   const formHeadingRef = useRef<HTMLHeadingElement>(null)
+  const phoneInHeadingRef = useRef<HTMLHeadingElement>(null)
   const validationRef = useRef<HTMLDivElement>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
   const phoneInputRef = useRef<HTMLInputElement>(null)
@@ -536,7 +537,7 @@ function DemoScreenContent({
       {/* Plain-English explanation for a judge arriving cold */}
       <section
         aria-labelledby="demo-how-it-works-heading"
-        className="ca-card mt-3 flex flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-5"
+        className="ca-card mt-3 flex flex-col gap-2 rounded-2xl border border-border-subtle bg-surface p-5"
       >
         <h2 id="demo-how-it-works-heading" className="m-0 text-lg font-bold text-ink">
           {t('demo.howItWorksHeading')}
@@ -545,14 +546,14 @@ function DemoScreenContent({
 
         <details>
           <summary>{t('demo.ideasHeading')}</summary>
-          <ul className="m-0 list-disc space-y-2 pl-5 text-sm text-ink-secondary">
+          <ul className="m-0 list-disc space-y-1 pb-1 pl-5 text-sm text-ink-secondary">
             <li>{t('demo.idea1')}</li>
             <li>{t('demo.idea2')}</li>
             <li>{t('demo.idea3')}</li>
           </ul>
         </details>
 
-        <p className="m-0 border-t border-border-subtle pt-3 text-xs leading-relaxed text-ink-secondary">
+        <p className="m-0 border-t border-border-subtle pt-2 text-xs leading-relaxed text-ink-secondary">
           {t('demo.privacyAndLimitsNote')}
         </p>
       </section>
@@ -562,7 +563,12 @@ function DemoScreenContent({
         aria-labelledby="demo-phone-in-heading"
         className="ca-card mt-3 flex flex-col gap-2 rounded-2xl border border-border-subtle bg-surface p-5"
       >
-        <h2 id="demo-phone-in-heading" className="m-0 text-lg font-bold text-ink">
+        <h2
+          id="demo-phone-in-heading"
+          ref={phoneInHeadingRef}
+          tabIndex={-1}
+          className="m-0 text-lg font-bold text-ink"
+        >
           {t('demo.phoneInHeading')}
         </h2>
         <ul className="m-0 flex list-none flex-wrap gap-x-5 gap-y-1 p-0">
@@ -630,6 +636,17 @@ function DemoScreenContent({
               {codeMutation.isPending ? t('demo.checkingCodeButton') : t('demo.continueButton')}
             </Button>
           </form>
+
+          <div className="border-t border-border-subtle pt-3">
+            <p className="m-0 text-sm text-ink-secondary">{t('demo.noCodeHint')}</p>
+            <a
+              href="#demo-phone-in-heading"
+              onClick={() => phoneInHeadingRef.current?.focus()}
+              className="inline-flex min-h-12 items-center text-sm font-bold text-action underline underline-offset-4"
+            >
+              {t('demo.noCodeJumpLink')}
+            </a>
+          </div>
         </section>
       ) : (
         /* Step 2: Demo call form */
@@ -896,7 +913,7 @@ function DemoScreenContent({
             </div>
           ) : null}
 
-          <StickyActions>
+          <div className="pt-2">
             <Button
               type="submit"
               variant="primary"
@@ -910,7 +927,7 @@ function DemoScreenContent({
                   : t('demo.startCallButton')}
               </span>
             </Button>
-          </StickyActions>
+          </div>
         </form>
       )}
     </div>

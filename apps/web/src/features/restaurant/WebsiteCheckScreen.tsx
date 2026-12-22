@@ -488,6 +488,12 @@ export function WebsiteCheckScreen() {
     branch.website.pdfTexts.length > 0
   const showWebsiteSection = !suppressNoWebsiteStatus || branch.website.claims.length > 0
   const showEmergencyMedication = hasSevereAllergyTopic([...needs, ...chosen])
+  const isCallsDisabled =
+    !isDemoSessionOrBranch &&
+    ((!branch.calling.available && branch.calling.reason === 'calls_disabled') ||
+      (sessionQuery.isSuccess &&
+        !sessionQuery.data.calling.allowed &&
+        sessionQuery.data.calling.reason === 'calls_disabled'))
 
   function renderGoogleValue(value: boolean | null): string {
     if (value === true) return t('restaurant.googleYes')
@@ -966,11 +972,13 @@ export function WebsiteCheckScreen() {
         </div>
       </section>
 
-      {/* Evidence group 3: Community corrections */}
+      {/* Evidence group 3: Community corrections / Report an error */}
       <section aria-labelledby="evidence-community-heading" className="mt-6">
         <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
           <h2 id="evidence-community-heading" className="m-0">
-            {t('restaurant.evidenceCommunityHeading')}
+            {branch.corrections.length > 0
+              ? t('restaurant.evidenceCommunityHeading')
+              : t('restaurant.reportError')}
           </h2>
         </div>
 
@@ -993,13 +1001,20 @@ export function WebsiteCheckScreen() {
                 />
               ))}
             </div>
-          ) : (
-            <p className="m-0 text-base text-ink-secondary">
-              {t('restaurant.evidenceCommunityEmpty')}
-            </p>
-          )}
+          ) : null}
 
-          <div className="border-t border-border-subtle pt-3">
+          <div
+            className={
+              branch.corrections.length > 0
+                ? 'space-y-3 border-t border-border-subtle pt-3'
+                : 'space-y-3'
+            }
+          >
+            <p className="m-0 text-sm text-ink-secondary">
+              {branch.corrections.length > 0
+                ? t('restaurant.reportErrorTeamNoteWithCorrections')
+                : t('restaurant.reportErrorTeamNote')}
+            </p>
             <Button
               ref={reportErrorButtonRef}
               variant="secondary"
@@ -1096,7 +1111,15 @@ export function WebsiteCheckScreen() {
 
       <StickyActions>
         <div className="mx-auto max-w-[680px]">
-          {isDemoSessionOrBranch ? (
+          {isCallsDisabled ? (
+            <p
+              data-testid="restaurant-calls-disabled-note"
+              className="mt-0 mb-2 text-center text-sm text-ink-secondary"
+            >
+              {t('ask.reasonCallsDisabled')}
+            </p>
+          ) : null}
+          {isDemoSessionOrBranch || isCallsDisabled ? (
             <LinkButton to="/demo" variant="primary" fullWidth>
               <PhoneIcon size={20} />
               <span>{t('calls.tryDemoCall')}</span>

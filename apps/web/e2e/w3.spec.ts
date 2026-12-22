@@ -444,7 +444,7 @@ test.describe('Frontend.md Acceptance Tests 1 to 4 on mocks', () => {
     await restaurant.click()
     await expect(page.getByRole('heading', { level: 1, name: /Casa Lima/i })).toBeVisible()
     await expect(
-      page.getByText('No staff reports have been published for this restaurant yet.'),
+      page.getByText('No phone answers have been shared for this restaurant yet.'),
     ).toBeVisible()
   })
 })

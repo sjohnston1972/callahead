@@ -713,7 +713,7 @@ describe('Codex W3 review regression tests (Findings 1-18)', () => {
     expect(
       await screen.findByText(/signed in with a demo session, which can only place demo calls/i),
     ).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Open Demo page' })).toHaveAttribute('href', '/demo')
+    expect(screen.getByRole('link', { name: 'Try a demo call' })).toHaveAttribute('href', '/demo')
     expect(screen.getByRole('button', { name: 'Review and call' })).toBeDisabled()
     rendered.unmount()
 
