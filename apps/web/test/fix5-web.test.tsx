@@ -1,6 +1,6 @@
 import { API_BASE, type CallEvent, type CallSnapshot } from '@callahead/contract'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { MemoryRouter, Route, Routes } from 'react-router'
@@ -12,6 +12,7 @@ import {
   type CallStreamHandlers,
 } from '../src/api'
 import { App, createAppQueryClient } from '../src/app/App'
+import { CHUNK_RELOAD_STORAGE_KEY, ErrorBoundary } from '../src/app/ErrorBoundary'
 import { LiveCallScreen } from '../src/features/live/LiveCallScreen'
 import { seedMockCall } from '../src/mocks/callEngine'
 import {
@@ -99,6 +100,8 @@ function renderLiveWithAdapter(callId: string, adapter: CallStreamAdapter) {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  sessionStorage.clear()
+  window.history.replaceState({}, '', '/')
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
 })
 
@@ -217,30 +220,81 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
     })
 
     it('announces connection loss once across repeated failures and restoration once on recovery', async () => {
-      seedMockCall(makeBaseSnapshot({ id: 'call-41-announce', state: 'connected' }))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const baseSnap = makeBaseSnapshot({
+        id: 'call-41-announce',
+        state: 'connected',
+        statusDetail: 'Asking questions',
+      })
+      let snapshotDetail = 'Asking questions'
+      server.use(
+        http.get(`${API_BASE}/calls/call-41-announce`, () =>
+          HttpResponse.json({
+            ...baseSnap,
+            statusDetail: snapshotDetail,
+          }),
+        ),
+      )
+
       const stream = createManualStreamAdapter()
       renderLiveWithAdapter('call-41-announce', stream.adapter)
       await screen.findByText('Casa Lima')
+      await waitFor(() => expect(stream.isSubscribed).toBe(true))
 
       const stateRegion = screen.getByTestId('live-state-announcements')
 
+      // Initial open while never disconnected must NOT announce "Connection restored."
+      act(() => {
+        stream.emitOpen()
+      })
+      expect(stateRegion).not.toHaveTextContent('Connection restored.')
+
+      // First error announces connection loss
       act(() => {
         stream.emitError()
       })
       expect(stateRegion).toHaveTextContent(/Reconnecting\.\.\. Connection lost\./i)
 
-      // Repeated error while still reconnecting does not re-announce
+      // While still reconnecting, fallback snapshot poll updates the state announcement
+      snapshotDetail = 'Checking with kitchen'
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5100)
+      })
+      await waitFor(() => {
+        expect(stateRegion).toHaveTextContent('Connected. Checking with kitchen')
+      })
+
+      // A further error while still reconnecting must NOT overwrite with "Connection lost" again
       act(() => {
         stream.emitError()
-        stream.emitError()
       })
-      expect(stateRegion).toHaveTextContent(/Reconnecting\.\.\. Connection lost\./i)
+      expect(stateRegion).toHaveTextContent('Connected. Checking with kitchen')
+      expect(stateRegion).not.toHaveTextContent(/Connection lost/i)
 
-      // Recovery announces once
+      // Recovery announces restoration once
       act(() => {
         stream.emitOpen()
       })
       expect(stateRegion).toHaveTextContent('Connection restored.')
+
+      // Another state update followed by a duplicate open must NOT re-announce "Connection restored."
+      act(() => {
+        stream.emitEvent({
+          callId: 'call-41-announce',
+          seq: 4,
+          at: '2026-12-20T14:00:25Z',
+          type: 'state',
+          state: 'connected',
+          statusDetail: 'Back on the line',
+        })
+      })
+      expect(stateRegion).toHaveTextContent('Connected. Back on the line')
+
+      act(() => {
+        stream.emitOpen()
+      })
+      expect(stateRegion).toHaveTextContent('Connected. Back on the line')
+      expect(stateRegion).not.toHaveTextContent('Connection restored.')
     })
   })
 
@@ -266,17 +320,25 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
         ),
       ).toBeInTheDocument()
 
-      // Account switches in another tab -> focus refetch closes the dialog automatically
+      // Account switches in another tab -> new signed-in tab broadcasts automatically (no focus event),
+      // closing the dialog and showing + announcing the "not deleted" notice.
       configureMockSession({
         signedIn: true,
         userId: 'user-b',
         email: 'bob@example.com',
         isDemo: false,
       })
-      fireEvent(window, new Event('focus'))
+      const secondTab = render(
+        <App queryClient={createAppQueryClient()} initialEntries={['/']} />,
+      )
       await waitFor(() => {
         expect(screen.queryByRole('dialog', { name: 'Delete your account?' })).not.toBeInTheDocument()
       })
+      const alertNotice = await screen.findByRole('alert')
+      expect(alertNotice).toHaveTextContent(
+        'Another account is now signed in. Your account was not deleted.',
+      )
+      secondTab.unmount()
 
       // Now open as Bob, then server switches to Charlie BEFORE clicking Confirm (no focus event!)
       await user.click(screen.getByRole('button', { name: 'Delete my account' }))
@@ -308,7 +370,7 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
       ).toBeInTheDocument()
     })
 
-    it('shows the table cancellation warning and tel: link when deleting a call with confirmed or unconfirmed booking, and omits it otherwise', async () => {
+    it('shows the table cancellation warning and tel: link when deleting a call with confirmed, unconfirmed, or checking booking, and omits it otherwise', async () => {
       const user = userEvent.setup()
 
       seedMockCall(
@@ -364,6 +426,33 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
 
       seedMockCall(
         makeBaseSnapshot({
+          id: 'call-del-checking',
+          state: 'complete',
+          booking: {
+            status: 'checking',
+            date: '2027-01-16',
+            time: '19:30',
+            partySize: 2,
+            restaurantPhone: '+351218874321',
+          },
+        }),
+      )
+      const viewChecking = renderAt('/calls/call-del-checking')
+      await user.click(await screen.findByRole('button', { name: 'Delete this call' }))
+      const dialogChecking = screen.getByRole('dialog', { name: 'Delete this call?' })
+      expect(
+        within(dialogChecking).getByText(
+          'This does not cancel your table. To cancel it, ring the restaurant.',
+        ),
+      ).toBeInTheDocument()
+      expect(within(dialogChecking).getByRole('link', { name: /\+351218874321/ })).toHaveAttribute(
+        'href',
+        'tel:+351218874321',
+      )
+      viewChecking.unmount()
+
+      seedMockCall(
+        makeBaseSnapshot({
           id: 'call-del-not-booked',
           state: 'complete',
           booking: {
@@ -386,8 +475,15 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
   })
 
   describe('#43 Browser Back guard on live call with unsettled booking', () => {
-    it('blocks history Back with the same leave dialog, stays on Stay, and leaves on Leave anyway in one press', async () => {
+    it('blocks real history Back with the same leave dialog, stays on Stay, and leaves on Leave anyway in one press', async () => {
       const user = userEvent.setup()
+      class IdleEventSource extends EventTarget {
+        readyState = 1
+        close() {
+          this.readyState = 2
+        }
+      }
+      vi.stubGlobal('EventSource', IdleEventSource)
       seedMockCall(
         makeBaseSnapshot({
           id: 'call-back-43',
@@ -401,28 +497,36 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
         }),
       )
 
-      render(
-        <App
-          queryClient={createAppQueryClient()}
-          initialEntries={['/calls', '/calls/call-back-43/live']}
-        />,
-      )
-      expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
+      window.history.replaceState({}, '', '/calls')
 
-      // Clicking the header Back arrow opens the leave dialog via useBlocker
-      await user.click(screen.getByRole('link', { name: 'Back' }))
-      const dialog = screen.getByRole('dialog', { name: 'Leave this call?' })
+      render(<App queryClient={createAppQueryClient()} />)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Calls' })).toBeInTheDocument()
+
+      // Navigate into the live call through React Router so history holds a router-managed entry
+      await user.click(await screen.findByRole('link', { name: 'Return to live call' }))
+      expect(await screen.findByText('Casa Lima')).toBeInTheDocument()
+      expect(window.location.pathname).toBe('/calls/call-back-43/live')
+
+      // Real browser history Back opens the leave dialog via useBlocker
+      act(() => {
+        window.history.back()
+      })
+      const dialog = await screen.findByRole('dialog', { name: 'Leave this call?' })
       expect(within(dialog).getByText(/If you leave now, we will not book a table/i)).toBeInTheDocument()
 
       await user.click(within(dialog).getByRole('button', { name: 'Stay on live call' }))
       expect(screen.queryByRole('dialog', { name: 'Leave this call?' })).not.toBeInTheDocument()
+      expect(window.location.pathname).toBe('/calls/call-back-43/live')
       expect(screen.getByRole('heading', { level: 1, name: 'Live call' })).toBeInTheDocument()
 
-      // Trigger again and confirm Leave anyway -> navigates away in one press
-      await user.click(screen.getByRole('link', { name: 'Back' }))
-      const dialog2 = screen.getByRole('dialog', { name: 'Leave this call?' })
+      // Trigger real history Back again and confirm Leave anyway -> navigates away in one press
+      act(() => {
+        window.history.back()
+      })
+      const dialog2 = await screen.findByRole('dialog', { name: 'Leave this call?' })
       await user.click(within(dialog2).getByRole('button', { name: 'Leave anyway' }))
       expect(await screen.findByRole('heading', { level: 1, name: 'Calls' })).toBeInTheDocument()
+      expect(window.location.pathname).toBe('/calls')
     })
   })
 
@@ -488,6 +592,58 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
         expect(viewSummary).toHaveFocus()
       })
     })
+
+    it('strips sent question from the start when user keeps typing while sending, and leaves box untouched if edited another way', async () => {
+      const user = userEvent.setup()
+      seedMockCall(makeBaseSnapshot({ id: 'call-45-typing', state: 'connected', lastSeq: 2 }))
+      const stream = createManualStreamAdapter()
+
+      const sentBodies: string[] = []
+      let resolvePost: ((res: Response) => void) | null = null
+      server.use(
+        http.post(`${API_BASE}/calls/call-45-typing/follow-ups`, async ({ request }) => {
+          const json = (await request.json()) as { text: string }
+          sentBodies.push(json.text)
+          return new Promise<Response>((resolve) => {
+            resolvePost = resolve
+          })
+        }),
+      )
+
+      renderLiveWithAdapter('call-45-typing', stream.adapter)
+      await screen.findByText('Casa Lima')
+
+      await user.click(screen.getByRole('button', { name: 'Type a follow-up' }))
+      const textarea = screen.getByLabelText('Ask a follow-up question')
+
+      // 1. User sends first question and keeps typing new words at the end while it is in flight
+      await user.type(textarea, 'Is the fryer separate?')
+      await user.click(screen.getByRole('button', { name: 'Send' }))
+      expect(sentBodies).toEqual(['Is the fryer separate?'])
+
+      await user.type(textarea, ' What about dessert?')
+      expect(textarea).toHaveValue('Is the fryer separate? What about dessert?')
+
+      await act(async () => {
+        resolvePost?.(HttpResponse.json({ messageId: 'm-t-1', status: 'accepted' }, { status: 202 }))
+      })
+
+      // Only the new words remain in the box, so sending again never asks the first question twice
+      await waitFor(() => expect(textarea).toHaveValue('What about dessert?'))
+      await user.click(screen.getByRole('button', { name: 'Send' }))
+      expect(sentBodies).toEqual(['Is the fryer separate?', 'What about dessert?'])
+
+      // 2. While the second question is in flight, user edits the box in another way (replaces it)
+      await user.clear(textarea)
+      await user.type(textarea, 'Do you have oat milk?')
+      await act(async () => {
+        resolvePost?.(HttpResponse.json({ messageId: 'm-t-2', status: 'accepted' }, { status: 202 }))
+      })
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+      })
+      expect(textarea).toHaveValue('Do you have oat milk?')
+    })
   })
 
   describe('#42 Offline requests fail immediately without endless Loading...', () => {
@@ -521,6 +677,127 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
       await user.click(screen.getByRole('button', { name: 'Try again' }))
       expect(await screen.findByRole('heading', { level: 1, name: /Casa Lima/i })).toBeInTheDocument()
       branchView.unmount()
+    })
+
+    it('treats ordinary TypeError as a general fault with Reload the page, reloads chunk errors once via sessionStorage, updates offline notice on online, and focuses heading after Try again', async () => {
+      const user = userEvent.setup()
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+      try {
+        // 1. Ordinary TypeError -> general notice with "Reload the page" only (NOT "Try again" / internet message)
+        function ThrowOrdinaryTypeError(): null {
+          throw new TypeError("Cannot read properties of undefined (reading 'name')")
+        }
+        const onReloadOrdinary = vi.fn()
+        const ordinaryView = render(
+          <MemoryRouter>
+            <ErrorBoundary onReload={onReloadOrdinary}>
+              <ThrowOrdinaryTypeError />
+            </ErrorBoundary>
+          </MemoryRouter>,
+        )
+        expect(
+          screen.getByText(
+            'CallAhead ran into an unexpected error. Try reloading or return to Explore.',
+          ),
+        ).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Reload the page' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+        expect(onReloadOrdinary).not.toHaveBeenCalled()
+        ordinaryView.unmount()
+
+        // 2. Chunk load error while online (1st time) -> reloads once by itself and remembers in sessionStorage
+        function ThrowChunkError(): null {
+          throw new TypeError(
+            'Failed to fetch dynamically imported module: http://127.0.0.1:4173/assets/Saved.js',
+          )
+        }
+        const onReloadChunk1 = vi.fn()
+        const chunkView1 = render(
+          <MemoryRouter>
+            <ErrorBoundary onReload={onReloadChunk1}>
+              <ThrowChunkError />
+            </ErrorBoundary>
+          </MemoryRouter>,
+        )
+        expect(onReloadChunk1).toHaveBeenCalledTimes(1)
+        expect(sessionStorage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBe('1')
+        chunkView1.unmount()
+
+        // 3. Chunk load error while online (2nd time, sessionStorage already marked) -> no loop, shows BOTH buttons
+        const onReloadChunk2 = vi.fn()
+        const chunkView2 = render(
+          <MemoryRouter>
+            <ErrorBoundary onReload={onReloadChunk2}>
+              <ThrowChunkError />
+            </ErrorBoundary>
+          </MemoryRouter>,
+        )
+        expect(onReloadChunk2).not.toHaveBeenCalled()
+        expect(
+          screen.getByText(
+            'Could not connect to CallAhead. Check your internet connection and try again.',
+          ),
+        ).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Reload the page' })).toBeInTheDocument()
+        chunkView2.unmount()
+
+        // 4. Offline chunk error -> offline notice updates by itself on 'online', and "Try again" focuses page heading
+        sessionStorage.clear()
+        Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+        let shouldFail = true
+        function RecoverablePage() {
+          if (shouldFail) {
+            throw new TypeError(
+              'Failed to fetch dynamically imported module: http://127.0.0.1:4173/assets/Demo.js',
+            )
+          }
+          return <h1 tabIndex={-1}>Recovered page</h1>
+        }
+        const onReloadOffline = vi.fn()
+        const offlineView = render(
+          <MemoryRouter>
+            <main id="main-content" tabIndex={-1}>
+              <ErrorBoundary onReload={onReloadOffline}>
+                <RecoverablePage />
+              </ErrorBoundary>
+            </main>
+          </MemoryRouter>,
+        )
+        expect(onReloadOffline).not.toHaveBeenCalled()
+        expect(
+          screen.getByText(
+            'You appear to be offline. Check your internet connection and try again.',
+          ),
+        ).toBeInTheDocument()
+
+        // Coming back online updates the notice by itself
+        Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
+        act(() => {
+          window.dispatchEvent(new Event('online'))
+        })
+        expect(
+          screen.getByText('You are back online. Try again to load this page.'),
+        ).toBeInTheDocument()
+        expect(
+          screen.queryByText(
+            'You appear to be offline. Check your internet connection and try again.',
+          ),
+        ).not.toBeInTheDocument()
+
+        // Clicking "Try again" renders the page and moves focus to its heading
+        shouldFail = false
+        await user.click(screen.getByRole('button', { name: 'Try again' }))
+        const recoveredHeading = await screen.findByRole('heading', {
+          level: 1,
+          name: 'Recovered page',
+        })
+        expect(recoveredHeading).toHaveFocus()
+        offlineView.unmount()
+      } finally {
+        consoleErrorSpy.mockRestore()
+      }
     })
   })
 
@@ -803,6 +1080,29 @@ describe('Fix5 web issues (#40-#46, #48, #51-#54)', () => {
       expect(
         await screen.findByText('The daily demo call limit has been reached. Try again tomorrow.'),
       ).toBeInTheDocument()
+
+      // conflict WITHOUT active call in session -> demo-specific number-busy message (never restaurant message)
+      demoError = { status: 409, code: 'conflict' }
+      demoActiveCallId = null
+      await user.click(screen.getByRole('button', { name: 'Start demo call' }))
+      expect(
+        await screen.findByText(
+          'A demo call to this number is already running. Try again in a few minutes.',
+        ),
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByText(/This restaurant is already on the phone with us/i),
+      ).not.toBeInTheDocument()
+
+      // restaurant_limit branch was removed for demo -> falls through to generic demo call error
+      demoError = { status: 429, code: 'restaurant_limit' }
+      await user.click(screen.getByRole('button', { name: 'Start demo call' }))
+      expect(
+        await screen.findByText('Could not start the demo call right now. Please try again.'),
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByText(/This restaurant has already had its calls for today/i),
+      ).not.toBeInTheDocument()
 
       // conflict with active call -> refreshes session and links to live call
       demoError = { status: 409, code: 'conflict' }

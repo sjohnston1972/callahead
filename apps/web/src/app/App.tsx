@@ -33,31 +33,10 @@ function AccountTransitionMonitor() {
   const previousScopeRef = useRef<string | null>(null)
   const channelRef = useRef<BroadcastChannel | null>(null)
 
-  useEffect(() => {
-    if (scope === null) return
-    const prev = previousScopeRef.current
-    previousScopeRef.current = scope
-
-    // Whenever an established authenticated identity changes (to another account,
-    // a new demo session, or guest), wipe every private cache and in-memory draft.
-    if (prev !== null && prev !== scope) {
-      if (prev !== 'guest') {
-        clearPrivateClientState(queryClient, {
-          clearCallMemory: clearAll,
-          resetExplore: resetPrivateExploreState,
-        })
-      }
-      // Notify other open tabs (no personal data) so dialogs like Delete account close at once.
-      try {
-        channelRef.current?.postMessage({ type: 'session_changed' })
-      } catch {
-        // Ignore if BroadcastChannel is unavailable or closed.
-      }
-    }
-  }, [clearAll, queryClient, resetPrivateExploreState, scope])
-
   // Revalidate /session when the browser tab regains focus, becomes visible,
   // or another tab announces a sign-in / sign-out.
+  // Opened before the scope effect so a newly opened signed-in tab can notify
+  // already-open tabs on its very first session load (#40).
   useEffect(() => {
     const revalidateSession = () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.session() })
@@ -94,6 +73,35 @@ function AccountTransitionMonitor() {
       }
     }
   }, [queryClient])
+
+  useEffect(() => {
+    if (scope === null) return
+    const prev = previousScopeRef.current
+    previousScopeRef.current = scope
+
+    // Whenever an established authenticated identity changes (to another account,
+    // a new demo session, or guest), wipe every private cache and in-memory draft.
+    if (prev !== null && prev !== scope) {
+      if (prev !== 'guest') {
+        clearPrivateClientState(queryClient, {
+          clearCallMemory: clearAll,
+          resetExplore: resetPrivateExploreState,
+        })
+      }
+    }
+
+    // Notify other open tabs (no personal data) both when this tab changes account
+    // and when a newly opened tab arrives already signed in (e.g. from a magic link).
+    const changed = prev !== null && prev !== scope
+    const newSignedInTab = prev === null && scope !== 'guest'
+    if (changed || newSignedInTab) {
+      try {
+        channelRef.current?.postMessage({ type: 'session_changed' })
+      } catch {
+        // Ignore if BroadcastChannel is unavailable or closed.
+      }
+    }
+  }, [clearAll, queryClient, resetPrivateExploreState, scope])
 
   return null
 }

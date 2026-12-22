@@ -303,13 +303,14 @@ export const enGB = {
     notFoundBody: 'The page you asked for does not exist.',
     unexpectedTitle: 'Something went wrong',
     unexpectedBody: 'CallAhead ran into an unexpected error. Try reloading or return to Explore.',
-    reload: 'Reload page',
+    reload: 'Reload the page',
     signInRequired: 'Sign in to continue with this action.',
     forbidden: 'This action is not allowed right now. Please try again later or return to Explore.',
     sessionInitFailed: 'Could not start a session with CallAhead. Please try again.',
     sessionRefreshedRetry:
       'Your session expired and has been refreshed. Press the button again to continue.',
     offlineBody: 'You appear to be offline. Check your internet connection and try again.',
+    backOnlineBody: 'You are back online. Try again to load this page.',
     connectionFailedBody:
       'Could not connect to CallAhead. Check your internet connection and try again.',
     loadFailedGeneric: 'Something went wrong while loading this page. Try again.',
@@ -818,6 +819,8 @@ export const enGB = {
     startingCallButton: 'Starting demo call...',
     callErrorTitle: 'Could not start demo call',
     callsDisabledError: 'Demo calls are currently switched off.',
+    numberBusyError:
+      'A demo call to this number is already running. Try again in a few minutes.',
     limitsReachedError: 'The daily demo call limit has been reached. Try again tomorrow.',
     rateLimitedSeconds: 'Too many attempts. Please try again in {{wait}}.',
     rateLimitedGeneric: 'Too many attempts right now. Please wait a moment and try again.',

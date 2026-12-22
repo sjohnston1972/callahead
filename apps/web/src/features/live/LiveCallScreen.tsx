@@ -92,6 +92,19 @@ function getFollowUpRejectionMessage(error: unknown, t: TFunction): string {
 }
 
 /**
+ * After a follow-up is accepted, removes the sent question from the start of the
+ * composer box and keeps any new words typed while it was in flight.
+ * If the box was edited in any other way, leaves it untouched.
+ */
+function stripSentFollowUpPrefix(current: string, sentText: string): string {
+  const trimmedStart = current.trimStart()
+  if (!trimmedStart.startsWith(sentText)) {
+    return current
+  }
+  return trimmedStart.slice(sentText.length).trimStart()
+}
+
+/**
  * Keyed wrapper (Finding 3): changing the route call ID completely remounts the
  * live call view so reducer state, drafts, dialogs, streams, and requests reset together.
  */
@@ -146,7 +159,6 @@ function LiveCallScreenContent({
     elapsedSeconds,
     followUpText,
     setFollowUpText,
-    followUpTextRef,
     setFollowUpError,
     questionLimitReached,
     setQuestionLimitReached,
@@ -178,6 +190,7 @@ function LiveCallScreenContent({
       clientMessageId: string
       text: string
       reconcileFirst?: boolean
+      fromComposer?: boolean
     }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new OfflineMutationError()
@@ -239,13 +252,15 @@ function LiveCallScreenContent({
         reason: response.reason,
       })
 
-      // Clear draft ONLY when accepted or spoken AND the diner has not typed new words while sending;
-      // preserve draft text if server confirmed 'failed' (Finding 6 / #45 / #48).
-      if (draftClientMessageIdRef.current === vars.clientMessageId) {
+      // Remove the sent text from the start of the box once accepted or spoken, keeping any
+      // new words typed while sending; leave the box untouched if edited in another way,
+      // and preserve draft text if the server confirmed 'failed' (Finding 6 / #45 / #48).
+      const wasDraft = draftClientMessageIdRef.current === vars.clientMessageId
+      if (wasDraft) {
         draftClientMessageIdRef.current = null
-        if (resolvedStatus !== 'failed' && followUpTextRef.current.trim() === vars.text) {
-          setFollowUpText('')
-        }
+      }
+      if (resolvedStatus !== 'failed' && (vars.fromComposer || wasDraft)) {
+        setFollowUpText((current) => stripSentFollowUpPrefix(current, vars.text))
       }
     },
     onError: (error, vars) => {
@@ -411,6 +426,7 @@ function LiveCallScreenContent({
       clientMessageId,
       text: trimmed,
       reconcileFirst: existing?.status === 'uncertain',
+      fromComposer: true,
     })
   }
 

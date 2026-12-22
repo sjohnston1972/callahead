@@ -310,10 +310,6 @@ function DemoScreenContent({
           setCallError(t('demo.limitsReachedError'))
           return
         }
-        if (error.code === 'restaurant_limit') {
-          setCallError(t('ask.startRestaurantLimit'))
-          return
-        }
         if (error.code === 'conflict') {
           void getSession()
             .then((freshSession) => {
@@ -322,7 +318,7 @@ function DemoScreenContent({
               if (freshSession.activeCallId) {
                 setCallError(null)
               } else {
-                setCallError(t('ask.startRestaurantBusy'))
+                setCallError(t('demo.numberBusyError'))
               }
             })
             .catch(() => {

@@ -168,3 +168,47 @@ Aligned the frontend mocks with the real worker API (worker-side case-insensitiv
 
 - None. No changes to `packages/contract` were needed.
 - Note for the worker track (`#54`): `apps/worker/src/voice/live-events.ts` (rather than `events.ts`) defines the SSE frame format `id: ...\nevent: ${event.type}\ndata: ...\n\n`, which `apps/web/src/mocks/handlers.ts` now mirrors.
+
+## Second round
+
+### What Changed
+
+1. **`apps/web/src/app/ErrorBoundary.tsx`** & **`apps/web/src/i18n/en-GB.ts`** (Issues 1 & 5):
+   - Restricted connection/chunk classification to error messages/names about loading a page file or fetching (`isChunkLoadError` and `isConnectionLoadError`); ordinary `TypeError`s and other program faults now show the general unexpected error notice (`errors.unexpectedBody`) with `"Reload the page"` (`errors.reload`).
+   - Added one-time automatic page reload via `sessionStorage` (`CHUNK_RELOAD_STORAGE_KEY = 'callahead.chunkReloaded.v1'`) when loading a lazy page file fails while online; if loading fails again in the same tab session (no loop), renders the connection notice with both `"Try again"` and `"Reload the page"`.
+   - Subscribed `ErrorBoundary` to `window` `'online'` and `'offline'` events so the offline notice updates automatically to `"You are back online. Try again to load this page."` (`errors.backOnlineBody`) when connectivity returns.
+   - Added heading focus restoration (`focusHeadingAfterRetry`) after clicking `"Try again"`, waiting past `data-route-loading="true"` to focus the recovered page's `<h1>`.
+2. **`apps/web/src/features/live/LiveCallScreen.tsx`** (Issue 2):
+   - Added `stripSentFollowUpPrefix` so when a follow-up is accepted or spoken, the sent question text is removed from the start of the composer box while preserving any new words typed while the request was in flight. If the box was edited in another way, it is left untouched.
+3. **`apps/web/src/features/demo/DemoScreen.tsx`** & **`apps/web/src/i18n/en-GB.ts`** (Issue 3):
+   - Changed demo `conflict` without an active session call to display `"A demo call to this number is already running. Try again in a few minutes."` (`demo.numberBusyError`).
+   - Removed the unused `restaurant_limit` error branch on `/demo`.
+4. **`apps/web/src/features/summary/CallSummaryScreen.tsx`** (Issue 4):
+   - Included `snapshot.booking?.status === 'checking'` alongside `'confirmed'` and `'unconfirmed'` when showing the `"This does not cancel your table. To cancel it, ring the restaurant."` warning (and `tel:` link) in the `"Delete this call?"` dialog.
+5. **`apps/web/src/features/account/PreferencesScreen.tsx`** & **`apps/web/src/app/App.tsx`** (Issue 6):
+   - When the `"Delete your account?"` dialog closes because another account signed in, set `deleteAccountError` to `preferences.deleteAccountChangedError` (`"Another account is now signed in. Your account was not deleted."`) and kept the `role="alert"` error notice visible even if `canDeleteAccount` becomes false.
+   - Moved `BroadcastChannel('callahead-auth')` initialization ahead of the scope watcher in `AccountTransitionMonitor` and broadcast `{ type: 'session_changed' }` both on scope transitions and when a newly opened tab arrives already signed in (`prev === null && scope !== 'guest'`).
+6. **`apps/web/test/fix5-web.test.tsx`** & **`apps/web/e2e/fix5-web.spec.ts`** (Issue 7 + regression tests for Issues 1 to 6):
+   - Updated the `#43` unit test to trigger real `window.history.back()` with `createBrowserRouter` instead of clicking the Back arrow link.
+   - Updated the `#41` "announce once" unit test to interleave state updates between repeated `emitError()` and `emitOpen()` calls (plus verify initial `emitOpen()` does not announce restoration) so it fails without `reconnectingNotifiedRef`.
+   - Added unit tests for every point (1 through 6) and Playwright tests simulating a missing lazy page file (`404` once and `404` forever), live offline-to-online notice change and heading focus after `"Try again"`, cross-tab new-tab `BroadcastChannel` alert without synthetic focus, and continuing to type while a follow-up is in flight.
+
+### Commands Run and Results
+
+1. `pnpm --filter @callahead/web exec vitest run test/fix5-web.test.tsx`
+   - **1 test file passed, 16 passed (16)**.
+2. `pnpm --filter @callahead/web exec playwright test e2e/fix5-web.spec.ts --workers=1`
+   - **7 passed (7)**.
+3. `$env:XDG_CONFIG_HOME = $env:TEMP; pnpm check`
+   - `pnpm -r typecheck`: passed (`packages/contract`, `apps/web`, `apps/worker`).
+   - `pnpm lint`: passed (0 errors, 0 warnings).
+   - `packages/contract` tests: **16 passed (16)**.
+   - `apps/web` unit tests: **25 test files passed, 312 passed (312)**.
+   - `apps/worker` unit tests: **11 test files passed, 810 passed (810)**.
+   - `pnpm -r build`: passed (`vite build` + `wrangler deploy --dry-run`).
+4. `pnpm --filter @callahead/web exec playwright test --workers=1`
+   - **93 passed (93)** (0 failed, 6.6m), including WCAG 2.2 AA axe-core checks on all new/updated scenarios.
+
+### Open Questions / Contract Changes
+
+- None. No changes to `packages/contract` were needed. All changes are left uncommitted in the worktree.

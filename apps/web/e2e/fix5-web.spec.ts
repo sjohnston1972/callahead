@@ -95,7 +95,7 @@ test.describe('Fix5 Playwright tests (#40, #41, #42, #43, #45)', () => {
       )
       await expectNoAxeViolations(tab1)
 
-      // Tab 2: signs in as Bob in the same browser context
+      // Tab 2: opens fresh already signed in as Bob (e.g. from a magic link)
       currentSession = makeSession({
         id: 'user-bob',
         email: 'bob@example.com',
@@ -105,11 +105,14 @@ test.describe('Fix5 Playwright tests (#40, #41, #42, #43, #45)', () => {
       await tab2.goto('/preferences')
       await expect(tab2.getByTestId('header-account')).toContainText('Signed in as bob@example.com')
 
-      // Return to Tab 1 -> dialog closes automatically and never deletes Bob
-      await tab1.bringToFront()
-      await tab1.evaluate(() => window.dispatchEvent(new Event('focus')))
+      // Without firing any synthetic focus event on Tab 1, Tab 2's BroadcastChannel message
+      // closes Tab 1's delete dialog and shows + announces the "not deleted" notice.
       await expect(dialog).toHaveCount(0)
+      await tab1.bringToFront()
       await expect(tab1.getByTestId('header-account')).toContainText('Signed in as bob@example.com')
+      await expect(tab1.getByRole('alert')).toContainText(
+        'Another account is now signed in. Your account was not deleted.',
+      )
       expect(deleteAccountCount).toBe(0)
 
       // Race check: open dialog as Bob, then server session switches to Charlie right before Confirm
@@ -330,8 +333,18 @@ test.describe('Fix5 Playwright tests (#40, #41, #42, #43, #45)', () => {
       await expect(retryBtn).toBeVisible()
 
       await context.setOffline(false)
+      // Coming back online updates the offline notice by itself before pressing Try again
+      await expect(
+        page.getByText('You are back online. Try again to load this page.'),
+      ).toBeVisible({ timeout: 5_000 })
+      await expect(
+        page.getByText('You appear to be offline. Check your internet connection and try again.'),
+      ).toHaveCount(0)
+
       await retryBtn.click()
-      await expect(page.getByRole('heading', { level: 1, name: /Casa Lima/i })).toBeVisible()
+      const casaLimaHeading = page.getByRole('heading', { level: 1, name: /Casa Lima/i })
+      await expect(casaLimaHeading).toBeVisible()
+      await expect(casaLimaHeading).toBeFocused()
 
       // 2. Already-loaded route fetching restaurant details offline: fails at once (no endless "Loading restaurant details..."), recovers on Try again
       await page.getByRole('link', { name: 'Back to Explore' }).click()
@@ -351,6 +364,110 @@ test.describe('Fix5 Playwright tests (#40, #41, #42, #43, #45)', () => {
       await expect(
         page.getByRole('heading', { level: 1, name: /Taberna Oliveira/i }),
       ).toBeVisible()
+      await expectNoAxeViolations(page)
+    })
+
+    test('missing lazy page file (404 once) reloads automatically once and loads the page', async ({
+      context,
+      page,
+    }) => {
+      await page.addInitScript(() => {
+        ;(globalThis as { __CALLAHEAD_DISABLE_MSW__?: boolean }).__CALLAHEAD_DISABLE_MSW__ = true
+      })
+      await context.route('**/api/v1/session', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(makeSession()),
+        })
+      })
+      await context.route('**/api/v1/restaurants/search', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ results: [], nextCursor: null }),
+        })
+      })
+      await context.route('**/api/v1/calls*', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ calls: [], nextCursor: null }),
+        })
+      })
+
+      let chunkRequests = 0
+      await page.route(/SavedScreen\.(tsx|js)(\?|$)/, async (route) => {
+        chunkRequests += 1
+        if (chunkRequests === 1) {
+          await route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not found' })
+          return
+        }
+        await route.continue()
+      })
+
+      await page.goto('/')
+      await expect(page.getByRole('heading', { level: 1, name: 'Explore' })).toBeVisible()
+
+      await page
+        .getByRole('navigation', { name: 'Primary navigation' })
+        .getByRole('link', { name: 'Saved' })
+        .click()
+
+      await expect(
+        page.getByRole('heading', { level: 1, name: 'Saved restaurants' }),
+      ).toBeVisible({ timeout: 10_000 })
+      expect(chunkRequests).toBe(2)
+      await expectNoAxeViolations(page)
+    })
+
+    test('missing lazy page file (404 forever) reloads once without looping and shows Try again and Reload the page', async ({
+      context,
+      page,
+    }) => {
+      await page.addInitScript(() => {
+        ;(globalThis as { __CALLAHEAD_DISABLE_MSW__?: boolean }).__CALLAHEAD_DISABLE_MSW__ = true
+      })
+      await context.route('**/api/v1/session', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(makeSession()),
+        })
+      })
+      await context.route('**/api/v1/restaurants/search', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ results: [], nextCursor: null }),
+        })
+      })
+
+      let chunkRequests = 0
+      await page.route(/SavedScreen\.(tsx|js)(\?|$)/, async (route) => {
+        chunkRequests += 1
+        await route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not found' })
+      })
+
+      await page.goto('/')
+      await expect(page.getByRole('heading', { level: 1, name: 'Explore' })).toBeVisible()
+
+      await page
+        .getByRole('navigation', { name: 'Primary navigation' })
+        .getByRole('link', { name: 'Saved' })
+        .click()
+
+      await expect(
+        page.getByText(
+          'Could not connect to CallAhead. Check your internet connection and try again.',
+        ),
+      ).toBeVisible({ timeout: 10_000 })
+      await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Reload the page' })).toBeVisible()
+
+      // Verify it reloaded exactly once (initial 404 + 1 reload 404) and does not loop
+      await page.waitForTimeout(1000)
+      expect(chunkRequests).toBe(2)
       await expectNoAxeViolations(page)
     })
   })
@@ -524,13 +641,14 @@ test.describe('Fix5 Playwright tests (#40, #41, #42, #43, #45)', () => {
       await expect(page.getByRole('button', { name: 'Sending...' })).toBeDisabled()
       expect(followUpCalls).toBe(1)
 
-      // Release response -> box clears and STILL keeps focus so further typing works directly
-      firstFollowUpGate.release?.()
-      await expect(textarea).toHaveValue('')
-      await expect(textarea).toBeFocused()
+      // Keep typing a new question while the first is still in flight
+      await page.keyboard.type(' What about dessert?')
+      await expect(textarea).toHaveValue('Is the fryer separate? What about dessert?')
 
-      await page.keyboard.type('What about dessert?')
+      // Release response -> sent question is removed from the start and ONLY the new words stay, with focus kept
+      firstFollowUpGate.release?.()
       await expect(textarea).toHaveValue('What about dessert?')
+      await expect(textarea).toBeFocused()
 
       // Now call ends while the diner has unsent text in the box
       callEnded = true

@@ -99,8 +99,12 @@ export function PreferencesScreen() {
   useEffect(() => {
     if (deleteTarget && (!canDeleteAccount || user?.id !== deleteTarget.userId)) {
       setDeleteTarget(null)
+      setDeleteAccountError({
+        message: t('preferences.deleteAccountChangedError'),
+        requiresSignIn: false,
+      })
     }
-  }, [canDeleteAccount, deleteTarget, user?.id])
+  }, [canDeleteAccount, deleteTarget, t, user?.id])
 
   // Hydrate account form state when server preferences load for the active session scope.
   useEffect(() => {
@@ -695,8 +699,8 @@ export function PreferencesScreen() {
         ) : null}
       </section>
 
-      {/* Delete account: only for signed-in non-demo accounts */}
-      {canDeleteAccount ? (
+      {/* Delete account: only for signed-in non-demo accounts (keep error visible if account just changed) */}
+      {canDeleteAccount || deleteAccountError ? (
         <section aria-labelledby="delete-account-heading" className="mt-8 space-y-3">
           <div className="ca-band rounded-xl bg-section-band px-4 py-2.5">
             <h2 id="delete-account-heading" className="m-0">
@@ -718,22 +722,24 @@ export function PreferencesScreen() {
             />
           ) : null}
 
-          <div className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-4">
-            <p className="m-0 text-sm text-ink-secondary">{t('preferences.deleteAccountHint')}</p>
-            <div>
-              <Button
-                variant="secondary"
-                aria-disabled={deleteAccountMutation.isPending || undefined}
-                onClick={() => {
-                  if (deleteAccountMutation.isPending || !user || user.isDemo) return
-                  setDeleteAccountError(null)
-                  setDeleteTarget({ userId: user.id, email: user.email })
-                }}
-              >
-                {t('preferences.deleteAccountButton')}
-              </Button>
+          {canDeleteAccount ? (
+            <div className="ca-card space-y-3 rounded-2xl border border-border-subtle bg-surface p-4">
+              <p className="m-0 text-sm text-ink-secondary">{t('preferences.deleteAccountHint')}</p>
+              <div>
+                <Button
+                  variant="secondary"
+                  aria-disabled={deleteAccountMutation.isPending || undefined}
+                  onClick={() => {
+                    if (deleteAccountMutation.isPending || !user || user.isDemo) return
+                    setDeleteAccountError(null)
+                    setDeleteTarget({ userId: user.id, email: user.email })
+                  }}
+                >
+                  {t('preferences.deleteAccountButton')}
+                </Button>
+              </div>
             </div>
-          </div>
+          ) : null}
         </section>
       ) : null}
 
