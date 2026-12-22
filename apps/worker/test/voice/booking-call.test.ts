@@ -1616,6 +1616,24 @@ describe('the whole table, and only a possible one (issues 37, 38 and 39)', () =
     expect((await call.state()).state).toBe('ending')
   })
 
+  it.each([
+    ['nothing else was open', 'Yes, that is booked.', 'agreed', 'confirmed'],
+    ['they had just given bad news', 'Yes, that is booked. Oh, peanuts are in everything now.', 'agreed', 'unconfirmed'],
+    ['they had just named another time', 'Yes, that is booked. Or was it 9 pm?', 'agreed', 'unconfirmed'],
+    ['they were full after all', 'Oh no, we are full.', 'not_agreed', 'not_booked'],
+  ])('when staff hang up before the second report, and %s', async (_, last, agreed, status) => {
+    bookingCheck = { agreed, staff_quote: agreed === 'agreed' ? 'Yes, that is booked.' : '', note_acknowledged: true, read_back: true }
+    mayAskAgain = true
+    const { call } = await booked()
+    turns.push(AGREED, { text: 'So that is 15 January at 20:00 for 2 people, under [NAME]. Is that right?' })
+    await call.staffSay('Yes, booked.')
+    if (last.includes('peanuts')) notes = async () => ({ answers: [noted('peanuts', { value: 'no', text: 'In everything.', staff_quote: 'peanuts are in everything now' })] })
+    turns.push({ text: 'One moment.' })
+    await call.staffSay(last)
+    await over(call)
+    expect((await booking(call)).status).toBe(status)
+  })
+
   it('does not take a question of staff for a yes', async () => {
     bookingCheck = { agreed: 'agreed', staff_quote: 'Yes, booked.', note_acknowledged: true, read_back: false }
     const { call } = await booked()

@@ -81,6 +81,8 @@ export type StoredBooking = Omit<Booking, keyof Terms> &
     firstOffer?: number
     /** We have told the model once to read the booking back before it reports it: how many lines the call had then. */
     askedToReadBack?: number
+    /** The call ended when only that read-back, or its report, was still missing. */
+    reportCut?: boolean
     /** Staff agreed after they had heard all of it, or said all of it themselves. */
     readBack?: boolean
     /** What the agent reported. */
@@ -105,6 +107,7 @@ type BookingCall = {
   plan: { readingLang: Language }
   findings: Record<string, Finding>
   transcript: TranscriptLine[]
+  followUps: { status: string; reason?: string | undefined }[]
 }
 
 export type Host = {
@@ -715,10 +718,14 @@ export class BookingDesk {
     delete booking.preparing
     if (booking.tapped) {
       // Staff may have agreed, whatever the agent reported. The check decides.
-      // Staff may hang up after their yes, before the agent can report it again. Then the check after the call decides alone.
-      if (!booking.told && !waiting && !booking.askAgain && booking.askedToReadBack !== undefined) {
-        booking.told = 'agreed'
-        booking.readBack = this.agreedInFull(this.host.call() as BookingCall & { booking: StoredBooking })
+      // Staff may hang up after their yes, before the agent can report it again. If nothing else stood in the way,
+      // the check after the call decides alone.
+      const call = this.host.call() as BookingCall & { booking: StoredBooking }
+      const inTheWay = waiting || booking.askAgain || booking.worse || this.unseen(booking) || this.unchecked(call).words ||
+        this.otherTime(call, 'staff') || this.otherTime(call, 'assistant') || call.followUps.some(({ status, reason }) => status === 'accepted' || reason === 'call_over')
+      if (!booking.told && booking.askedToReadBack !== undefined && !inTheWay) {
+        booking.reportCut = true
+        booking.readBack = this.agreedInFull(call)
       }
       booking.told ??= waiting || booking.askAgain ? 'call_ended' : undefined
       booking.status = 'checking'
@@ -736,7 +743,9 @@ export class BookingDesk {
     const booking = this.host.call()?.booking
     if (!booking) return
     if (booking.status === 'checking') {
-      const { status, reason } = bookingResult(booking.told, booking.checked?.agreed ?? null, booking.readBack === true || booking.checked?.read_back === true)
+      const news = gotWorse(booking.before ?? {}, findings) || newWarnings(booking.before ?? {}, findings, (key) => booking.news?.includes(key) === true).length > 0
+      const told = booking.told ?? (booking.reportCut && booking.checked?.agreed === 'agreed' && !news ? 'agreed' : undefined)
+      const { status, reason } = bookingResult(told, booking.checked?.agreed ?? null, booking.readBack === true || booking.checked?.read_back === true)
       // The diner turned staff's other table down, or did not answer. Then the table that they did want is the one to show.
       // If staff may think that they have a booking, it is about the other one.
       const { previous } = booking
@@ -750,9 +759,7 @@ export class BookingDesk {
         if (reason === 'declined' || reason === 'no_answer') booking.reason = 'full'
       }
       if (booking.note && status === 'confirmed') booking.noteConfirmed = booking.checked?.note_acknowledged === true
-      const { before = {} } = booking
-      const isNews = (key: string) => booking.news?.includes(key) === true
-      if (status !== 'not_booked' && (gotWorse(before, findings) || newWarnings(before, findings, isNews).length)) booking.lateWarning = true
+      if (status !== 'not_booked' && news) booking.lateWarning = true
       this.host.changed()
     }
     delete booking.request
@@ -769,6 +776,7 @@ export class BookingDesk {
     delete booking.warnings
     delete booking.previous
     delete booking.askedToReadBack
+    delete booking.reportCut
     delete booking.readBack
     delete booking.since
     delete booking.tapped
