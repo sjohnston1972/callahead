@@ -1,4 +1,5 @@
 import type { Env } from '../env'
+import { deleteCalls, retryCaptions } from './erase'
 import { iso } from './common'
 import { cleanupBookings } from './bookings'
 import { abandoned, cutoffs, lastActivity } from './admission'
@@ -18,6 +19,7 @@ export async function cleanupExpired(env: Env) {
   await env.DB.batch([
     env.DB.prepare(`UPDATE calls SET state='failed',ended_at=${lastActivity}
       WHERE ${abandoned}`).bind(...cutoffs(now)),
+    ...deleteCalls(env, `${expired} AND is_demo=1`, [cutoff]),
     env.DB.prepare(`UPDATE calls SET idempotency_key=NULL,to_number=CASE WHEN is_demo=1 THEN NULL ELSE to_number END
       WHERE created_at<=? AND (idempotency_key IS NOT NULL OR (is_demo=1 AND to_number IS NOT NULL))`).bind(iso(now - 86400000)),
     // Callers of the phone-in demo are only counted per day.
@@ -30,4 +32,5 @@ export async function cleanupExpired(env: Env) {
     env.DB.prepare('DELETE FROM idempotency_keys WHERE created_at <= ?').bind(iso(now - 86400000)),
   ])
   await cleanupBookings(env, now)
+  await retryCaptions(env)
 }

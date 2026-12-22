@@ -116,6 +116,7 @@ export async function correct(env: Env, ctx: ExecutionContext, id: string, ip: s
     VALUES(?,?,?,?,?,?,?,?,1)`).bind(correction.id,id,user,targetType,targetId ?? null,topic ?? null,text,correction.createdAt).run()
   if (env.REPORTS_EMAIL) ctx.waitUntil((async () => {
     try {
+      await limit(env, 'report-mails', 'all', 20, 86400)
       const place = row.google_place_id
       const name = ownNames.get(id) ?? (place && (await placeNames(env, [place], ip)).get(place)?.name) ?? missingName
       const response = await fetch('https://api.resend.com/emails', {

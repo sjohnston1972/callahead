@@ -24,7 +24,7 @@ async function download(response: Response, fixedLimit?: number) {
   // Some sites serve PDFs as generic binary downloads. Sniff across chunk boundaries.
   let maximum = fixedLimit ?? (pdf ? 10_000_000 : 2_000_000)
   let sniff = !fixedLimit && !pdf && !/^text\/html\b/i.test(type)
-  const oversized = declared > (sniff ? 10_000_000 : maximum)
+  const oversized = !fixedLimit && declared > (sniff ? 10_000_000 : maximum)
   if (oversized || /^(?:image|video|audio|font)\//i.test(response.headers.get('content-type') ?? '')) {
     await response.body?.cancel()
     throw new CheckError(oversized ? 'too_large' : 'not_text')
@@ -33,6 +33,7 @@ async function download(response: Response, fixedLimit?: number) {
   if (!reader) throw new Error()
   const chunks = []
   let prefix = ''
+  let truncated = false
   let size = 0
   while (true) {
     const { done, value } = await reader.read()
@@ -43,18 +44,28 @@ async function download(response: Response, fixedLimit?: number) {
       if (prefix === '%PDF-') maximum = 10_000_000
       sniff = prefix.length < 5 && '%PDF-'.startsWith(prefix)
     }
-    if (size > maximum || (!sniff && declared > maximum)) {
+    if (fixedLimit && size > maximum) {
+      chunks.push(value.subarray(0, value.length - (size - maximum)))
+      truncated = true
+      size = maximum
+      await reader.cancel()
+      break
+    }
+    if (size > maximum || (!fixedLimit && !sniff && declared > maximum)) {
       await reader.cancel()
       throw new CheckError('too_large')
     }
     chunks.push(value)
   }
-  if (declared > maximum) throw new CheckError('too_large')
+  if (!fixedLimit && declared > maximum) throw new CheckError('too_large')
   const bytes = new Uint8Array(size)
   let offset = 0
   for (const chunk of chunks) {
     bytes.set(chunk, offset)
     offset += chunk.length
+  }
+  if (truncated) {
+    return bytes.subarray(0, Math.max(bytes.lastIndexOf(10), bytes.lastIndexOf(13)) + 1)
   }
   return bytes
 }
@@ -263,6 +274,17 @@ function rank(value: string) {
 // read one blank byte. Space padding keeps cross-reference offsets intact.
 const blankImage = encoder.encode('<< /Subtype /Image /Length 1 >>\nstream\n \nendstream')
 
+// What is the word "stream" at this place? "Bitstream" and "from a local stream" are text. A real stream follows ">>".
+// Alone after a line end it could also follow a comment, so then we do not know.
+function streamAt(source: string, index: number): 'text' | 'stream' | 'unclear' {
+  let at = index - 1
+  let lineEnd = false
+  while (at >= 0 && /[\s\0]/.test(source.charAt(at))) lineEnd = /[\r\n]/.test(source.charAt(at--)) || lineEnd
+  if (source.slice(Math.max(0, at - 1), at + 1) === '>>') return 'stream'
+  return lineEnd ? 'unclear' : 'text'
+}
+
+// How long a file may take to draw is limited by Cloudflare (cpu_ms in wrangler.toml), not here.
 // Measure decoded stream bytes before extracting text.
 async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
   const source = new TextDecoder('windows-1252').decode(bytes)
@@ -273,6 +295,9 @@ async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
   while (true) {
     const match = marker.exec(source)
     if (!match) break
+    const kind = streamAt(source, match.index)
+    if (kind === 'text') continue
+    if (kind === 'unclear') throw new CheckError('not_text')
     if (++streams > 256 || signal.aborted) throw new CheckError('budget')
     const before = source.slice(offset, match.index)
     const header = before.lastIndexOf('obj')
@@ -295,7 +320,10 @@ async function checkStreams(bytes: Uint8Array, signal: AbortSignal) {
       if (source[end - 1] === '\n') end--
       if (source[end - 1] === '\r') end--
     }
-    if (/stream\b/.test(source.slice(start, end))) throw new CheckError('not_text')
+    const payload = source.slice(start, end)
+    for (const word of payload.matchAll(/(end)?stream\b/g)) {
+      if (word[1] || streamAt(payload, word.index) !== 'text') throw new CheckError('not_text')
+    }
     const next = source.indexOf('endstream', end) + 9
     // Use raw byte offsets for replacement, even with escaped PDF names.
     if (image) {
@@ -353,7 +381,7 @@ export async function crawl(site: string, signal: AbortSignal, appHost: string) 
     let url: URL | undefined = new URL('/robots.txt', origin)
     for (let hop = 0; url && hop <= 5; hop++) {
       const r = await request(url)
-      if (r.ok) return decode(await download(r, 128_000), '')
+      if (r.ok) return new TextDecoder().decode(await download(r, 64_000))
       await r.body?.cancel()
       if ([404,410].includes(r.status)) return ''
       if (![301,302,303,307,308].includes(r.status)) break
