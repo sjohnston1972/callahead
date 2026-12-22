@@ -3032,18 +3032,24 @@ it('refuses a stream without a line ending',async()=>{
   await expect(readMenu(Buffer.from(makePdf([soup]).replace('stream\n','stream ')))).rejects.toMatchObject({reason:'not_text'})
 })
 
-function formMenu(depth, repeat) {
+function formMenu(depth, repeat, page = '') {
   const stream = (dict,body) => '<< '+dict+' /Length '+body.length+' >>\nstream\n'+body+'\nendstream'
   const refs = i => '/Resources << /XObject << /F'+i+' '+(5+i)+' 0 R >> >>'
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] '+refs(0)+' /Contents 4 0 R >>',
-    stream('','/F0 Do '.repeat(repeat))]
+    stream('',page+'/F0 Do '.repeat(repeat))]
   for(let i=1;i<=depth;i++) objects.push(stream('/Type /XObject /Subtype /Form /BBox [0 0 600 800] '+(i<depth ? refs(i) : ''),
     i<depth ? ('/F'+i+' Do ').repeat(repeat) : 'q Q '.repeat(20)))
   return Buffer.from(pdfObjects(objects))
 }
 
-it.each([[3,1],[2,80]])('bounds form drawing at depth %i and repeat %i',async(depth,repeat)=>{
+it('does not stop at a long page, or at drawings inside each other',async()=>{
+  // These have no words, so "not_text" means that they were read to the end.
+  await expect(readMenu(formMenu(8,1))).rejects.toMatchObject({reason:'not_text'})
+  await expect(readMenu(formMenu(1,1,'q Q '.repeat(150000)))).rejects.toMatchObject({reason:'not_text'})
+})
+
+it.each([[13,1],[2,80],[6,12]])('bounds form drawing at depth %i and repeat %i',async(depth,repeat)=>{
   const menu = formMenu(depth,repeat)
   const begin = performance.now()
   await expect(readMenu(menu)).rejects.toMatchObject({reason:'budget'})

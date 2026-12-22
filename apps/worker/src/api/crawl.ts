@@ -369,7 +369,7 @@ function drawing(text: string): Drawing {
   const uses: string[] = []
   let steps = 0
   for (const token of text.matchAll(/\/[^\s\0()[\]<>/%]+|[a-zA-Z]+/g)) {
-    if (++steps > 100_000) throw new CheckError('budget')
+    steps++
     if (token[0].startsWith('/')) {
       const tail = text.slice(token.index + token[0].length)
       if (/^(?:[\s\0]|%[^\r\n]*[\r\n])*Do/.test(tail)) {
@@ -380,11 +380,13 @@ function drawing(text: string): Drawing {
   return { steps, uses }
 }
 
+// A long page is fine: its size is limited above. What counts here is work that is done again each time a part is used.
+// Measured on real menus, 22 Dec 2026: up to 500,000 steps on their own pages, under 80,000 in parts that are used again, and 7 levels deep.
 function checkDrawings(drawings: Map<string, Drawing>, resources: Map<string, Set<string>>) {
-  let remaining = 100_000
+  let remaining = 200_000
   function visit(item: Drawing, depth: number) {
-    remaining -= item.steps + 1
-    if (depth > 2 || remaining < 0) throw new CheckError('budget')
+    if (depth) remaining -= item.steps + 1
+    if (depth > 12 || remaining < 0) throw new CheckError('budget')
     for (const name of item.uses) {
       const targets = resources.get(name)
       if (!targets) throw new CheckError('not_text')
