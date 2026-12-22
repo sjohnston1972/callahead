@@ -1794,7 +1794,7 @@ export class CallSession implements DurableObject {
           : asksDiner && block.name === 'hold'
             ? undefined
             : this.useTool(call, block.name, block.input, speaks)
-      if (block.name === 'finish_booking' && problem) reportRefused = this.desk.reportOpen
+      if (block.name === 'finish_booking' && problem) reportRefused ||= this.desk.reportOpen
       if (block.name === 'switch_language') this.mustSpeak = !problem
       else if (speaks) this.mustSpeak = false
       if (problem) refused = true
