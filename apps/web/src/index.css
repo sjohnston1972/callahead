@@ -261,7 +261,7 @@ html[data-contrast='high'] .ca-band {
   stroke-width: 1.5;
 }
 .reading-title {
-  fill: var(--color-unknown-text);
+  fill: var(--color-border-control);
 }
 .reading-unread {
   stroke: var(--color-border-control);
@@ -269,6 +269,10 @@ html[data-contrast='high'] .ca-band {
 }
 .reading-read {
   stroke: var(--color-action);
+}
+/* Softer than under the glass: these lines are read, which says nothing about what is in them. */
+.reading-page .reading-read {
+  opacity: 0.6;
 }
 /* Without movement: nothing read yet, and the glass on the second line. */
 .reading-page .reading-read path {
