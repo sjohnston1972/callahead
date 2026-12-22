@@ -1177,9 +1177,10 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
     void call.staffSay('Sorry, the fryer is not separate.')
     await turnsDone(2)
     expect((await tap(call, offerId)).status).toBe(200)
+    notes = FAILS // also the second try
     late({ wrong: true })
     await turnsDone(3)
-    expect(lastNote()).toContain('we could not check')
+    await vi.waitFor(() => expect(lastNote()).toContain('we could not check'))
     await vi.advanceTimersByTimeAsync(100)
     notes = async () => ({ answers: [] })
     turns.push(
@@ -1262,6 +1263,7 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
   })
 
   it('lets the agent stop when it heard bad news that we could not note', async () => {
+    mayAskAgain = true
     bookingCheck = { agreed: 'not_agreed', staff_quote: '', note_acknowledged: false }
     const { call } = await booked()
     notes = FAILS
@@ -1271,7 +1273,48 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
     expect(await booking(call)).toMatchObject({ status: 'not_booked', reason: 'answer_taken_back' })
   })
 
+  it('tries a failed note once more, so that one bad reply loses nothing', async () => {
+    const { call } = await booked()
+    let tries = 0
+    notes = async () => (++tries === 1 ? { wrong: true } : { answers: [noted('peanuts', { caveats: ['The fryer is shared.'], staff_quote: 'but the fryer is shared' })] })
+    mayAskAgain = true
+    turns.push({ text: 'One moment, I will ask.' })
+    await call.staffSay('Yes, eight is fine, but the fryer is shared.')
+    expect(tries).toBe(2)
+    expect(lastNote()).toContain('The fryer is shared.')
+    expect(lastNote()).toContain('call propose_change')
+  })
+
+  it('never says that nothing got worse about words that we could not note (issue 34)', async () => {
+    const { call } = await booked()
+    notes = FAILS
+    mayAskAgain = true
+    turns.push(
+      { text: 'Thank you.', tools: [{ tool: 'finish_booking', input: { result: 'agreed' } }] },
+      { text: 'One moment, I will ask.', tools: [{ tool: 'propose_change', input: { condition: 'the fryer is shared' } }] },
+    )
+    await call.staffSay('Yes, eight is fine, but the fryer is shared.')
+    expect(lastNote()).not.toContain('No earlier answer has become worse')
+    expect(lastNote()).toContain('Yes, eight is fine, but the fryer is shared.')
+    // The first "agreed" was refused, so the diner decides.
+    const now = await until(call, 'offered')
+    expect(now.condition).toBe('the fryer is shared')
+    expect(now.offer).toMatchObject({ kind: 'not_all_met', change: true })
+  })
+
+  it('says the same while such a note is late', async () => {
+    const { call } = await booked()
+    notes = () => new Promise(() => undefined)
+    mayAskAgain = true
+    turns.push({ text: 'One moment.' })
+    void call.staffSay('Yes, but the fryer is shared.')
+    await vi.advanceTimersByTimeAsync(4_000)
+    await vi.waitFor(() => expect(lastNote()).toContain('Yes, but the fryer is shared.'))
+    expect(lastNote()).not.toContain('No earlier answer has become worse')
+  })
+
   it('warns afterwards about a limit that was said before the offer but not shown in it', async () => {
+    mayAskAgain = true
     notes = async () => ({ answers: [noted('peanuts'), terrace] })
     const call = await connected()
     turns.push({ text: 'Anything else?' }, HOLD, ASK)
@@ -1285,10 +1328,11 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
     await tap(call, offer?.id ?? '')
     await vi.advanceTimersByTimeAsync(4_000)
     await turnsDone(3)
-    turns.push(AGREED)
+    // The note about this "yes" is late too, so the first "agreed" is refused once.
+    turns.push(AGREED, AGREED)
     void call.staffSay('Yes, that is booked.')
     await vi.advanceTimersByTimeAsync(4_000)
-    await turnsDone(4)
+    await turnsDone(5)
     notes = async () => ({ answers: [] })
     late({ answers: [bar] })
     review = { answers: [noted('peanuts'), bar], summary: 'Fine.' }
@@ -1400,11 +1444,13 @@ describe('warnings that must not get lost (issues 2, 3 and 5)', () => {
     expect(Date.parse(now.offer?.expiresAt ?? '') - Date.now()).toBeLessThanOrEqual(20_000)
   })
 
-  it('keeps a booking when a note fails after staff have agreed', async () => {
+  it('keeps a booking when a note fails after staff have agreed, once the agent has read their words again', async () => {
+    mayAskAgain = true
     const { call } = await booked()
     notes = FAILS
-    turns.push(AGREED)
+    turns.push(AGREED, AGREED)
     await call.staffSay('Yes, that is booked.')
+    expect(JSON.stringify(requests.at(-1)?.messages)).toContain('Our notes have missed these words of staff')
     await over(call)
     expect((await booking(call)).status).toBe('confirmed')
   })

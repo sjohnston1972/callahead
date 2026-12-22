@@ -91,6 +91,8 @@ const FILLER_AFTER_MS = 1_500
 /** While we book, a reply waits for the notes. That should not make us say "one moment" every time. */
 const FILLER_WHILE_BOOKING_MS = 3_500
 const GIVE_UP_AFTER_MS = 6_000
+/** A note that failed within this time is tried once more. */
+const NOTES_RETRY_MS = 5_000
 /** Staff may need time to ask the kitchen. After this we ask if they are still there. */
 const CHECK_SILENCE_MS = 30_000
 const END_SILENCE_MS = 120_000
@@ -771,7 +773,13 @@ export class CallSession implements DurableObject {
     try {
       const questions = this.questions(call)
       const take = () => takeNotes(this.claude(15_000), this.env.CALL_MODEL, questions, transcript, call.plan.readingLang)
-      let notes = await take()
+      const startedAt = Date.now()
+      let notes = await take().catch((error: unknown) => {
+        // One bad reply is no reason to miss a warning. After a long wait, a second try would come too late to help.
+        if (Date.now() - startedAt > NOTES_RETRY_MS) throw error
+        this.note(`notes failed once: ${errorName(error)}`)
+        return take()
+      })
       // "Answered, but unknown" makes no sense, so ask once more. Such a note once cancelled a good booking.
       if (notes.some(({ status, value }) => status === 'answered' && value === 'unknown')) notes = await take()
       for (const note of this.recordings.has(attempt) ? [] : notes) {
