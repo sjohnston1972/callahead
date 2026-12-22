@@ -22,6 +22,8 @@ const OFFER_MS = 30_000
 const MAX_CHANGES = 2
 /** When an open offer must change, the diner gets this long at least to read the new one. Staff are waiting. */
 const CHANGED_OFFER_MS = 20_000
+/** With less time than this before the table itself, nobody can read an offer and answer it. */
+const SHORTEST_OFFER_MS = 5_000
 const NOTES_WAIT_MS = 5_000
 const NOTES_BEFORE_REPLY_MS = 3_500
 /** An offer needs this much time before the call must end. */
@@ -77,6 +79,10 @@ export type StoredBooking = Omit<Booking, keyof Terms> &
     askedForQuestion?: string[] | boolean
     /** How many lines the call had when the first offer was shown. Staff ask for a deposit after that. */
     firstOffer?: number
+    /** We have told the model once to read the booking back before it reports it. */
+    askedToReadBack?: boolean
+    /** Staff agreed after they had heard all of it, or said all of it themselves. */
+    readBack?: boolean
     /** What the agent reported. */
     told?: 'agreed' | BookingReason
     askedForResult?: boolean
@@ -306,6 +312,17 @@ export class BookingDesk {
     return named.slice(1).some(({ text }) => namesTime(text, booking.time) && namesDay(text, booking.date) && namesPeople(text, booking.partySize)) ? 'read_back' : 'request'
   }
 
+  /** Have staff agreed to the whole table in one piece? Either they answered our read-back, or they said all of it themselves. */
+  private agreedInFull({ booking, transcript }: BookingCall & { booking: StoredBooking }): boolean {
+    const lines = transcript.slice(booking.since ?? 0)
+    const whole = (text: string) => namesTime(text, booking.time) && namesDay(text, booking.date) && namesPeople(text, booking.partySize)
+    const asked = lines.findIndex(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]'))
+    if (asked < 0) return false
+    const later = lines.slice(asked + 1)
+    const ours = later.findIndex(({ speaker, text }) => speaker === 'assistant' && text.includes('[NAME]') && whole(text))
+    return later.some(({ speaker, text }, index) => speaker === 'staff' && ((ours >= 0 && index > ours) || whole(text)))
+  }
+
   /** A time that staff or we named last, and that the diner has not said yes to. Nobody may book that for them. */
   private otherTime({ booking, transcript }: BookingCall & { booking: StoredBooking }, speaker: TranscriptLine['speaker']): string | undefined {
     const last = transcript.slice(booking.since ?? 0).findLast((line) => line.speaker === speaker)?.text ?? ''
@@ -382,6 +399,13 @@ export class BookingDesk {
       booking.askedForQuestion = [...asked, ...waiting]
       return 'Not yet: the customer has just typed a question. Ask staff that first.'
     }
+    // A misheard day or number of people only comes out when staff hear all of it. We ask for that once: if the
+    // words were spoken in another form, we may not recognise them, and the check after the call decides.
+    booking.readBack = this.agreedInFull(call)
+    if (input.data.result === 'agreed' && !booking.readBack && !booking.askedToReadBack) {
+      booking.askedToReadBack = true
+      return 'Not yet: staff have not agreed to all of it together. Say the day of the month, the time, the number of people and [NAME] now, once, in one sentence with digits, and ask if that is right. After their yes, make the same calls again.'
+    }
     // Issue #27: a vague answer is no table, not a deposit. The checks above ran on what the agent said;
     // only the reason that the diner sees changes.
     const paid = call.transcript.slice(booking.firstOffer ?? 0).some(({ speaker, text }) => speaker === 'staff' && asksForMoney(text))
@@ -442,7 +466,13 @@ export class BookingDesk {
       return { ...question, draft: { ...draft, status: 'unsure' as const, value: 'unknown' as const, text: unconfirmed, caveats } }
     })
     const list = concerns(questions, call.plan.readingLang)
-    const lasts = until ? Math.max(until - Date.now(), CHANGED_OFFER_MS) : OFFER_MS
+    // Nobody can book a table whose time has come, so the offer ends then at the latest.
+    const beforeTable = localMoment(call.timeZone, booking.date, booking.time) - Date.now()
+    const lasts = Math.min(until ? Math.max(until - Date.now(), CHANGED_OFFER_MS) : OFFER_MS, beforeTable)
+    if (lasts < SHORTEST_OFFER_MS) {
+      this.close('not_booked', 'time_passed')
+      return this.host.speak('(CUSTOMER, in the app: it is too late for that table now. Tell staff clearly that there is no booking.)')
+    }
     if (this.host.timeLeft() < lasts) {
       this.close('not_booked', booking.tapped ? 'call_ended' : 'not_offered')
       return this.host.speak('(CUSTOMER, in the app: no answer in time. Tell staff clearly that there is no booking.)')
@@ -516,6 +546,7 @@ export class BookingDesk {
       delete booking.staffReplied
       delete booking.askedForQuestion
       delete booking.askedForResult
+      delete booking.askedToReadBack
       this.host.changed('Booking your table')
       this.host.speak(`(CUSTOMER, in the app: I pressed yes. Please book exactly this for me: ${tableInWords(booking)}. Staff are back on the line: ask them now.)`)
     }
@@ -681,7 +712,14 @@ export class BookingDesk {
     const booking = this.host.call()?.booking
     if (!booking) return
     if (booking.status === 'checking') {
-      const { status, reason } = bookingResult(booking.told, booking.checked?.agreed ?? null)
+      const { status, reason } = bookingResult(booking.told, booking.checked?.agreed ?? null, booking.readBack === true || booking.checked?.read_back === true)
+      // The diner turned staff's other table down, or did not answer. Then the table that they did want is the one to show.
+      // If staff may think that they have a booking, it is about the other one.
+      const { previous } = booking
+      if (status === 'not_booked' && previous) {
+        delete booking.condition
+        Object.assign(booking, previous)
+      }
       booking.status = status
       if (reason) booking.reason = reason
       if (booking.note && status === 'confirmed') booking.noteConfirmed = booking.checked?.note_acknowledged === true
@@ -703,6 +741,8 @@ export class BookingDesk {
     delete booking.asked
     delete booking.warnings
     delete booking.previous
+    delete booking.askedToReadBack
+    delete booking.readBack
     delete booking.since
     delete booking.tapped
     delete booking.checked

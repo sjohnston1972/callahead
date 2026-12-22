@@ -10,6 +10,7 @@ import {
   type Finding,
   type FollowUp,
   FollowUpRequestSchema,
+  type FollowUpReason,
   type FollowUpStatus,
   isTerminalState,
   type Language,
@@ -44,7 +45,7 @@ import { LiveEvents } from './live-events'
 import { PHONE_IN, PHRASES, RESULT_WORDS } from './phrases'
 import { beforeSecrets, fill, heardOf, hide } from './placeholders'
 import { describe, parseRelayMessage, type RelayMessage, type RelayReply, spokenText } from './relay-messages'
-import { finalFindings, isFitToAsk, isOldNews, type QuestionToCheck, type Review, reviewBooking, reviewCall, takeNotes, type TranscriptLine } from './review'
+import { finalFindings, isFitToAsk, isOldNews, type QuestionToCheck, type Review, reviewBooking, reviewCall, takeNotes, type TranscriptLine, whyUnfit } from './review'
 import { atGoodHour, atLocalClock, isNight, localTime, minutesLater } from './times'
 import { sameLanguage, translate } from './translate'
 import { createCall, hangUp, HINTS, limitCall, relayTwiml, TwilioRefusal } from './twilio'
@@ -669,7 +670,7 @@ export class CallSession implements DurableObject {
       this.desk.reset()
       return this.waitToRing(call, again.at, again.why)
     }
-    for (const followUp of call.followUps) if (followUp.status === 'accepted') this.setFollowUp(followUp, 'failed')
+    for (const followUp of call.followUps) if (followUp.status === 'accepted') this.setFollowUp(followUp, 'failed', 'call_over')
     call.deleteAt = this.retentionEnd()
     this.desk.callEnded()
 
@@ -963,7 +964,7 @@ export class CallSession implements DurableObject {
       revision,
       captions: await this.events.captions(),
       findings: Object.values(call.findings),
-      followUps: call.followUps.map(({ messageId, clientMessageId, text, status }) => ({ messageId, clientMessageId, text, status })),
+      followUps: call.followUps.map(({ messageId, clientMessageId, text, status, reason }) => ({ messageId, clientMessageId, text, status, ...(reason ? { reason } : {}) })),
       ...(statusDetail ? { statusDetail } : {}),
       ...(summaryText ? { summaryText } : {}),
       ...(call.booking ? { booking: this.desk.view(call.booking) } : {}),
@@ -1031,12 +1032,13 @@ export class CallSession implements DurableObject {
     if (call.followUps.length + this.checking.size >= MAX_FOLLOW_UPS) return new Response('Too many messages', { status: 429 })
 
     const check = async () => {
-      const fit = await this.fitToAsk(text)
+      const unfit = await whyUnfit(this.claude(5_000), this.env.CALL_MODEL, text)
       const label = `F${call.followUps.length + 1}`
       const followUp: TypedQuestion = { label, messageId: crypto.randomUUID(), clientMessageId, text, status: 'accepted' }
       call.followUps.push(followUp)
       // "failed" means that staff never hear it. The call may also have ended during the check.
-      this.setFollowUp(followUp, fit && open() ? 'accepted' : 'failed')
+      const reason = unfit ?? (open() ? undefined : 'call_over')
+      this.setFollowUp(followUp, reason ? 'failed' : 'accepted', reason)
       this.save()
       this.note(`typed question ${label}: ${followUp.status}`, text)
       if (followUp.status === 'accepted') this.desk.questionTyped()
@@ -1050,9 +1052,10 @@ export class CallSession implements DurableObject {
     return (await checking).clone()
   }
 
-  private setFollowUp(followUp: TypedQuestion, status: FollowUpStatus): void {
+  private setFollowUp(followUp: TypedQuestion, status: FollowUpStatus, reason?: FollowUpReason): void {
     followUp.status = status
-    this.emit({ type: 'message', messageId: followUp.messageId, status })
+    if (reason) followUp.reason = reason
+    this.emit({ type: 'message', messageId: followUp.messageId, status, ...(reason ? { reason } : {}) })
   }
 
   // ---------- Messages from Twilio ----------
@@ -1970,9 +1973,10 @@ function resultAloud({ findings: all, summaryText, plan }: StoredCall): string {
   const answered = findings.filter(({ status }) => status === 'answered')
   const unclear = findings.filter(({ status, value }) => status !== 'answered' || value === 'unknown').map(({ topic }) => (topic === 'custom' ? 'your question' : TOPICS[topic].label))
   const warnings = findings.flatMap(({ caveats }) => caveats)
-  // If the checks found a mistake, the summary only counts the answers. Then we read out the checked answers with their warnings.
-  const isSummary = summaryText && summaryText !== words.partSummary(answered.length, findings.length)
-  const texts = isSummary ? [summaryText.replace(words.readWarnings, '').trim()] : [...answered.map(({ text }) => text), ...warnings]
+  // If the checks found a mistake, or put back a warning that the summary had lost, the summary is not enough for somebody
+  // who only listens. Then we read out the checked answers with their warnings.
+  const isSummary = summaryText && summaryText !== words.partSummary(answered.length, findings.length) && !summaryText.includes(words.readWarnings)
+  const texts = isSummary ? [summaryText] : [...answered.map(({ text }) => text), ...warnings]
   return [
     ...(texts.length ? texts.map((text) => (/[.!?]$/.test(text) ? text : `${text}.`)) : [PHONE_IN.nothing]),
     ...(unclear.length ? [PHONE_IN.unclear(unclear.join(', '))] : []),
@@ -1986,8 +1990,8 @@ const explaining = ({ explainingUntil = 0 }: StoredCall) => Math.max(explainingU
 /** Twilio does not know this call (20404), or says that it has ended (21220). After any other error it may still go on. */
 const isOver = (error: unknown) => error instanceof TwilioRefusal && / (404\/20404|400\/21220)$/.test(error.message)
 
-function followUpReply({ messageId, status }: TypedQuestion): Response {
-  return Response.json({ messageId, status }, { status: 202 })
+function followUpReply({ messageId, status, reason }: TypedQuestion): Response {
+  return Response.json({ messageId, status, ...(reason ? { reason } : {}) }, { status: 202 })
 }
 
 /** The kind of error, never its full message, which can contain what was said. */

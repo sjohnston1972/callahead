@@ -393,13 +393,15 @@ describe('the conversation', () => {
   })
 
   it.each([
-    ['a name', { personal: true, suitable: true }],
-    ['an insult', { personal: false, suitable: false }],
-    ['something we could not check', 'fail' as const],
-  ])('never passes on %s', async (_, result) => {
+    ['a name', { personal: true, suitable: true }, 'personal'],
+    ['an insult', { personal: false, suitable: false }, 'unsuitable'],
+    ['something we could not check', 'fail' as const, 'not_checked'],
+  ])('never passes on %s, and says why', async (_, result, reason) => {
     const call = await connected('Next question?')
     screen = result
-    expect(await (await call.followUp('Some words')).json()).toMatchObject({ status: 'failed' })
+    expect(await (await call.followUp('Some words')).json()).toMatchObject({ status: 'failed', reason })
+    expect(call.events().filter(({ type }) => type === 'message').at(-1)).toMatchObject({ status: 'failed', reason })
+    expect((await call.state()).followUps[0]).toMatchObject({ status: 'failed', reason })
     await call.staffSay('Yes.')
     expect(lastRequest()).not.toContain('Some words')
   })
@@ -655,6 +657,19 @@ describe('answers', () => {
     await call.hangUp()
     return call
   }
+
+  it.each([
+    ['the check after the call fails', { answers: [], summary: 'Fine.' }],
+    ['staff never said the quote', { answers: [answer({ staff_quote: 'All dishes are fine.' })], summary: 'Fine.' }],
+    ['the check hears no answer', { answers: [answer({ status: 'no_answer', value: 'unknown' })], summary: 'Fine.' }],
+    ['the check is not sure', { answers: [answer({ status: 'unsure', value: 'unknown', text: 'Not sure.' })], summary: 'Fine.' }],
+  ])('keeps the limit of a partial answer when %s (#35)', async (_, reviewed) => {
+    const call = await afterCall(reviewed)
+    await call.alarm()
+    const [finding] = (await call.state()).findings
+    expect(finding?.value).toBe('unknown')
+    expect(finding?.caveats).toEqual(['Staff said the satay has peanuts.'])
+  })
 
   it('shows notes during the call, then the checked answers and the summary', async () => {
     const notAsked = answer({ key: 'step_free_route', status: 'not_asked', value: 'unknown', staff_quote: '' })
