@@ -105,13 +105,22 @@ export const FOLLOW_UP_MAX_LENGTH = 300
 export const FollowUpStatusSchema = z.enum(['accepted', 'spoken', 'failed'])
 export type FollowUpStatus = z.infer<typeof FollowUpStatusSchema>
 
+/** Why a typed question was not asked. Only with the status "failed", and only while it is known. */
+export const FollowUpReasonSchema = z.enum([
+  'personal', // it holds a name or contact details
+  'unsuitable', // not a question for the restaurant
+  'not_checked', // our check did not work, so the same words may be tried again
+  'call_over', // staff never heard it, because the call ended
+])
+export type FollowUpReason = z.infer<typeof FollowUpReasonSchema>
+
 export const FollowUpRequestSchema = z.object({
   clientMessageId: IdSchema,
   text: z.string().trim().min(1).max(FOLLOW_UP_MAX_LENGTH),
 })
 export type FollowUpRequest = z.infer<typeof FollowUpRequestSchema>
 
-export const FollowUpResponseSchema = z.object({ messageId: IdSchema, status: FollowUpStatusSchema })
+export const FollowUpResponseSchema = z.object({ messageId: IdSchema, status: FollowUpStatusSchema, reason: FollowUpReasonSchema.optional() })
 export type FollowUpResponse = z.infer<typeof FollowUpResponseSchema>
 
 export const FollowUpSchema = z.object({
@@ -120,6 +129,7 @@ export const FollowUpSchema = z.object({
   /** null once deleted under the 30 day retention rule. */
   text: z.string().nullable(),
   status: FollowUpStatusSchema,
+  reason: FollowUpReasonSchema.optional(),
 })
 export type FollowUp = z.infer<typeof FollowUpSchema>
 
@@ -245,6 +255,7 @@ export const CallEventSchema = z.discriminatedUnion('type', [
     type: z.literal('message'),
     messageId: IdSchema,
     status: FollowUpStatusSchema,
+    reason: FollowUpReasonSchema.optional(),
   }),
   z.object({ ...eventBase, type: z.literal('finding'), finding: FindingSchema }),
   /** Always the whole booking. It replaces the one before. */

@@ -32,10 +32,13 @@ export const ErrorCodeSchema = z.enum([
   'not_allowed', // 403
   'do_not_call', // 403, this number asked us never to ring it again
   'not_found', // 404
-  'conflict', // 409: refresh the resource
+  'conflict', // 409: refresh the resource. When starting a call: this diner, or this restaurant, is already on the phone
   'stale_preview', // 409: make a new preview
   'recent_check_exists', // 409: repeat with confirmRecentCheck
-  'quota_reached', // 429
+  'quota_reached', // 429, this diner's own limit
+  'restaurant_limit', // 429, this restaurant has had its calls for today
+  'daily_cap_reached', // 429, all calls of the whole site for today are used
+  'question_limit', // 429, no more typed questions in this call. Waiting does not help
   'rate_limited', // 429, with a Retry-After header
   'calls_disabled', // 503
   'internal', // 500

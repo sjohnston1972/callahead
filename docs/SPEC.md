@@ -269,7 +269,7 @@ rate_limits (
 - Public reports contain branch, date, source and the selected sanitised findings with their caveats. Never identity, preferences, custom question text, transcripts, captions or audio.
 - In the app, captions and follow-ups are visible only to the call owner.
 - No call audio is stored. Twilio recording stays off.
-- **Retention:** captions and typed follow-up text are deleted 30 days after the call ends, by a daily scheduled job in the Worker. This covers `caption` rows in `call_events` and `text` in `follow_ups`. Findings, the diner's own question and the summary stay until the owner deletes the call or the account (section 12.8).
+- **Retention:** captions and typed follow-up text are deleted 30 days after the call ends, by a daily scheduled job in the Worker. This covers `caption` rows in `call_events` and `text` in `follow_ups`. Findings, the diner's own question and the summary stay until the owner deletes the call or the account (section 12.8). Demo calls, web and phone-in, have no owner who can come back, so they are deleted completely after the same 30 days. If the captions of a deleted call cannot be cleared at once, the nightly job tries again until they are.
 - **Call log:** each call keeps its own log of what was said by both sides, with timings, for fault finding. Only the operator (Steven) can read it. It is deleted with the captions, 30 days after the call. Decided by Steven on 19 Dec 2026.
 - General system logs (Cloudflare Worker logs, error reports) and browser telemetry still exclude locations, needs, captions, question text and phone numbers, because the 30 day deletion does not reach them.
 - The agent tells the restaurant only what the question needs ("a customer with a severe peanut allergy"), never names or contact details. The only exception is a booking that the user has just approved (section 5, item 11).
@@ -418,7 +418,7 @@ Decided by Steven on 19 Dec 2026. Built in I1.
 - It never rings the caller back, and its findings attach only to the demo branch and are never published.
 - The caller's number is never shown, logged or stored. A keyed hash of it, different every day, is kept only to count calls, and the clean-up deletes it in the night after that day. Callers who hide their number share one limit.
 - It shares the demo limits of section 15 with `/demo`, and has its own lower limit inside them. Over a limit, the caller hears a polite message with the website address.
-- Retention is the same as for every other call.
+- Everything about it is deleted after 30 days, as for every demo call. The welcome says how long the text is kept.
 
 ### 12.2 Topic list
 Replace the allergen selection list in `Frontend.md` screen 03 with section 10 of this file. Question wording for added topics follows the same pattern as the existing table.
@@ -481,7 +481,7 @@ The confirmation before "Start call" shows quota use, for example "Uses 1 of you
 - **Findings older than 90 days:** "May be out of date".
 - **Google listing:** "From the Google listing. Not checked by CallAhead."
 - **Severe allergy topics selected:** "If you carry emergency medication, keep it with you."
-- **Before the first call, also:** "We keep the text of your call for 30 days. The person who runs CallAhead can read it to fix faults."
+- **Before the first call, also:** "We keep the word-for-word text of your call for 30 days, and the person who runs CallAhead can read it to fix faults. The answers and the summary stay until you delete the call." For demo calls: "We delete everything about a demo call after 30 days. Until then, the person who runs CallAhead can read the text to fix faults."
 - **Before the first call:** the agent says it is automated, and nothing is published unless the user chooses to.
 - Caveats are locked to their findings in previews and published reports, as `Frontend.md` requires.
 
@@ -497,6 +497,7 @@ Before each outgoing call, including a demo or a retry, CallAhead checks whether
 
 ## 15. Abuse and cost controls
 
+- One internet address can start 10 website demo calls a day, and 60 while the judges are at work, because an office shares one address. Only calls that start count. It can start 6 real calls a day.
 - Real calls require sign-in with an account in `REAL_CALLS_USER_IDS` (section 17). Quota: 3 calls per user per day, 10 per month.
 - Global cap: 30 real calls per day (config). When reached, "Start call" is disabled with an explanation.
 - Demo calls, web and phone-in together: 5 per number per day and 50 per day in total. From 24 Jan 2027 until judging ends on 17 Feb 2027, 01:00 GMT: 20 per number and 100 in total. Then back to 5 and 50. The dates are in `wrangler.toml`, so this happens by itself. Of these, people who ring us can use at most 30 a day in total and 5 per number, so that calls remain for the website demo. Measure the real cost of a call before raising them, and keep enough Twilio credit for judging.
@@ -520,6 +521,8 @@ Before each outgoing call, including a demo or a retry, CallAhead checks whether
 - Sign-in links show the account address and warn when the browser lacks the matching request cookie. GET displays the page and POST consumes the link.
 - After a failed website check, wait 60 seconds before retrying.
 - Every claim from a website is checked twice before it is shown: by fixed wording rules, and by a second Claude request that judges its meaning. Promises that an allergen is absent or that something is safe are never shown. Labels for gluten or lactose on single dishes are. Without a complete answer from the second check, no claim is shown. If a claim was left out, the page says that it could not read everything.
+- At most 20 error reports a day are emailed. The others are saved. An IPv6 network counts as one address by its first 48 bits, and one address can use at most a quarter of what guests have together.
+- A refused typed question says why, with no more than 10 typed questions in a call. A refused booking note counts towards the same limit as a refused question.
 - Rate limits on search, checks, corrections and sign-in emails; 429 responses include `Retry-After`.
 - Idempotency keys stored for 24 hours.
 

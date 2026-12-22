@@ -15,6 +15,9 @@ export async function hash(text: string) {
 const errors = {
   sign_in_required: [401, 'Sign in to continue'],
   quota_reached: [429, 'Call limit reached'],
+  restaurant_limit: [429, 'This restaurant has had its calls for today'],
+  daily_cap_reached: [429, 'All calls for today are used'],
+  question_limit: [429, 'No more questions are possible in this call'],
   calls_disabled: [503, 'Calls are switched off'],
   recent_check_exists: [409, 'Confirm another call to this branch'],
   stale_preview: [409, 'Please make a new preview'],
